@@ -22,17 +22,13 @@ sections:
       plans_key: plans
       groups_key: pricing_catalog.groups
       default_group_key: pricing_catalog.default_group_id
-      plan_action_label: Manage billing
+      # Present only for a signed-in customer: marks their own plan.
+      current_plan_key: current_plan_id
+      # The installed billing adapter runs this action: it starts checkout and
+      # shows the result (checkout, sign-in, not on sale, or an error) under
+      # the clicked card. Nothing is charged before checkout opens.
       plan_action:
-        label: Manage billing
-        action_type: navigate
-        href: /billing
-  - id: upgrade-cta
-    primitive: ActionButton
-    title: Upgrade
-    config:
-      actions:
-        - label: Manage Billing
-          action_type: submit
-          href: /api/modules/billing_portal/open_billing_portal
+        label: Choose plan
+        action_type: submit
+        href: /api/modules/billing_portal/start_subscription_checkout
 roles: null

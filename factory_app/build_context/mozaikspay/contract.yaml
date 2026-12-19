@@ -239,7 +239,7 @@ facades:
           - subscription
         primary_actions:
           - list_plans
-          - open_billing_portal
+          - start_subscription_checkout
       - name: Billing
         route: /billing
         page_type_hint: analytics_dashboard

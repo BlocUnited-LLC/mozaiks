@@ -833,7 +833,7 @@ async def test_mozaikspay_replay_uses_templates_and_passes_runtime_acceptance(
     assert not any(path.startswith("modules/wallet/") for path in files)
     assert "/api/modules/billing_portal/get_subscription_status" in files["ui/pages/billing.yaml"]
     assert "/api/modules/billing_portal/list_plans" in files["ui/pages/pricing.yaml"]
-    assert "/api/modules/billing_portal/open_billing_portal" in files["ui/pages/pricing.yaml"]
+    assert "/api/modules/billing_portal/start_subscription_checkout" in files["ui/pages/pricing.yaml"]
     assert "/api/modules/mozaikspay/" not in files["ui/pages/billing.yaml"]
     assert "page_type: analytics_dashboard" in files["ui/pages/billing.yaml"]
     assert "page_type: analytics_dashboard" in files["ui/pages/usage.yaml"]

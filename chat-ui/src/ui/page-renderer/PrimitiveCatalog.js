@@ -50,8 +50,8 @@ export const PRIMITIVE_CATALOG = {
   },
   PricingCatalog: {
     tier: 'default',
-    use: 'Render live plans and add-ons via billing_portal.list_plans. Use subscriber_controls on the authenticated billing page to review renewal changes.',
-    avoid: 'Do not use for payment-provider setup, invoices, settlement logic, or pages with hardcoded plan data when a subscription config exists.',
+    use: 'Render live plans and add-ons via billing_portal.list_plans. Bind plan_action as a submit to billing_portal.start_subscription_checkout so each plan button opens checkout and answers under its card. Use subscriber_controls on the authenticated billing page to review renewal changes. entry_line, strip, faq and compare add copy under the cards.',
+    avoid: 'Do not use for payment-provider setup, invoices, settlement logic, or pages with hardcoded plan data when a subscription config exists. Do not promise features in strip, faq or compare that plans do not grant.',
   },
   Panel: {
     tier: 'support',

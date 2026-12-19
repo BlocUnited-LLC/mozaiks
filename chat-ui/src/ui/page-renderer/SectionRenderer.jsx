@@ -6,12 +6,15 @@
  *   - Adapt declarative schema config into live primitive props
  *   - Inject live data from usePageData when api_endpoint is present
  *   - Execute declarative page actions (navigate, event, workflow, submit, delete)
+ *   - Hand a submit action that targets the installed billing adapter's declared
+ *     checkout or payments action to that adapter, and render its outcome
+ *   - Answer every failed action with a focused, on-screen ActionOutcome
  *   - Render nested schema children for container primitives
  *   - Render section.title above the primitive when present
  *   - Render an Unknown fallback when the primitive type is not registered
  */
 
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { getPrimitive, getPrimitiveSchema } from './PrimitiveRegistry.js';
 import { getChildSections, resolvePath } from './schemaUtils.js';
 import { emitAppEvent, useAppEvent } from '../hooks/useAppEventBus.js';
@@ -19,6 +22,8 @@ import { cn } from '../lib/cn.js';
 import { useWorkflowStart } from '../../hooks/useWorkflowStart.js';
 import { authFetch } from '../../adapters/api.js';
 import { SubscriptionReview } from '../components/SubscriptionReview.jsx';
+import { subscriptionAdapter } from '../components/SubscriptionUpgrade.jsx';
+import { ActionOutcome, isOutcome } from '../primitives/ActionOutcome.jsx';
 
 function UnknownPrimitive({ type }) {
   return (
@@ -84,6 +89,25 @@ function resolveActionType(action) {
   if (typeof action.href === 'string' && action.href.trim()) return 'navigate';
   return null;
 }
+
+// The billing adapter executes the module actions it declares, so a page can
+// bind checkout and the payments portal declaratively and still get an outcome.
+function billingDelegate(action, actionType) {
+  if (actionType !== 'submit' || typeof action?.href !== 'string') return null;
+  const billing = subscriptionAdapter();
+  if (!billing) return null;
+  if (typeof billing.startCheckout === 'function' && billing.checkoutModule && billing.checkoutAction &&
+      action.href === `/api/modules/${billing.checkoutModule}/${billing.checkoutAction}`) {
+    return { kind: 'checkout', billing };
+  }
+  if (typeof billing.openPayments === 'function' && billing.paymentsModule && billing.paymentsAction &&
+      action.href === `/api/modules/${billing.paymentsModule}/${billing.paymentsAction}`) {
+    return { kind: 'payments', billing };
+  }
+  return null;
+}
+
+const PAYMENTS_FAILED = { kind: 'error', message: 'Could not open payments. Nothing changed.' };
 
 function normalizeColumns(columns) {
   if (!Array.isArray(columns)) return [];
@@ -306,7 +330,13 @@ export function SectionRenderer({
   const { startWorkflow, error: workflowError } = useWorkflowStart();
   const [modalContext, setModalContext] = useState(null);
   const [actionError, setActionError] = useState(null);
+  const [sectionOutcome, setSectionOutcome] = useState(null);
   const visibleActionError = actionError || workflowError;
+  // One object per message, so the error takes focus once when it appears.
+  const errorOutcome = useMemo(
+    () => (visibleActionError ? { kind: 'error', message: visibleActionError, retry: false } : null),
+    [visibleActionError],
+  );
   useAppEvent('ui.modal.open', section.id, (payload) => {
     setModalContext({ selectedRows: payload.selected_rows ?? [] });
     setActionError(null);
@@ -366,12 +396,26 @@ export function SectionRenderer({
     return onRefetch(refreshTargetId);
   }, [onRefetch, refreshTargetId]);
 
-  const executeAction = useCallback(async (action, extraContext = {}) => {
+  const executeAction = useCallback(async (action, extraContext = {}, { throwErrors = false } = {}) => {
     if (!isRecord(action)) return null;
 
     const actionType = resolveActionType(action);
     const context = buildActionContext(effectiveData, { ...actionContext, ...extraContext });
     setActionError(null);
+    setSectionOutcome(null);
+
+    const delegate = billingDelegate(action, actionType);
+    if (delegate?.kind === 'payments') {
+      setSectionOutcome({ kind: 'notice', busy: true, message: 'Opening payments…' });
+      let outcome = null;
+      try {
+        outcome = await delegate.billing.openPayments({ intent: 'manage', returnUrl: window.location.href });
+      } catch {
+        outcome = null;
+      }
+      setSectionOutcome(isOutcome(outcome) ? outcome : PAYMENTS_FAILED);
+      return outcome;
+    }
 
     try {
       if (actionType === 'event' && action.event_type) {
@@ -454,10 +498,35 @@ export function SectionRenderer({
       return null;
     } catch (error) {
       console.error(`❌ Failed to execute page action for section '${section.id}'`, error);
+      if (throwErrors) throw error;
       setActionError(error.message || 'The action could not be completed. Please try again.');
       return null;
     }
   }, [effectiveData, actionContext, modalId, onNavigate, onRefetch, section.id, startWorkflow]);
+
+  // PricingCatalog and its entry line render the outcome under the control.
+  const catalogAction = useCallback(async (action, item) => {
+    const actionType = resolveActionType(action);
+    const delegate = billingDelegate(action, actionType);
+    if (delegate?.kind === 'checkout') {
+      const revision = resolvePath(effectiveData, 'revision');
+      return delegate.billing.startCheckout({
+        plan: item, revision: Number.isSafeInteger(revision) ? revision : undefined, scope: {},
+      });
+    }
+    if (delegate?.kind === 'payments') {
+      const outcome = await delegate.billing.openPayments({ intent: 'manage', returnUrl: window.location.href });
+      return isOutcome(outcome) ? outcome : PAYMENTS_FAILED;
+    }
+    const result = await executeAction(action, { selectedRows: item ? [item] : [] }, { throwErrors: true });
+    if ((actionType === 'submit' || actionType === 'delete') && result) {
+      return { kind: 'notice', message: `${action.label || 'Action'}: done.` };
+    }
+    if (actionType === 'navigate' && !result) {
+      return { kind: 'error', message: 'This option is not available right now.', retry: false };
+    }
+    return null;
+  }, [effectiveData, executeAction]);
 
   const nestedChildren = getChildSections(section).map((child) => (
     <SectionRenderer
@@ -502,6 +571,8 @@ export function SectionRenderer({
     case 'PricingCatalog': {
       const planAction = isRecord(config.plan_action) ? config.plan_action : null;
       const addOnAction = isRecord(config.add_on_action) ? config.add_on_action : null;
+      const entryLine = isRecord(config.entry_line) && config.entry_line.text ? config.entry_line : null;
+      const entryAction = entryLine && isRecord(entryLine.action) ? entryLine.action : null;
       const currentPlanId = resolveConfigValue(
         config,
         effectiveData,
@@ -533,12 +604,22 @@ export function SectionRenderer({
         highlighted_plan_id: config.highlighted_plan_id,
         plan_action_label: config.plan_action_label,
         add_on_action_label: config.add_on_action_label,
-        onPlanAction: planAction
-          ? (plan) => executeAction(planAction, { selectedRows: [plan] })
+        onPlanAction: planAction ? (plan) => catalogAction(planAction, plan) : undefined,
+        onAddOnAction: addOnAction ? (addOn) => catalogAction(addOnAction, addOn) : undefined,
+        onNavigate,
+        entryLine: entryLine
+          ? {
+              text: entryLine.text,
+              action: entryAction
+                ? (resolveActionType(entryAction) === 'navigate' && entryAction.href
+                  ? { label: entryAction.label, href: entryAction.href }
+                  : { label: entryAction.label, onClick: () => catalogAction(entryAction, undefined) })
+                : undefined,
+            }
           : undefined,
-        onAddOnAction: addOnAction
-          ? (addOn) => executeAction(addOnAction, { selectedRows: [addOn] })
-          : undefined,
+        strip: Array.isArray(config.strip) ? config.strip : undefined,
+        faq: Array.isArray(config.faq) ? config.faq : undefined,
+        compare: isRecord(config.compare) ? config.compare : undefined,
       };
       break;
     }
@@ -811,9 +892,19 @@ export function SectionRenderer({
         </h2>
       )}
       <Primitive {...primitiveProps} />
-      {visibleActionError && section.primitive !== 'Modal' && (
-        <p role="alert" className="mt-2 text-sm text-destructive">{visibleActionError}</p>
-      )}
+      {(sectionOutcome || errorOutcome) ? (
+        <div className="mt-2">
+          <ActionOutcome
+            outcome={sectionOutcome || errorOutcome}
+            onNavigate={onNavigate}
+            onOutcome={setSectionOutcome}
+            onDismiss={() => {
+              setSectionOutcome(null);
+              setActionError(null);
+            }}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

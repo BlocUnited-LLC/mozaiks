@@ -458,6 +458,9 @@ jobs:
       - name: Concept review interactions
         run: npm run test:concept-review
 
+      - name: Pricing outcomes and plan journey harness
+        run: npm run test:pricing-journey
+
       - name: Factory review, retry, preview and generated page contracts
         run: npm run test:factory-contracts
 

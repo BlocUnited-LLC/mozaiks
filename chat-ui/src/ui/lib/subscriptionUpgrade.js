@@ -77,13 +77,28 @@ function signInOutcome(plan) {
  *   loadSubscription({ data?, signal? }) -> Promise<MySubscription>
  *   changePlanHref(subscription) -> string
  *   openPayments({ intent: 'manage' | 'cancel', returnUrl, signal? }) -> Promise<ActionOutcome>
+ *
+ * A schema page's submit action whose href is /api/modules/{checkoutModule}/{checkoutAction}
+ * runs startCheckout, and /api/modules/{paymentsModule}/{paymentsAction} runs
+ * openPayments; the renderer shows the returned outcome under the control.
  */
 export const billingPortalUpgrade = {
   checkoutModule: 'billing_portal',
   checkoutAction: 'start_subscription_checkout',
+  paymentsModule: 'billing_portal',
+  paymentsAction: 'open_billing_portal',
   mountCheckout: redirectCheckout.mountCheckout,
   async startCheckout({ plan, revision, scope = {}, signal } = {}) {
     if (!plan?.plan_id) return { kind: 'error', message: 'Choose a plan first. Nothing was charged.', retry: false };
+    if (!plan.price) {
+      // The default plan has no price: there is nothing to check out.
+      return {
+        kind: 'panel',
+        title: `${plan.label || 'This plan'} needs no checkout`,
+        message: 'Nothing was charged. To move to it, manage your current plan in billing.',
+        actions: [{ label: 'Open billing', href: '/billing' }],
+      };
+    }
     const origin = window.location.origin;
     const payload = {
       plan_id: plan.plan_id,

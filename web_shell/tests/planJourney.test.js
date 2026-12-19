@@ -1,0 +1,247 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { chromium } from '@playwright/test';
+
+import {
+  assertEveryControlAnswers,
+  planStateFixtures,
+  PLAN_JOURNEY_RECEIPT_SCHEMA,
+  runPlanJourney,
+} from '../live-traversal/plan-journey.js';
+
+const origin = 'https://plans.example.test';
+
+// Each fixture page is plain HTML served from a fake origin, so the harness's
+// reset (page.goto) reloads it between clicks.
+const PAGES = {
+  good: `
+    <header style="position:fixed;top:0;left:0;right:0;height:60px;background:#fff;z-index:5">Shop</header>
+    <main style="padding-top:80px">
+      <div role="tablist">
+        <button role="tab" id="t1" aria-selected="true" aria-controls="p1">Apps</button>
+        <button role="tab" id="t2" aria-selected="false" aria-controls="p2">AI</button>
+      </div>
+      <div id="p1" role="tabpanel"><a href="/signup">Start free</a>
+        <button id="open-dialog">Choose Pro</button>
+        <button id="notice">Ask about Team</button>
+        <button disabled aria-describedby="why">Current plan</button><p id="why">This is your current plan.</p>
+        <details><summary>What is included?</summary><p>Hosting.</p></details>
+      </div>
+      <div id="p2" role="tabpanel" hidden><button id="ai-notice">Extra AI usage</button></div>
+    </main>
+    <script>
+      const t1 = document.getElementById('t1'), t2 = document.getElementById('t2');
+      const p1 = document.getElementById('p1'), p2 = document.getElementById('p2');
+      function select(tab) {
+        const first = tab === t1;
+        t1.setAttribute('aria-selected', String(first)); t2.setAttribute('aria-selected', String(!first));
+        p1.hidden = !first; p2.hidden = first;
+      }
+      t1.onclick = () => select(t1); t2.onclick = () => select(t2);
+      document.getElementById('open-dialog').onclick = () => {
+        const d = document.createElement('div');
+        d.setAttribute('role', 'dialog'); d.setAttribute('aria-labelledby', 'dh');
+        d.style.cssText = 'position:fixed;top:100px;left:20px;right:20px;background:#fff;z-index:10;padding:16px';
+        d.innerHTML = '<h2 id="dh" tabindex="-1">Checkout: Pro</h2>';
+        document.body.appendChild(d); d.querySelector('h2').focus();
+      };
+      function status(button, text) {
+        button.onclick = () => {
+          const s = document.createElement('p'); s.setAttribute('role', 'status'); s.tabIndex = -1;
+          s.textContent = 'Working…'; s.setAttribute('aria-busy', 'true');
+          button.after(s); s.focus();
+          setTimeout(() => { s.removeAttribute('aria-busy'); s.textContent = text; }, 300);
+        };
+      }
+      status(document.getElementById('notice'), 'Team is not on sale yet. Nothing has been charged.');
+      status(document.getElementById('ai-notice'), 'Extra AI usage is bought from your billing page.');
+    </script>`,
+  dead: `<main><h1>Plans</h1><button id="dead">Choose Launch</button><a href="/signup">Start free</a></main>`,
+  // The staging bug: the request form opens above the cards, off screen, and never takes focus.
+  offscreen: `
+    <main>
+      <section id="form" aria-label="Contact sales" hidden><textarea aria-label="Message"></textarea></section>
+      <div style="height:2400px"></div>
+      <button id="contact">Contact sales</button>
+    </main>
+    <script>
+      window.scrollTo(0, document.body.scrollHeight);
+      document.getElementById('contact').onclick = () => { document.getElementById('form').hidden = false; };
+    </script>`,
+  // Focus moves, but the result sits under a fixed header.
+  covered: `
+    <header style="position:fixed;top:0;left:0;right:0;height:80px;background:#fff;z-index:5">Shop</header>
+    <main style="padding-top:20px">
+      <section id="result" aria-labelledby="rh" hidden><h2 id="rh" tabindex="-1">Launch is not on sale yet</h2></section>
+      <div style="height:2400px"></div>
+      <button id="choose">Choose Launch</button>
+    </main>
+    <script>
+      window.scrollTo(0, document.body.scrollHeight);
+      document.getElementById('choose').onclick = () => {
+        document.getElementById('result').hidden = false;
+        const heading = document.getElementById('rh');
+        heading.focus({ preventScroll: true });
+        heading.scrollIntoView({ block: 'start' });
+      };
+    </script>`,
+  unexplained: `<main><button disabled>Choose Business</button></main>`,
+  stuck: `
+    <main><button id="b">Choose Pro</button></main>
+    <script>
+      document.getElementById('b').onclick = () => {
+        const s = document.createElement('p'); s.setAttribute('role', 'status'); s.setAttribute('aria-busy', 'true');
+        s.tabIndex = -1; s.textContent = 'Opening checkout…'; document.querySelector('main').append(s); s.focus();
+      };
+    </script>`,
+};
+
+async function withPage(t, name) {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  await page.route(`${origin}/**`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/signup') {
+      await route.fulfill({ contentType: 'text/html', body: '<main><h1>Sign up</h1></main>' });
+      return;
+    }
+    await route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0">${PAGES[url.pathname.slice(1)]}</body></html>` });
+  });
+  await page.goto(`${origin}/${name}`);
+  return page;
+}
+
+test('every control on a well-built plan page answers: link, dialog, status, disclosure, tabs', async (t) => {
+  const page = await withPage(t, 'good');
+  const report = await assertEveryControlAnswers(page, { root: 'main' });
+  const answers = Object.fromEntries(report.answered.map((item) => [item.name, item.answer]));
+  assert.deepEqual(answers, {
+    'Start free': 'navigation',
+    'Choose Pro': 'dialog',
+    'Ask about Team': 'status',
+    'What is included?': 'disclosure',
+    'Extra AI usage': 'status',
+    AI: 'tab',
+  });
+  assert.deepEqual(report.skipped, [{ name: 'Current plan', why: 'disabled: This is your current plan.' }]);
+  assert.equal(page.url(), `${origin}/good`);
+});
+
+test('a dead plan button fails the harness', async (t) => {
+  const page = await withPage(t, 'dead');
+  await assert.rejects(
+    assertEveryControlAnswers(page, { root: 'main' }),
+    (error) => {
+      assert.match(error.message, /"Choose Launch" did not answer: focus stayed on the control/);
+      assert.doesNotMatch(error.message, /Start free/);
+      return true;
+    },
+  );
+});
+
+test('the staging regression fails: a request form opened off screen without focus', async (t) => {
+  const page = await withPage(t, 'offscreen');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main' }), /"Contact sales" did not answer/);
+});
+
+test('a focused result covered by a fixed header does not count as on screen', async (t) => {
+  const page = await withPage(t, 'covered');
+  await assert.rejects(
+    assertEveryControlAnswers(page, { root: 'main' }),
+    /"Choose Launch" did not answer: the focused result is off screen or covered/,
+  );
+});
+
+test('a disabled control must show its reason', async (t) => {
+  const page = await withPage(t, 'unexplained');
+  await assert.rejects(
+    assertEveryControlAnswers(page, { root: 'main' }),
+    /"Choose Business" is disabled without a visible reason/,
+  );
+});
+
+test('a pending status that never settles fails after the settle limit', async (t) => {
+  const page = await withPage(t, 'stuck');
+  await assert.rejects(
+    assertEveryControlAnswers(page, { root: 'main', settle: 600 }),
+    /still pending after 600 ms \("Opening checkout…"\)/,
+  );
+});
+
+test('runPlanJourney records pay, access, cancel and period end in a receipt', async () => {
+  const clock = { now: 0, periodEnd: 30 };
+  const account = { plan: null, cancelAtPeriodEnd: false };
+  const steps = {
+    async pay({ plan }) { account.plan = plan.plan_id; return { paid: true }; },
+    async cancel() { account.cancelAtPeriodEnd = true; },
+    async advancePastPeriodEnd() {
+      clock.now = clock.periodEnd + 1;
+      if (account.cancelAtPeriodEnd) account.plan = null;
+    },
+    async readAccess({ plan }) { return { granted: account.plan === plan.plan_id, at: clock.now }; },
+  };
+  const receipt = await runPlanJourney({ page: null, plan: { plan_id: 'pro' }, actor: 'payer-a', steps });
+  assert.equal(receipt.schema, PLAN_JOURNEY_RECEIPT_SCHEMA);
+  assert.equal(receipt.verdict, 'passed');
+  assert.equal(receipt.actor, 'payer-a');
+  assert.deepEqual(receipt.steps.map((step) => [step.name, step.phase ?? null, step.ok]), [
+    ['readAccess', 'before_pay', true],
+    ['pay', null, true],
+    ['readAccess', 'after_pay', true],
+    ['cancel', null, true],
+    ['readAccess', 'after_cancel', true],
+    ['advancePastPeriodEnd', null, true],
+    ['readAccess', 'after_period_end', true],
+  ]);
+  assert.deepEqual(receipt.steps[1].detail, { paid: true });
+  assert.equal(receipt.steps[6].granted, false);
+});
+
+test('runPlanJourney fails at the first wrong access and marks skipped steps incomplete', async () => {
+  let paid = false;
+  const failing = await runPlanJourney({
+    plan: { plan_id: 'pro' }, actor: { id: 'payer-b' },
+    steps: {
+      pay: async () => { paid = true; },
+      cancel: async () => { paid = false; }, // Cancelling ends access at once: wrong.
+      advancePastPeriodEnd: async () => {},
+      readAccess: async () => paid,
+    },
+  });
+  assert.equal(failing.verdict, 'failed');
+  assert.deepEqual(failing.failure, { step: 'readAccess:after_cancel', message: 'access was denied, expected granted' });
+  assert.equal(failing.steps.at(-1).phase, 'after_cancel');
+
+  let owned = false;
+  const partial = await runPlanJourney({
+    plan: { plan_id: 'pro' },
+    steps: { pay: async () => { owned = true; }, cancel: async () => {}, advancePastPeriodEnd: null, readAccess: async () => owned },
+  });
+  assert.equal(partial.verdict, 'incomplete');
+  assert.equal(partial.steps.at(-1).skipped, true);
+
+  await assert.rejects(runPlanJourney({ plan: {}, steps: {} }), /plan.plan_id is required/);
+  await assert.rejects(
+    runPlanJourney({ plan: { plan_id: 'pro' }, steps: { readAccess: async () => true } }),
+    /steps.pay must be a function or null/,
+  );
+});
+
+test('planStateFixtures builds the five pricing states from a catalog', () => {
+  const catalog = {
+    default_plan_id: 'free',
+    plans: [
+      { plan_id: 'free', label: 'Free' },
+      { plan_id: 'pro', label: 'Pro', price: { amount_cents: 7900, currency: 'usd', interval: 'month' } },
+    ],
+  };
+  const fixtures = planStateFixtures(catalog);
+  assert.deepEqual(fixtures.map((item) => item.id), ['signed_out', 'sales_closed', 'sales_open', 'dry_run', 'error']);
+  assert.deepEqual(fixtures.map((item) => item.expect.role), ['region', 'region', 'dialog', 'dialog', 'alert']);
+  assert.equal(fixtures[1].catalog.plans[1].sale, 'closed');
+  assert.equal(fixtures[1].catalog.plans[0].sale, undefined);
+  assert.equal(fixtures[0].signed_in, false);
+  assert.equal(catalog.plans[1].sale, undefined, 'the input catalog is not changed');
+  assert.throws(() => planStateFixtures({ plans: [{ plan_id: 'free' }] }), /paid plan/);
+});

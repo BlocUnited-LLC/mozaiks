@@ -479,6 +479,35 @@ class AppPricingCatalogAddOn(PageContractModel):
     highlights: list[str] | None = None
 
 
+class AppPricingCatalogEntryLine(PageContractModel):
+    text: str
+    action: AppPageAction | None = None
+
+    @model_validator(mode="after")
+    def _entry_line_action_is_a_link(self) -> AppPricingCatalogEntryLine:
+        if self.action is not None and (self.action.action_type != "navigate" or not self.action.href):
+            raise PageContractRule("pricing entry_line action must be a navigate link with an href")
+        return self
+
+
+class AppPricingCatalogFaqItem(PageContractModel):
+    question: str
+    answer: str
+
+
+class AppPricingCatalogCompareRow(PageContractModel):
+    label: str
+    note: str | None = None
+    # plan_id -> True (included), False (not included) or short text.
+    values: dict[str, bool | str]
+
+
+class AppPricingCatalogCompare(PageContractModel):
+    title: str | None = None
+    columns: list[str] | None = None
+    rows: list[AppPricingCatalogCompareRow] = Field(min_length=1)
+
+
 class AppPricingCatalogConfig(DataBackedConfig):
     subscriber_controls: bool | None = None
     title: str | None = None
@@ -497,6 +526,10 @@ class AppPricingCatalogConfig(DataBackedConfig):
     add_ons: list[AppPricingCatalogAddOn] | None = None
     plan_action: AppPageAction | None = None
     add_on_action: AppPageAction | None = None
+    entry_line: AppPricingCatalogEntryLine | None = None
+    strip: list[str] | None = Field(default=None, max_length=4)
+    faq: list[AppPricingCatalogFaqItem] | None = Field(default=None, max_length=12)
+    compare: AppPricingCatalogCompare | None = None
 
     @model_validator(mode="after")
     def _subscriber_controls_require_billing_portal(self) -> AppPricingCatalogConfig:

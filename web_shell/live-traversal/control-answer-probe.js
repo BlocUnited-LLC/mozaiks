@@ -1,0 +1,163 @@
+// In-page probe for "every control answers". A classic script with no imports:
+// the Node harness (plan-journey.js) and the Python Factory validation inject
+// this same file, so the rule for what counts as an answer is written once.
+//
+// A control answers a click when, within the time limit, one of these holds:
+//   - the page navigates (detected by the driver, not here);
+//   - focus moved off the control into an on-screen dialog;
+//   - focus moved off the control into an on-screen result panel (a labelled
+//     region that does not contain the control);
+//   - focus moved off the control onto an on-screen role=status or role=alert
+//     (aria-busy="true" marks it pending: the driver keeps waiting for a final answer);
+//   - a role=tab became selected and its tab panel is visible;
+//   - a disclosure opened or closed (<summary> or aria-expanded) and its region is visible.
+// "On screen" means inside the viewport and not covered by a fixed or sticky
+// element: elementFromPoint at the element's first line must hit the element.
+// A disabled control must name its reason with aria-describedby pointing at
+// visible text.
+(() => {
+  if (globalThis.__mozaiksControlProbe) return;
+
+  const CONTROLS = [
+    'button', 'a[href]', '[role="button"]', '[role="link"]', '[role="tab"]',
+    'input[type="button"]', 'input[type="submit"]', 'summary',
+  ].join(',');
+  const DIALOGS = '[role="dialog"],[role="alertdialog"],dialog[open]';
+  const PANELS = '[role="region"],section[aria-label],section[aria-labelledby]';
+  const ATTR = 'data-mozaiks-control';
+  let before = null;
+
+  function visible(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.closest('[inert],[aria-hidden="true"]')) return false;
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+      return false;
+    }
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.height > 0;
+  }
+
+  // Inside the viewport and the top-most element at its first line.
+  function onScreen(el) {
+    if (!visible(el)) return false;
+    const box = el.getBoundingClientRect();
+    if (box.bottom <= 0 || box.right <= 0 || box.top >= innerHeight || box.left >= innerWidth) return false;
+    const x = Math.min(Math.max(box.left + Math.min(box.width / 2, 24), 0), innerWidth - 1);
+    const y = Math.min(Math.max(box.top + Math.min(box.height / 2, 10), 0), innerHeight - 1);
+    const hit = document.elementFromPoint(x, y);
+    return !!hit && (hit === el || el.contains(hit));
+  }
+
+  function controlName(el) {
+    const label = el.getAttribute('aria-label') || el.textContent || el.getAttribute('value') || '';
+    return label.replace(/\s+/g, ' ').trim().slice(0, 120);
+  }
+
+  function disabled(el) {
+    return el.disabled === true || el.getAttribute('aria-disabled') === 'true';
+  }
+
+  function describedReason(el) {
+    const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+    return ids
+      .map((id) => document.getElementById(id))
+      .filter((node) => node && visible(node))
+      .map((node) => node.textContent.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  function controlled(el) {
+    const id = el.getAttribute('aria-controls');
+    return id ? document.getElementById(id) : null;
+  }
+
+  function state(el) {
+    return {
+      selected: el.getAttribute('aria-selected'),
+      expanded: el.getAttribute('aria-expanded'),
+      open: el.tagName === 'SUMMARY' ? !!el.parentElement?.open : null,
+    };
+  }
+
+  function rootOf(selector) {
+    return (selector && document.querySelector(selector)) || document.body;
+  }
+
+  function list(selector) {
+    const root = rootOf(selector);
+    document.querySelectorAll(`[${ATTR}]`).forEach((el) => el.removeAttribute(ATTR));
+    const found = [];
+    for (const el of root.querySelectorAll(CONTROLS)) {
+      if (!visible(el)) continue;
+      const index = found.length;
+      el.setAttribute(ATTR, String(index));
+      const isTab = el.getAttribute('role') === 'tab';
+      found.push({
+        index,
+        name: controlName(el),
+        kind: isTab ? 'tab' : el.tagName === 'SUMMARY' || el.hasAttribute('aria-expanded') ? 'disclosure' : 'control',
+        selected: isTab && el.getAttribute('aria-selected') === 'true',
+        disabled: disabled(el),
+        reason: disabled(el) ? describedReason(el) : '',
+      });
+    }
+    return found;
+  }
+
+  function control(index) {
+    return document.querySelector(`[${ATTR}="${index}"]`);
+  }
+
+  function arm(index) {
+    const el = control(index);
+    before = el ? { index, state: state(el) } : null;
+    return !!el;
+  }
+
+  function classify(index) {
+    const el = control(index);
+    // A disclosure or tab answers in place: its own state changed visibly.
+    if (el && before && before.index === index) {
+      const now = state(el);
+      if (el.getAttribute('role') === 'tab' && now.selected === 'true' && before.state.selected !== 'true') {
+        const panel = controlled(el);
+        if (panel && visible(panel)) return { answer: 'tab' };
+      }
+      if (now.open !== null && now.open !== before.state.open && visible(el)) {
+        return { answer: 'disclosure' };
+      }
+      if (now.expanded !== null && now.expanded !== before.state.expanded) {
+        const region = controlled(el);
+        if (now.expanded === 'false' || (region && visible(region))) return { answer: 'disclosure' };
+      }
+    }
+    const focused = document.activeElement;
+    if (!focused || focused === document.body || focused === el) {
+      return { answer: null, reason: 'focus stayed on the control' };
+    }
+    const dialog = focused.closest(DIALOGS);
+    if (dialog && onScreen(focused)) return { answer: 'dialog' };
+    const message = focused.closest('[role="status"],[role="alert"]');
+    if (message) {
+      if (!onScreen(focused)) return { answer: null, reason: 'the focused message is off screen or covered' };
+      return {
+        answer: message.getAttribute('role'),
+        pending: message.getAttribute('aria-busy') === 'true',
+        text: message.textContent.replace(/\s+/g, ' ').trim().slice(0, 200),
+      };
+    }
+    const panel = focused.closest(PANELS);
+    if (panel && el && panel.contains(el)) {
+      return { answer: null, reason: 'focus moved inside the control’s own section, not to a result' };
+    }
+    if (panel) {
+      return onScreen(focused)
+        ? { answer: 'panel' }
+        : { answer: null, reason: 'the focused result is off screen or covered' };
+    }
+    return { answer: null, reason: 'focus moved, but not into a dialog, result panel or message' };
+  }
+
+  globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen };
+})();
