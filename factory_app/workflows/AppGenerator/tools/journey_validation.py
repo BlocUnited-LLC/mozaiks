@@ -10,6 +10,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from importlib.metadata import entry_points
+from time import monotonic_ns
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -21,6 +22,7 @@ from factory_app.workflows._shared.revision_app_source import (
     revision_app_source_id,
 )
 from factory_app.workflows.AppGenerator.tools import browser_validation as browser
+from factory_app.workflows.AppGenerator.tools.journey_evidence import journey_evidence
 from factory_app.workflows.AppGenerator.tools.record_checks import (
     RecordChecks,
     compile_record_checks,
@@ -202,12 +204,14 @@ def _snapshot(
 
 async def _collect(
     snapshot: _Snapshot, catalog: AppJourneyCatalog, checks: Mapping[str, _Check], image: str, context: Any,
-) -> tuple[dict[str, Any], JourneyActionCoverage | None]:
+) -> tuple[dict[str, Any], JourneyActionCoverage | None, dict[str, int]]:
     actions, forms = {}, {}
+    elapsed_ms = {}
     failed, unverified = [], []
     version = snapshot.index.artifact_version_id
     for row in catalog.journeys:
         key = row.journey_id
+        started = monotonic_ns()
         try:
             options = {}
             if snapshot.generated and snapshot.generated.private:
@@ -226,20 +230,21 @@ async def _collect(
         except Exception:
             # Never include browser errors, page content or fixture values in a workflow result.
             unverified.append(key)
+        elapsed_ms[key] = (monotonic_ns() - started) // 1_000_000
     result = {
         "status": "failed" if failed else "unverified" if unverified else "passed",
         "passed": list(actions), "failed": failed, "unverified": unverified,
     }
     if failed or unverified:
-        return result, None
+        return result, None, elapsed_ms
     coverage = JourneyActionCoverage(
         app_id=catalog.app_id, artifact_version_id=version, graph_digest=snapshot.graph_digest,
         catalog_sha256=catalog.catalog_sha256, independent=True, passing_journey_ids=tuple(actions),
         action_paths_by_journey=actions, form_section_ids_by_journey=forms,
     )
     if len(coverage.model_dump_json().encode()) > 16384:
-        return {**result, "status": "unverified"}, None
-    return result, coverage
+        return {**result, "status": "unverified"}, None, elapsed_ms
+    return result, coverage, elapsed_ms
 
 
 # Worker-local only. Never deserialize observations from a workflow variable or generated bundle.
@@ -288,7 +293,7 @@ async def _baseline(
             _remember(key, coverage)
         if coverage := _observed.get(key):
             return before, coverage, "reused"
-        _, observed = await _collect(before, catalog, checks, image, context)
+        _, observed, _ = await _collect(before, catalog, checks, image, context)
         _remember(key, observed)
         return before, observed, "collected" if observed else "incomplete"
     except Exception:
@@ -336,10 +341,11 @@ async def observe_journeys(
     if before:
         baseline.update(record_id=before.record_id, build_id=before.build_id, archive_sha256=before.index.artifact_version_id,
                         graph_digest=before.graph_digest)
-    result, coverage = await _collect(candidate, catalog, checks, image, context)
+    result, coverage, elapsed_ms = await _collect(candidate, catalog, checks, image, context)
     _remember(_key(context, image, candidate, catalog), coverage if reusable else None)
     result.update(
         selection=report.selection.model_dump(mode="json"), baseline=baseline,
+        impact=journey_evidence(report, result, elapsed_ms, context, source, candidate.index.app_context_graph),
         build_id=binding.build_id, archive_sha256=candidate.index.artifact_version_id,
     )
     if coverage:
