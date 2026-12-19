@@ -928,9 +928,11 @@ It must not silently create a different application model.
 > [ADR 0004 amendment](../adr/0004-mozaikspay-first-commercialization-boundary.md#amendment-2026-12-15-mozaikspay-only)):
 > for payments, MozaiksPay is the only provider for apps that take money, so
 > "Default does not mean mandatory" and the default/recommended selection in
-> this section and section 19 no longer apply to payments. The self-managed
-> path and any other payment-provider choice are retired by ADR 0029's WP3C;
-> until then, do not extend them. Other managed capabilities are unchanged.
+> this section and section 19 no longer apply to payments. The
+> generated-bundle check already refuses any other payment provider (#1298);
+> the self-managed path is
+> retired by ADR 0029's WP3C, and until then, do not extend it. Other managed
+> capabilities are unchanged.
 
 Mozaiks OSS should support managed capabilities through provider-compatible contracts.
 

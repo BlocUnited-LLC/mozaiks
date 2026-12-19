@@ -460,9 +460,12 @@ The rule (ADR 0029): apps integrate only with MozaiksPay, and product copy and
 chat name only MozaiksPay. The payment processor it uses is an internal detail
 of the hosted service, named only on the legal surfaces ADR 0029 lists; never
 deny that it exists when asked.
-Processor-specific code paths that remain in this repository, such as a
-fulfillment source (removed by WP4) and factory prompt examples (removed by
-WP3C), are removed by that ADR's retirement work; do not add new ones.
+Processor-specific code paths that remain in this repository, a
+fulfillment source (removed by WP4) and a discovery label and keyword
+(replaced by WP3C), are removed by that ADR's retirement work; do not add new
+ones. The generated-bundle check's detection catalog
+(`factory_app/build_context/AppGenerator/payment_provider_backstop.yaml`)
+names processors only to refuse them.
 
 ### What lives where
 
@@ -477,10 +480,8 @@ WP3C), are removed by that ADR's retirement work; do not add new ones.
 ### What NOT to build in OSS for this
 
 - Do not add a payment-processor adapter, SDK or webhook handler to OSS or to
-  generated apps. Every app that takes money uses MozaiksPay (ADR 0029).
-  Current: factory prompts, the `custom_payments_provider` alternative and the
-  `commerce` pack still describe an app-owned `services/adapters/payments/`
-  path; WP3C removes it. Until then, do not extend it.
+  generated apps. Every app that takes money uses MozaiksPay (ADR 0029), and
+  the generated-bundle check refuses any other payment provider.
 - Do not build credential issuance in OSS. It requires the hosted MozaiksPay
   service, which owns the payment-processor accounts.
 - Do not build a second wallet or subscription state store for self-hosted

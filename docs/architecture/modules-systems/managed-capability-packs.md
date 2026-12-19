@@ -3,9 +3,10 @@
 > Superseded in part by
 > [ADR 0029](../../adr/0029-deterministic-subscriptions.md) (see the
 > [ADR 0004 amendment](../../adr/0004-mozaikspay-first-commercialization-boundary.md#amendment-2026-12-15-mozaikspay-only)):
-> MozaiksPay is the only payment provider for apps that take money. The
-> `entitlement_dispatch` override and any other provider choice described
-> here are retired by ADR 0029's WP3C; until then, do not extend them.
+> MozaiksPay is the only payment provider for apps that take money, and
+> the generated-bundle check refuses any other (#1298). The `entitlement_dispatch`
+> override described here is retired by ADR 0029's WP3C; until then, do not
+> extend it.
 
 Managed capability packs let generated apps consume operator-managed services
 without receiving the hosted service implementation.

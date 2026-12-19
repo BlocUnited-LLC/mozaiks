@@ -3,9 +3,10 @@
 > Superseded in part by
 > [ADR 0029](../../adr/0029-deterministic-subscriptions.md) (see the
 > [ADR 0004 amendment](../../adr/0004-mozaikspay-first-commercialization-boundary.md#amendment-2026-12-15-mozaikspay-only)):
-> MozaiksPay is the only payment provider for apps that take money. Any other
-> provider or fulfillment source described here is retired by ADR 0029's WP3C
-> and WP4; until then, do not extend them.
+> MozaiksPay is the only payment provider for apps that take money, and
+> the generated-bundle check refuses any other (#1298). Any other fulfillment
+> source described here is retired by ADR 0029's WP4; until then, do not
+> extend it.
 
 ## Purpose
 

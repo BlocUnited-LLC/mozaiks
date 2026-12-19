@@ -8,9 +8,11 @@ Status: accepted (implementation staged). The work lands in the order given in
 on the pull request that adds or changes them.
 
 The Decision and Rules sections state the target. A statement about the
-repository as it is today is marked **Current**: verified at `95caf8e09` and
-cited by path and symbol. Everything else is target state that does not exist
-yet; **Planned** names the work package (WP) that delivers it.
+repository as it is today is marked **Current**: verified at `4ba07a9ba` and
+cited by path and symbol. A statement about the hosted service names App Zero
+(`mozaiks-app`) and was verified on its `main` at `0052e5686`. Everything else
+is target state that does not exist yet; **Planned** names the work package
+(WP) or pull request that delivers it.
 
 ## Decision
 
@@ -41,9 +43,11 @@ money moves.
    an owner receipt, and a running fingerprint and runtime that match what was
    proven.
 6. **Typed changes against one head.** After confirmation every change is a
-   typed patch applied by code against one decision head per app. A sold plan
-   id never changes its terms, and the hosted service decides what counts as
-   sold.
+   typed patch applied by code against one decision head per app. Existing
+   subscribers keep the terms pinned on their subscription; an edit changes
+   only the offer for new sales, and only MozaiksPay can move a subscriber
+   onto newer terms, at renewal
+   ([ADR 0030](0030-reviewed-evidence-and-subscription-changes.md)).
 7. **A fence around model-written code.** Generated code cannot reach billing
    internals, keys, routes or plan state.
 8. **Enforced mechanisms only.** Guarantees rest on checks inside CI jobs that
@@ -61,30 +65,60 @@ money moves.
 
 Current:
 
-- Selling is an environment switch. `MONETIZATION_ENABLED` defaults to `false`
-  in the `context_variables.yaml` of four factory workflows: `ValueEngine`,
-  `DesignDocs`, `SubscriptionContractDesigner` and `AgentGenerator`. One
-  process builds either selling or non-selling apps, never both.
-- The pricing designer always takes a model turn.
-  `SubscriptionContractDesigner` is a step in eight build sequences in
+- Selling is a server setting or a per-build choice, not the money flows the
+  owner approved. `MONETIZATION_ENABLED` defaults to `false` in the
+  `context_variables.yaml` of four factory workflows: `ValueEngine`,
+  `DesignDocs`, `SubscriptionContractDesigner` and `AgentGenerator`. Studio's
+  **Build with monetization** choice (`buildResolveContext` in
+  `factory_app/workflows/extended_orchestration/ui/transitions/AppTypeSelector.js`)
+  sends `monetization_enabled: true` and `builder_options.monetization.enabled`
+  for one build, and the pricing designer treats either as a request to sell
+  (`_monetization_requested` in
+  `factory_app/workflows/SubscriptionContractDesigner/tools/save_subscription_contract.py`).
+- The pricing designer no longer takes a model turn on a build that sells
+  nothing (WP3E, #1302). `SubscriptionContractDesigner` is a step in eight
+  build sequences in
   `factory_app/workflows/extended_orchestration/extension_registry.json` and a
-  dependency of two workflows. Its `orchestrator.yaml` declares no condition,
-  so `ContractDesignerAgent` speaks on every build that reaches that step,
-  whether or not the app takes money. A structured-output failure there can
-  fail a build that sells nothing.
+  dependency of two workflows. Its `orchestrator.yaml` declares an
+  `entry_outcome`, `subscription_entry_outcome` in
+  `tools/save_subscription_contract.py`, which records the no-subscription
+  result from code and ends the run as `not_monetized` when neither setting
+  asks to sell, the run carries no change request, no saved subscription is
+  being revised and no selected app's saved contract sells or is unverifiable.
+  Otherwise `ContractDesignerAgent` speaks, and a structured-output failure
+  there can still fail a build that sells.
 - A self-managed path still exists. The `entitlement_dispatch` pack
   (`factory_app/build_context/entitlement_dispatch/`) lets an app write its own
   assignment records, and `BillingFulfillmentSource` in
   `mozaiksai/core/billing/fulfillment.py` accepts sources other than
   `mozaikspay`, including `manual`, `custom` and `test`.
-- Generated apps do not pin the runtime that proved them.
-  `factory_app/workflows/AppGenerator/tools/requirements_scanner.py` writes
-  `mozaiks=={__version__}`, a released version rather than the commit that
-  built and validated the app.
+- The generated-bundle check refuses any payment provider other than
+  MozaiksPay (#1298). `_scan_payment_provider_leaks` in
+  `factory_app/workflows/AppGenerator/tools/generated_bundle_scanner.py`
+  refuses a `payments` integration other than MozaiksPay and anything under
+  `services/adapters/payments/`, and the `commerce` pack's checkout is paid
+  only through MozaiksPay (`CHECKOUT_PROVIDER` in
+  `factory_app/build_context/commerce/templates/modules/commerce/backend/service.py`).
+  The self-managed `entitlement_dispatch` provider id remains
+  (`ManagedMonetizationProvider` in
+  `factory_app/workflows/AppGenerator/tools/managed_monetization_contract.py`).
+- Generated apps pin the runtime that built them (WP5R, #1303).
+  `render_requirements` in
+  `factory_app/workflows/AppGenerator/tools/requirements_scanner.py` writes the
+  line `runtime_requirement` in `mozaiksai/source_revision.py` returns, which
+  installs that exact commit's archive, and `read_bundle_runtime` in
+  `mozaiksai/core/runtime/app/provenance.py` refuses a bundle whose runtime is
+  not pinned.
 - The provider id is fixed. `MOZAIKS_PAY_PROVIDER_ID = "mozaiks_pay"` in
   `factory_app/workflows/AppGenerator/tools/managed_monetization_contract.py`
   is the value the hosted service requires.
-- No money flow of a generated app is proven end to end. The access, grant,
+- An owner edits an accepted app's live plans without a rebuild (#1308):
+  Customer plans, `CustomerPlans` in
+  `mozaiksai/core/runtime/app/live_catalog.py`. See
+  [Revisions, delivery and the runtime](#revisions-delivery-and-the-runtime).
+- No money flow of a generated app is proven end to end, and App Zero has not
+  opened subscription sales for generated apps (its
+  `generated_app_subscription_sales` platform flag is off). The access, grant,
   plan-change and deletion rules were never written down in one place, so each
   layer decided them on its own.
 
@@ -95,11 +129,15 @@ Current:
 - MozaiksPay is the only payment provider. Code selects the `mozaikspay` pack
   from a non-empty `money_flows`; there is no provider field in any model
   schema, no processor adapter, SDK or alternative path. `monetization_provider:
-  mozaiks_pay` stays the provider id. Planned: WP3C.
+  mozaiks_pay` stays the provider id. Planned: WP3C. Current (#1298): the
+  generated-bundle check already refuses any other payment provider (see
+  [Context](#context)); the provider field and the self-managed
+  `entitlement_dispatch` choice remain until WP3C.
 - Sales run on the MozaiksPay platform account. The app owner's share goes to
   their MozaiksPay wallet. A payout is a transfer to a payout account set up
   through payout onboarding, where the payee accepts the payment processor's
-  terms. Planned: hosted work (WP6d).
+  terms. Planned: hosted work (WP6d). Owner payouts stay off until Mozaiks
+  turns them on (policy row `payouts.owner_payouts_off_until_approved`).
 - One MozaiksPay credential (client id and secret) per app and environment,
   bound to a registry record, serves hosted and self-hosted apps. Planned: WP7.
 
@@ -135,13 +173,19 @@ Current:
 - An optional, declared `entry_outcome` in a factory workflow's orchestrator
   runs a code-only function before any agent turn. It ends no-money,
   token-only, orders-only, typed-patch and nothing-to-place runs of the pricing
-  designer, so validation of model output cannot fail those builds. Planned:
-  WP3E.
+  designer, so validation of model output cannot fail those builds. Current
+  (WP3E, #1302): the mechanism (`OrchestratorEntryOutcomeSpec` in
+  `mozaiksai/core/workflow/declarative/contracts.py`, run by
+  `finish_with_entry_outcome` from `orchestration_patterns.py`) and the
+  no-money case (`subscription_entry_outcome`). Planned: WP3C for the
+  token-only, orders-only, typed-patch and nothing-to-place cases, which need
+  `money_flows`.
 - It is factory-only: generated-workflow validation refuses it
-  (`ENTRY_OUTCOME_FACTORY_ONLY`). It does not replace AG2 execution; when the
-  function does not end the run, the AG2 run proceeds unchanged. Planned:
-  WP3E. A `run_when` condition on sequence steps was rejected because it breaks
-  required dependencies.
+  (`ENTRY_OUTCOME_FACTORY_ONLY` in
+  `mozaiksai/core/workflow/contract_validation.py`). It does not replace AG2
+  execution; when the function does not end the run, the AG2 run proceeds
+  unchanged. Current (WP3E, #1302). A `run_when` condition on sequence steps
+  was rejected because it breaks required dependencies.
 
 ### What a model may decide
 
@@ -170,9 +214,26 @@ Current:
 ### Revisions, delivery and the runtime
 
 - One decision head per app with compare-and-swap, and append-only lineage.
-  A plan id the hosted service has sold is frozen: its price, currency and
-  interval never change, and it never loses a feature or allowance. A change
-  creates a new version and retires the old one. Planned: WP3C, WP5.
+  Planned: WP3C, WP5.
+- Existing subscribers keep their pinned terms; owners edit the offer for new
+  sales (policy row `catalog.subscribers_keep_pinned_terms`,
+  [ADR 0030](0030-reviewed-evidence-and-subscription-changes.md)). Current
+  (#1308): Customer plans (`CustomerPlans` in
+  `mozaiksai/core/runtime/app/live_catalog.py`) keeps one compare-and-swap
+  catalog per app with its revision history. An owner can change plan names,
+  descriptions, prices in the plan's currency and the placement of editable
+  features, add plans and retire a plan for a replacement; `_proposed` refuses
+  changes to other features, usage limits, token allowances, currency, free
+  versus paid, and the Free plan and its price. Fulfillment pins each
+  subscriber's features, limits and allowances on the assignment record
+  (`_plan_snapshot` in `mozaiksai/core/billing/fulfillment.py`), entitlement
+  checks prefer that snapshot (`ConfiguredEntitlementAdapter._capabilities_for_record`
+  in `mozaiksai/core/runtime/app/entitlements.py`), and `CustomerPlans._preview`
+  refuses to publish while an affected subscriber is unpinned. Moving existing
+  subscribers needs a billing adapter and the owner's separate confirmation
+  (`CustomerPlans._publish`); Studio passes none (`dashboard_customer_plans` in
+  `mozaiksai/hosts/studio.py`), so today an edit never changes an existing
+  subscription.
 - Delivery to apps is push plus signed pull: the same idempotent,
   order-independent commands reach hosted apps by push and self-hosted apps by
   signed push when reachable and signed pull at boot and every 60 seconds.
@@ -182,7 +243,7 @@ Current:
   billing routes, and the fulfillment ingress accepts only the MozaiksPay
   producer. Planned: WP3C (static fence), WP4 (producer binding).
 - An exported app pins the exact OSS commit that built and validated it, or
-  export is refused by name. Planned: WP5R.
+  export is refused by name. Current (WP5R, #1303): see [Context](#context).
 
 ### Enforcement
 
@@ -193,8 +254,9 @@ Guarantees rest only on:
 - runtime and provisioning refusals against persisted data;
 - steps that need the owner's live keys.
 
-`.github/CODEOWNERS` exists but is not enforced (Current), so no guarantee in
-this ADR relies on it.
+`.github/CODEOWNERS` exists but is not enforced (Current: branch protection on
+`main` does not require code-owner reviews), so no guarantee in this ADR relies
+on it.
 
 ### Decisions for this round
 
@@ -219,8 +281,10 @@ time, with the few typed fields code will read. It names no processor.
 
 - Current: only tests read it: `tests/test_subscription_policy_table.py` for
   parse, shape and first-match reachability of the access rows, and
-  `tests/test_user_facing_processor_names.py` for naming. It is not packaged
-  and no runtime code reads it.
+  `tests/test_user_facing_processor_names.py` for naming.
+  `scripts/check_subscription_trust_split.py` names its path as protected. It
+  is not packaged (`MANIFEST.in` has no rule for it) and no runtime code
+  reads it.
 - Planned: a strict loader (`policy_spec.py`, WP3) reads it, and packaging
   includes it then. The resolver (WP3), the fulfillment writer (WP4) and the
   compiler (WP3C) read the rows through that loader. The conformance oracle
@@ -233,14 +297,55 @@ time, with the few typed fields code will read. It names no processor.
   Rows (and the `money` bounds) marked `owner_decision` are defaults the owner
   confirms explicitly before live sales, with counsel where the row says so.
   Rows that set a new default beyond the agreed design carry
-  `owner_decision`, and so do the four `owner_share.<flow>` rows. The hosted
-  service decided on 2026-09-12 that the owner share of subscription payments
-  taken by hosted apps is computed net of the processing fee; today that code
-  falls back to the gross amount because it does not read the fee. The rows
-  extend that basis to self-hosted apps, token packs, orders and marketplace
-  sales, and require the fee to be read on every payment. Rows that restate
-  existing pack behaviour, such as `orders.stock_reduced_once` (the `commerce`
-  pack's inventory rule), do not.
+  `owner_decision`, and so do the `owner_share` rows that state the fee rule.
+  Rows that restate existing pack behaviour, such as
+  `orders.stock_reduced_once` (the `commerce` pack's inventory rule), do not.
+- The fee rule is the owner's decision of 2026-12-17: one MozaiksPay fee for
+  every sale, 3.5% (350 basis points) of the full sale price, rounded down to
+  the cent; the seller gets the rest, and the payment processor's fee is not
+  deducted first (`owner_share.<flow>`). It replaces the 2026-09-12 basis net
+  of the processing fee. A record made under an earlier basis keeps its own
+  arithmetic and is never repriced (`owner_share.recorded_on_each_payment`).
+  Mozaiks' own sales carry no fee and no owner share
+  (`owner_share.mozaiks_own_sales`). A generated app's customer buying AI
+  tokens is that app owner's sale, recorded as held earnings
+  (`owner_share.token_purchases`). The app owner's commission on a
+  marketplace sale is also taken on the full price; that part is a default
+  the owner confirms. Planned: App Zero implements the rule in
+  [BlocUnited-LLC/mozaiks-app#722](https://github.com/BlocUnited-LLC/mozaiks-app/pull/722)
+  (head `662e4255`, not merged), in `app/services/mozaikspay_fee.py`
+  (`split_sale`). Current on App Zero `main`: the subscription take
+  (`compute_subscription_take_fields`) records a gross fallback because the
+  payment message never carries the processing fee; one-time checkouts take
+  3.5% of the full amount (`compute_marketplace_fee_fields`); and a generated
+  app customer's AI token purchase is not recorded as the owner's earning
+  (`WalletService.on_checkout_payment_succeeded` skips `token_top_up`).
+- Granted tokens are taken back only by a refund or a chargeback
+  (`grants.taken_back_only_on_refund`). Current: a `refund_applied` or
+  `chargeback_applied` fulfillment command debits its `token_amount` once
+  (`_TOKEN_DEBIT_EVENTS` and `BillingFulfillmentService._apply_wallet_debit` in
+  `mozaiksai/core/billing/fulfillment.py`); the ledger refuses a debit larger
+  than the balance unless the wallet allows a negative balance
+  (`TokenWalletLedger.debit` in `mozaiksai/core/tokens/wallet.py`). Plan
+  changes and cancellations never debit.
+- The renewal backstop is added once, to the period's end
+  (`windows`, `limits.renewal_backstop_hours`). App Zero's hosted assignment
+  rows already store the period end plus 72 hours in their own `expires_at`
+  (`PROVIDER_RENEWAL_GRACE` and `provider_expiry` in
+  `app/modules/hosted_billing/backend/hosted_assignment.py`), and the OSS
+  runtime compares a stored `expires_at` with the current time and adds
+  nothing (`ConfiguredEntitlementAdapter._check_single_plan`), so no reader
+  adds the 72 hours a second time.
+- Owner payouts are gated, not sales (`payouts.owner_payouts_off_until_approved`).
+  Current on App Zero `main`: the `real_payouts` platform flag
+  (`app/config/platform_flags.yaml`) is off, and while it is off payout
+  requests, payout setup links and payout account setup are refused
+  (`request_payout`, `get_connect_url` and `setup_payout_account` in
+  `app/modules/wallet/backend/service.py`). The payout compliance runbook
+  (`docs/operations/runbooks/mozaikspay-payout-compliance.md`) requires its
+  approval, evidence stamp `MOZAIKS_PAYOUT_COMPLIANCE_APPROVED_AT`, before
+  payouts are enabled for anyone. No sale, including Mozaiks' own, waits on
+  payout setup.
 - Two kinds of ending are kept apart. An app that stops selling, including a
   suspension for a reason other than safety, cancels customer subscriptions
   at period end (`lifecycle.app_stops_selling`). An app suspended because it
@@ -269,6 +374,33 @@ time, with the few typed fields code will read. It names no processor.
   (`lifecycle.subject_deletion`, `lifecycle.subject_deletion_restore`,
   `lifecycle.subject_deletion_erasure`).
 - The table is protected: see [Trust split](#trust-split).
+
+## What is not proven
+
+The table writes these down, but no build has proven them end to end (its
+`unproven` section). Nothing here claims they work until a build proves
+them.
+
+- **Yearly billing.** `intervals` allows a yearly plan, but no yearly
+  subscription has been proven. In particular, how a monthly token allowance
+  is given across a yearly period is unproven: the wallet keys a monthly
+  allowance by the calendar month of the fulfillment message that grants it
+  (`TokenWalletLedger.ensure_plan_allowances` in
+  `mozaiksai/core/tokens/wallet.py`), and a yearly plan renews once a year.
+- **Currencies other than the US dollar.** The table lists five currencies,
+  but every payment path exercised so far is in US dollars. App Zero's wallet, which holds owners'
+  shares, is USD-only: a subscription share in another currency is parked
+  (`parked_currency_unsupported` in `_journal_subscription_revenue_share`,
+  `app/modules/hosted_billing/backend/service.py`) and
+  `WalletService.credit_app_earnings` refuses scoped earnings in another
+  currency.
+- **Tokens during a free trial.** By `grants.paid_period` a trial period, for
+  which nothing is paid, grants no tokens, but no build has proven what a trial
+  grants. Today the runtime grants a plan's allowance on an activation or
+  update message without knowing what was paid
+  (`BillingFulfillmentService._apply_plan_allowances` in
+  `mozaiksai/core/billing/fulfillment.py`); the net-of-credit grant is Planned
+  (WP4).
 
 ## Trust split
 
@@ -444,6 +576,12 @@ authority cutover is untouched.
 - [ADR 0023](0023-approved-role-grants-for-generated-apps.md): a gated action
   must be callable by the roles the approved access policy grants; repairs may
   not add roles.
+- [ADR 0030](0030-reviewed-evidence-and-subscription-changes.md) (proposed):
+  owners edit the offer for new sales in Customer plans without a rebuild,
+  existing subscribers keep their pinned terms, and only MozaiksPay moves a
+  subscriber onto newer terms, at renewal. The policy row
+  `catalog.subscribers_keep_pinned_terms` states the same and replaces this
+  ADR's earlier rule that a sold plan id is frozen.
 - [ADR 0026](0026-build-scoped-reviewed-pack-selection.md) (proposed): the
   `mozaikspay` pack is selected by code from `money_flows`, inside reviewed
   pack selection. Its provider-choice language (an explicit owner provider
@@ -474,6 +612,14 @@ authority cutover is untouched.
   placement is the smallest closed task code can check.
 - Gating only placements a page reaches: rejected; two builds of one decision
   must enforce the same access.
+- Freezing every sold plan id, so that each change is a new version:
+  replaced by Customer plans (#1308, ADR 0030), where owners edit the offer
+  for new sales and existing subscribers keep the terms pinned on their
+  records.
+- Computing the owner's share net of the processing fee (the 2026-09-12
+  hosted basis): replaced by the owner's 2026-12-17 full-price rule. The net
+  basis needs each payment's processing fee, which the hosted service's
+  payment messages do not carry.
 - Granting tokens by paid value, or topping up against the old grant:
   rejected; the first leaks tokens on upgrades and the second depends on
   message order. The net-of-credit grant balances with time paid for.
@@ -496,36 +642,42 @@ authority cutover is untouched.
   by their replacing work packages. A self-hoster who wants a different
   payment integration owns it outside the generated billing contract, and
   Mozaiks hosting refuses apps that carry one (Planned: G15, hosted work).
-- The hosted service must read each payment's processing fee, because the
-  owner's share is computed net of it (policy rows `owner_share.*`).
+- The hosted service never needs a payment's processing fee to compute an
+  owner's share: one fee, 3.5% of the full price, applies to every sale
+  (policy rows `owner_share.*`; Planned: BlocUnited-LLC/mozaiks-app#722).
 
 ## Implementation order
 
 1. WP0: this ADR, the policy table, the trust-split step, neutral public text
    and the reference build prompts in `scripts/journeys/`.
-2. Hosted-service fixes for its own subscriptions (hosted work).
-3. WP3E: the designer's entry outcome.
-4. WP5R: exported apps pin the runtime that proved them.
+2. Hosted-service fixes for its own subscriptions (hosted work; App Zero #715,
+   merged, made App Zero's own Cloud subscriptions provider-only).
+3. WP3E: the designer's entry outcome (merged, #1302; the no-money case).
+4. WP5R: exported apps pin the runtime that proved them (merged, #1303).
 5. WP3: one strict plan file and one resolver.
 6. WP4: order-independent, producer-bound fulfillment and the net-of-credit
    grant; protected oracle and scenarios first.
 7. The hosted product moves onto that runtime (hosted work).
 8. WP3C: the compiler, the closed decision and the MozaiksPay-only factory;
-   `subscriptions` and `token_purchases` enter `money_flows`.
+   `subscriptions` and `token_purchases` enter `money_flows`. #1298 (merged)
+   already refuses other payment providers in generated apps.
 9. WP5: generated apps sell, and every selling build is proven.
 10. Hosted selling for generated apps (hosted work).
 11. WP6c: one-time orders; `one_time_sales` enters `money_flows`.
-12. Owner payouts after payout onboarding (hosted work).
+12. Owner payouts after payout onboarding and the payout compliance approval
+    (hosted work; `real_payouts` stays off until then).
 13. WP7: self-hosted apps sell with one credential, push and pull.
 14. WP8: marketplace payouts; `marketplace_payouts` enters `money_flows`.
 
 Current: no money flow of a generated app works end to end, and the
 `money_flows` enum does not exist yet. MozaiksPay code paths exist today for
 subscriptions and token top-ups (the `mozaikspay` pack and the fulfillment
-commands). One-time orders have only the `commerce` pack's app-owned
-merchant-integration path (`start_checkout` emits a checkout request, and
-`record_checkout_result` records a payment the app's own integration
-verified), which WP3C removes and WP6c replaces. Marketplace payouts have no
+commands). For one-time orders the `commerce` pack's checkout is MozaiksPay
+only (#1298): `start_checkout` emits a checkout request naming MozaiksPay, and
+`record_checkout_result` refuses a result from any other provider
+(`CommerceService` in the pack's `backend/service.py` template). The hosted
+side of order payment is WP6c; App Zero keeps buyer checkout closed (its
+`generic_checkout_sales` platform flag is off). Marketplace payouts have no
 path.
 
 ## Reversibility
@@ -570,7 +722,10 @@ Current, in this ADR's pull request:
 - `tests/test_subscription_policy_table.py`: the table parses with a loader
   that refuses duplicate keys; its rows are complete and consistent; every row
   names its flows; under first-match every input finds an access row and every
-  access row decides some input; every flow has the stop-selling row.
+  access row decides some input; every flow has the stop-selling row; the fee
+  rows use the full-price basis and say they are Planned; the windows name the
+  period end, not a stored expiry; and the reconciled grant, catalog, payout
+  and unproven entries are present.
 - `tests/test_subscription_trust_split.py`: the classification matrix, real
   merge commits checked with the exact CI step body, a change that weakens the
   check itself refused by the base copy, the step's exact body and position

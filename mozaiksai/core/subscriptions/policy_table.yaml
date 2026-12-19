@@ -19,6 +19,8 @@
 # Rows whose flows are only one_time_sales or marketplace_payouts take effect
 # when that money flow ships; until then nothing reads them.
 #
+# The `unproven` section at the end names what no build has proven yet.
+#
 # Protected file: scripts/check_subscription_trust_split.py refuses a pull
 # request that changes this file together with runtime code (anything else
 # under mozaiksai/, factory_app/ or mozaiks_cli/). Change the rule and the code
@@ -76,20 +78,25 @@ statuses:
   canonical: [active, trialing, past_due, incomplete, paused, cancelled, expired]
   access: [active, trialing, past_due]
 
+# renewal_backstop_hours is added once, to period_end (see windows).
 limits:
   max_past_due_days: 30
   renewal_backstop_hours: 72
   deletion_restore_days: 14
 
-# Time windows the access rows refer to. expires_at is the current period's
-# end date; status_since is when the record entered its current status.
+# Time windows the access rows refer to. period_end is the end of the current
+# paid period as MozaiksPay reports it; status_since is when the record
+# entered its current status. The 72 hours are added to period_end exactly
+# once. A store that keeps period_end plus the backstop as its own expiry
+# (App Zero's hosted assignment rows keep it in expires_at) compares now with
+# that expiry and never adds renewal_backstop_hours again.
 windows:
   any: Always.
-  before_backstop_end: Now is earlier than expires_at plus renewal_backstop_hours.
-  after_backstop_end: Now is expires_at plus renewal_backstop_hours or later.
+  before_backstop_end: Now is earlier than period_end plus renewal_backstop_hours.
+  after_backstop_end: Now is period_end plus renewal_backstop_hours or later.
   within_past_due_limit: >-
     Now is earlier than status_since plus max_past_due_days, and earlier than
-    expires_at plus renewal_backstop_hours.
+    period_end plus renewal_backstop_hours.
   beyond_past_due_limit: Any time that is not within_past_due_limit.
 
 # What the plan named on a record must be for an access row to match.
@@ -282,9 +289,16 @@ grants:
       c_Q: Credit for unused time on an earlier plan Q carried by the same invoice, in cents.
       A_Q: Token allowance of plan Q, per period.
       L_Q: List price of plan Q, in cents. A plan with no price contributes nothing.
-  - id: grants.never_taken_back
+  - id: grants.taken_back_only_on_refund
     flows: [subscriptions, token_purchases]
-    rule: Tokens already granted are never taken back.
+    rule: >-
+      Tokens already granted are taken back only when MozaiksPay reports a
+      refund or a chargeback: the runtime then debits the token amount that
+      message names, once per message. If the balance is smaller than that
+      amount, the debit is refused, unless the app's token wallet allows a
+      negative balance, in which case the balance goes below zero. Nothing
+      else takes granted tokens back: a plan change, a cancellation or a new
+      period never removes tokens already given.
   - id: grants.default_plan_monthly
     flows: [subscriptions, token_purchases]
     rule: The Free plan's token allowance, if any, is granted once per calendar month in UTC.
@@ -345,8 +359,10 @@ offers:
     offer: retired
     purchasable: false
     rule: >-
-      A sold plan replaced by a newer version. Existing subscribers keep it and
-      renew at its price; nobody new can buy it.
+      A plan the owner retired in favour of a replacement. Existing
+      subscribers keep it with its pinned terms and renew at its price unless
+      they are moved at renewal (catalog.subscribers_keep_pinned_terms);
+      nobody new can buy it.
   - id: offer.contact_sales
     flows: [subscriptions]
     offer: contact_sales
@@ -354,13 +370,23 @@ offers:
     rule: Hand-written catalogs only. Sold by arrangement, with no self-serve checkout.
 
 catalog_rules:
-  - id: catalog.sold_plans_frozen
+  - id: catalog.subscribers_keep_pinned_terms
     flows: [subscriptions, token_purchases]
     rule: >-
-      Once a plan has been sold, its price, currency and interval never change,
-      it never loses a feature or token allowance, it is never renamed, and it
-      never leaves the catalog. A change creates a new version (for example
-      pro_v2) and retires the old one.
+      Existing subscribers keep the features, usage limits and token
+      allowances pinned on their subscription record, even if the plan is
+      later edited or retired; publishing an edit is refused while an
+      affected subscriber's terms are not pinned. Owners can edit the offer
+      for new sales in Customer plans: plan names, descriptions and prices in
+      the plan's currency, which editable features each plan includes, new
+      plans, and retiring a plan in favour of a replacement. A new
+      subscription takes the offer current when it is bought. An edit cannot
+      change a plan's other features, usage limits or token allowances, its
+      currency, whether it is free or paid, the Free plan or its price, or
+      token packs; those need a new reviewed build. A retired plan id is
+      never reused. Existing subscribers move onto a newer offer only at
+      renewal, only through MozaiksPay, and only after the owner separately
+      confirms it (ADR 0030).
   - id: catalog.unconfirmed_never_gates
     flows: [subscriptions, token_purchases]
     rule: Nothing the owner has not confirmed can lock a feature or charge anyone.
@@ -473,8 +499,8 @@ lifecycle:
       "pending funding" and the refund goes to support. A failed refund is
       retried or handled by support, and its status stays visible. The app's
       owner pays for these refunds: each refund is taken from the owner's
-      balance in full, including the card fee and MozaiksPay's fee on the
-      refunded part, neither of which is returned. For a marketplace sale, the
+      balance in full, including MozaiksPay's fee on the refunded part, which
+      is not returned. For a marketplace sale, the
       seller's share is taken back first (owner_share.refund_or_dispute_reverses)
       and the owner pays the rest. Held payouts and the owner's balance pay
       for refunds first; what they cannot cover follows
@@ -521,80 +547,97 @@ orders:
     flows: [one_time_sales]
     rule: A refund marks the order refunded once.
 
+# One MozaiksPay fee rule for every sale (the owner's decision of 2026-12-17):
+# MozaiksPay's fee is fee_bps (350 basis points, 3.5%, the hosted service's one
+# fee setting) of the full sale price, rounded down to the cent, and the seller
+# gets the rest. It replaces the 2026-09-12 basis net of the processing fee.
+# Planned: the hosted service implements it in BlocUnited-LLC/mozaiks-app#722,
+# which has not merged; ADR 0029 says what the hosted service does until then.
 owner_share:
   - id: owner_share.subscriptions
     flows: [subscriptions]
-    basis: net_of_processing_fee
+    basis: gross_sale_price
     remainder_to: owner
     rule: >-
-      For each subscription payment, the card processing fee comes off first.
-      MozaiksPay's fee is its rate from the MozaiksPay fee table applied to
-      what is left, rounded down to the cent. The app owner gets the rest.
+      For each subscription payment to an app owner, MozaiksPay's fee is its
+      rate applied to the full sale price, rounded down to the cent. The app
+      owner gets the rest. The payment processor's fee is not deducted from
+      the owner's share.
     formula: >-
-      net = amount - min(processing_fee, amount);
-      platform_fee = floor(net * fee_bps / 10000); owner_share = net - platform_fee
+      platform_fee = floor(amount * fee_bps / 10000); owner_share = amount - platform_fee
     owner_decision: >-
-      Net of the processing fee is the basis the hosted service decided on
-      2026-09-12 for the owner share of subscription payments that hosted
-      apps take; today that code falls back to the gross amount because it
-      does not read the fee. Extending the basis to self-hosted apps, token
-      packs, orders and marketplace sales, and reading the fee on every
-      payment, is a default the owner confirms before live sales.
+      The owner decided this rule on 2026-12-17 for every sale through
+      MozaiksPay. Planned: BlocUnited-LLC/mozaiks-app#722, not merged yet.
+      The owner confirms it here before live sales.
   - id: owner_share.token_purchases
     flows: [token_purchases]
-    basis: net_of_processing_fee
+    basis: gross_sale_price
     remainder_to: owner
-    rule: Token pack payments are split the same way as subscription payments.
+    rule: >-
+      A token pack a generated app's customer buys is that app owner's sale,
+      split the same way as a subscription payment. The owner's share is
+      recorded as held earnings, which the owner cannot spend or withdraw
+      until MozaiksPay can verify the sale's seller and order.
     formula: >-
-      net = amount - min(processing_fee, amount);
-      platform_fee = floor(net * fee_bps / 10000); owner_share = net - platform_fee
+      platform_fee = floor(amount * fee_bps / 10000); owner_share = amount - platform_fee
     owner_decision: >-
-      Net of the processing fee is the basis the hosted service decided on
-      2026-09-12 for the owner share of subscription payments that hosted
-      apps take; today that code falls back to the gross amount because it
-      does not read the fee. Extending the basis to self-hosted apps, token
-      packs, orders and marketplace sales, and reading the fee on every
-      payment, is a default the owner confirms before live sales.
+      The owner decided this rule on 2026-12-17 for every sale through
+      MozaiksPay, including AI tokens a generated app's customer buys.
+      Planned: BlocUnited-LLC/mozaiks-app#722, not merged yet. The owner
+      confirms it here before live sales.
   - id: owner_share.one_time_sales
     flows: [one_time_sales]
-    basis: net_of_processing_fee
+    basis: gross_sale_price
     remainder_to: owner
-    rule: Order payments are split the same way as subscription payments.
+    rule: Order payments to an app owner are split the same way as subscription payments.
     formula: >-
-      net = amount - min(processing_fee, amount);
-      platform_fee = floor(net * fee_bps / 10000); owner_share = net - platform_fee
+      platform_fee = floor(amount * fee_bps / 10000); owner_share = amount - platform_fee
     owner_decision: >-
-      Net of the processing fee is the basis the hosted service decided on
-      2026-09-12 for the owner share of subscription payments that hosted
-      apps take; today that code falls back to the gross amount because it
-      does not read the fee. Extending the basis to self-hosted apps, token
-      packs, orders and marketplace sales, and reading the fee on every
-      payment, is a default the owner confirms before live sales.
+      The owner decided this rule on 2026-12-17 for every sale through
+      MozaiksPay. Planned: BlocUnited-LLC/mozaiks-app#722, not merged yet.
+      The owner confirms it here before live sales.
   - id: owner_share.marketplace_payouts
     flows: [marketplace_payouts]
-    basis: net_of_processing_fee
+    basis: gross_sale_price
     remainder_to: seller
     rule: >-
-      For a sale by a third-party seller, the card processing fee comes off
-      first. MozaiksPay's fee and the app owner's commission are each applied
-      to what is left and rounded down to the cent. The seller gets the rest.
+      For a sale by a third-party seller, MozaiksPay's fee and the app owner's
+      commission are each taken on the full sale price and rounded down to the
+      cent. The seller gets the rest. The payment processor's fee is not
+      deducted first.
     formula: >-
-      net = amount - min(processing_fee, amount);
-      platform_fee = floor(net * fee_bps / 10000);
-      commission = floor(net * commission_bps / 10000);
-      seller_share = net - platform_fee - commission
+      platform_fee = floor(amount * fee_bps / 10000);
+      commission = floor(amount * commission_bps / 10000);
+      seller_share = amount - platform_fee - commission
     owner_decision: >-
-      Net of the processing fee is the basis the hosted service decided on
-      2026-09-12 for the owner share of subscription payments that hosted
-      apps take; today that code falls back to the gross amount because it
-      does not read the fee. Extending the basis to self-hosted apps, token
-      packs, orders and marketplace sales, and reading the fee on every
-      payment, is a default the owner confirms before live sales.
+      MozaiksPay's fee follows the owner's 2026-12-17 rule for every sale
+      through MozaiksPay (Planned: BlocUnited-LLC/mozaiks-app#722, not merged
+      yet; it does not cover marketplace sales, which have no path). Taking the
+      app owner's commission on the full price too is a default the owner
+      confirms before live sales.
+  - id: owner_share.mozaiks_own_sales
+    flows: [subscriptions, token_purchases, one_time_sales]
+    basis: gross_sale_price
+    remainder_to: mozaiks
+    rule: >-
+      When Mozaiks itself is the seller (the hosted product's own plans, AI
+      tokens bought in the hosted product itself, and its marketplace
+      placements), no MozaiksPay fee is charged and there is no owner share:
+      the whole price is Mozaiks' revenue.
+    formula: platform_take = amount; owner_share = 0
+    owner_decision: >-
+      The owner decided this rule on 2026-12-17. Planned:
+      BlocUnited-LLC/mozaiks-app#722, not merged yet. The owner confirms it
+      here before live sales.
   - id: owner_share.recorded_on_each_payment
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     rule: >-
-      Every payment message carries the processing fee and the fee rate used,
-      so each split can be checked to the cent.
+      Every payment record carries the seller, the fee basis, the fee rate
+      and policy used, MozaiksPay's take and the owner's share, so each split
+      can be checked to the cent. A record made under an earlier basis (the
+      2026-09-12 basis net of the processing fee, its gross fallback, or a
+      rate a checkout recorded before the change) keeps its own arithmetic
+      and is never repriced.
   - id: owner_share.available_after_settlement
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     rule: An owner's or seller's share can be paid out only after the payment's funds have settled.
@@ -621,14 +664,20 @@ payouts:
   - id: payouts.within_available_share
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     rule: A payout can never be larger than the payee's available share.
-  - id: payouts.setup_before_live_sales
+  - id: payouts.owner_payouts_off_until_approved
     flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
     rule: >-
-      In live mode an app cannot sell until its owner has finished payout
-      setup (PAYOUT_ONBOARDING_REQUIRED_TO_SELL). This is the hosted
-      MozaiksPay setting payout_onboarding_before_sale, which defaults to on
-      in live mode. Test mode allows selling first.
-    owner_decision: Recommended default; the owner and counsel confirm it before live sales.
+      Payouts to app owners stay off until Mozaiks turns them on. The control
+      is App Zero's real_payouts platform flag, which is off: while it is off,
+      payout requests, payout setup links and payout account setup are
+      refused. The hosted payout compliance gate requires counsel's approval
+      to be recorded (evidence stamp MOZAIKS_PAYOUT_COMPLIANCE_APPROVED_AT)
+      before payouts are enabled for anyone. This row governs owner payouts
+      only: it stops no sale, including Mozaiks' own sales, and owners' shares
+      are still recorded while payouts are off.
+    owner_decision: >-
+      Turning owner payouts on is the owner's decision, after counsel's payout
+      compliance approval.
 
 codes:
   - {code: ENTITLEMENT_REQUIRED, http_status: 402, meaning: A paid feature was used without a plan that includes it.}
@@ -640,4 +689,27 @@ codes:
   - {code: SHORTFALL_POLICY_NOT_APPROVED, meaning: The owner has not explicitly approved the shortfall funding policy, so live sales are refused.}
   - {code: ORDER_TOTAL_MISMATCH, meaning: The amount paid does not match the order, so the order stays pending.}
   - {code: PAYOUT_ONBOARDING_REQUIRED, meaning: Payout setup is not finished, so the payout is refused.}
-  - {code: PAYOUT_ONBOARDING_REQUIRED_TO_SELL, meaning: The owner has not finished payout setup, so live sales are refused.}
+
+# Written down here but not proven end to end by any build. Each entry names
+# the rows or sections it qualifies; they stay unproven until a build proves
+# them (ADR 0029, "What is not proven").
+unproven:
+  - id: unproven.yearly_billing
+    applies_to: [intervals, grants.paid_period, grants.default_plan_monthly]
+    note: >-
+      Yearly billing. The table allows a yearly plan, but no yearly
+      subscription has been proven, including how a plan's monthly token
+      allowance is given across a yearly period.
+  - id: unproven.non_usd_currencies
+    applies_to: [money, owner_share.subscriptions, owner_share.token_purchases, owner_share.one_time_sales, owner_share.marketplace_payouts]
+    note: >-
+      Currencies other than the US dollar. The hosted wallet that holds
+      owners' shares is USD-only: a share paid in another currency is parked,
+      not credited. Every path exercised so far is in US dollars; the other
+      currencies under money are unproven.
+  - id: unproven.trial_tokens
+    applies_to: [access.trialing, grants.paid_period]
+    note: >-
+      Tokens during a free trial. By grants.paid_period a trial period, for
+      which nothing is paid, grants no tokens, but no build has proven what a
+      trial grants.

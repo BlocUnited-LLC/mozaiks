@@ -119,10 +119,10 @@ OSS framework must not depend on proprietary hosted logic.
 | UI extension | Studio setup slots and safe status rendering | Managed-service onboarding flows and hosted-account UI |
 
 MozaiksPay is the recommended managed payment option. It must remain a selected
-managed adapter, not a hardcoded OSS payment runtime. From ADR 0029's WP3C it
-is the only payment provider for apps that take money, selected by code from
-the money flows the owner approved
-([ADR 0029](../../adr/0029-deterministic-subscriptions.md)).
+managed adapter, not a hardcoded OSS payment runtime. It is the only payment
+provider generated apps may contain: the generated-bundle check refuses any
+other. From ADR 0029's WP3C it is also selected by code from the money flows
+the owner approved ([ADR 0029](../../adr/0029-deterministic-subscriptions.md)).
 
 ## UI Model
 

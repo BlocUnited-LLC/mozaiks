@@ -717,12 +717,11 @@ page-local visual systems.
 `app/services/` is optional app-owned support code. `app/services/integrations/`
 contains thin clients for external or hosted APIs. `app/services/adapters/` contains
 provider-specific implementation boundaries such as auth/OIDC/OAuth,
-source-control, deployment, DNS, registrar, cloud, storage, search, email, or
-payment provider mechanics only when the app itself directly owns that provider
-integration. App-owned payment adapters are being retired: every app that takes
-money will use MozaiksPay
-([ADR 0029](docs/adr/0029-deterministic-subscriptions.md), WP3C), and that
-work package removes the factory's app-owned payment adapter path.
+source-control, deployment, DNS, registrar, cloud, storage, search or email
+mechanics only when the app itself directly owns that provider integration.
+There is no payment adapter area: MozaiksPay is the only payment provider for apps
+that take money ([ADR 0029](docs/adr/0029-deterministic-subscriptions.md)),
+and the generated-bundle check refuses an app-owned payment adapter.
 `app/services/routes/` contains explicit app-level routes only when
 a host or module extension contract requires them. These files are not modules:
 they must not own runtime actions, lifecycle state, emitted events, permissions,

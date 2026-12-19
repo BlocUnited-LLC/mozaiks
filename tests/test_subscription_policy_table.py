@@ -108,7 +108,7 @@ def test_row_ids_are_unique_and_every_row_has_a_rule(table: dict[str, Any]) -> N
 
 
 # The time windows, as predicates over two facts about "now": whether the
-# renewal backstop (expires_at plus renewal_backstop_hours) has passed, and
+# renewal backstop (period_end plus renewal_backstop_hours) has passed, and
 # whether max_past_due_days have passed since status_since. This restates the
 # prose of the table's `windows` section; a new window must be added here.
 _WINDOW_PREDICATES = {
@@ -377,9 +377,10 @@ def test_every_flow_stops_selling(table: dict[str, Any]) -> None:
 def test_owner_decision_rows(table: dict[str, Any]) -> None:
     # Defaults the owner confirms explicitly before live sales. A row that sets
     # a new default beyond the agreed design carries one, so the owner sees it
-    # as a choice; so does the fee basis of every owner_share.<flow> row, which
-    # extends the hosted subscription basis to every flow. A row restating
-    # existing pack behaviour (orders.stock_reduced_once) does not (ADR 0029).
+    # as a choice; so does every owner_share row stating the owner's
+    # 2026-12-17 fee rule, which the hosted service has not shipped yet. A row
+    # restating existing pack behaviour (orders.stock_reduced_once) does not
+    # (ADR 0029).
     marked = {row["id"] for row in _rows(table) if "owner_decision" in row}
     assert marked == {
         "plan_change.same_rank",
@@ -392,9 +393,10 @@ def test_owner_decision_rows(table: dict[str, Any]) -> None:
         "owner_share.token_purchases",
         "owner_share.one_time_sales",
         "owner_share.marketplace_payouts",
+        "owner_share.mozaiks_own_sales",
         "owner_share.available_after_settlement",
         "owner_share.refund_or_dispute_reverses",
-        "payouts.setup_before_live_sales",
+        "payouts.owner_payouts_off_until_approved",
     }
     for row in _rows(table):
         if "owner_decision" in row:
@@ -403,12 +405,75 @@ def test_owner_decision_rows(table: dict[str, Any]) -> None:
 
 
 def test_owner_share_basis_for_every_flow(table: dict[str, Any]) -> None:
+    # One MozaiksPay fee rule: fee_bps of the full sale price, rounded down.
+    # The processor's fee is never deducted first. The hosted service ships it
+    # in BlocUnited-LLC/mozaiks-app#722, so every fee row says it is Planned.
     for flow in table["flow_names"]:
         row = _row(table, "owner_share", f"owner_share.{flow}")
         assert row["flows"] == [flow]
-        assert row["basis"] == "net_of_processing_fee"
-        assert "min(processing_fee, amount)" in row["formula"]
+        assert row["basis"] == "gross_sale_price"
+        assert "floor(amount * fee_bps / 10000)" in row["formula"]
+        assert "processing_fee" not in row["formula"] and "net" not in row["formula"]
+        assert "Planned: BlocUnited-LLC/mozaiks-app#722" in row["owner_decision"]
     assert _row(table, "owner_share", "owner_share.marketplace_payouts")["remainder_to"] == "seller"
+    mozaiks = _row(table, "owner_share", "owner_share.mozaiks_own_sales")
+    assert mozaiks["remainder_to"] == "mozaiks"
+    assert "owner_share = 0" in mozaiks["formula"]
+    assert "Planned: BlocUnited-LLC/mozaiks-app#722" in mozaiks["owner_decision"]
+    tokens = _row(table, "owner_share", "owner_share.token_purchases")
+    assert "held earnings" in tokens["rule"]
+    recorded = _row(table, "owner_share", "owner_share.recorded_on_each_payment")
+    assert "never repriced" in recorded["rule"]
+
+
+def test_backstop_is_added_to_the_period_end_once(table: dict[str, Any]) -> None:
+    # A hosted store keeps period_end plus the backstop as its own expiry, so
+    # the windows name the period end, never a stored expiry.
+    for name, prose in table["windows"].items():
+        assert "expires_at" not in prose, name
+    assert "period_end plus renewal_backstop_hours" in table["windows"]["before_backstop_end"]
+
+
+def test_tokens_are_taken_back_only_on_refund_or_chargeback(table: dict[str, Any]) -> None:
+    # The runtime debits tokens for refund_applied and chargeback_applied
+    # fulfillment commands (mozaiksai/core/billing/fulfillment.py).
+    ids = {row["id"] for row in table["grants"]}
+    assert "grants.never_taken_back" not in ids
+    row = _row(table, "grants", "grants.taken_back_only_on_refund")
+    assert "refund" in row["rule"] and "chargeback" in row["rule"]
+
+
+def test_existing_subscribers_keep_pinned_terms(table: dict[str, Any]) -> None:
+    # Customer plans (mozaiksai/core/runtime/app/live_catalog.py) edits the
+    # offer for new sales; existing subscribers keep their pinned terms.
+    ids = {row["id"] for row in table["catalog_rules"]}
+    assert "catalog.sold_plans_frozen" not in ids
+    row = _row(table, "catalog_rules", "catalog.subscribers_keep_pinned_terms")
+    assert "pinned" in row["rule"] and "new sales" in row["rule"]
+
+
+def test_owner_payouts_row_names_the_real_control(table: dict[str, Any]) -> None:
+    ids = {row["id"] for row in table["payouts"]}
+    assert "payouts.setup_before_live_sales" not in ids
+    row = _row(table, "payouts", "payouts.owner_payouts_off_until_approved")
+    assert "real_payouts" in row["rule"]
+    assert "MOZAIKS_PAYOUT_COMPLIANCE_APPROVED_AT" in row["rule"]
+    assert "stops no sale" in row["rule"]
+    codes = {entry["code"] for entry in table["codes"]}
+    assert "PAYOUT_ONBOARDING_REQUIRED_TO_SELL" not in codes
+
+
+def test_unproven_items_are_named(table: dict[str, Any]) -> None:
+    entries = table["unproven"]
+    assert [entry["id"] for entry in entries] == [
+        "unproven.yearly_billing",
+        "unproven.non_usd_currencies",
+        "unproven.trial_tokens",
+    ]
+    known = set(table) | {row["id"] for row in _rows(table)}
+    for entry in entries:
+        assert entry["note"].strip(), entry["id"]
+        assert entry["applies_to"] and set(entry["applies_to"]) <= known, entry["id"]
 
 
 def test_codes(table: dict[str, Any]) -> None:

@@ -63,13 +63,15 @@ or its DO-NOT-MOVE families.
 decision above. Every generated app that takes money uses MozaiksPay, selected
 by code from the money flows the owner approved. The `entitlement_dispatch`
 override and "Default does not mean mandatory" are superseded. The decision
-takes effect with ADR 0029's WP3C: from then there is no provider choice and no
-self-managed path.
+takes effect in full with ADR 0029's WP3C: from then there is no provider
+choice and no self-managed path.
 
-- Current: the `entitlement_dispatch` pack and its tests, and the
-  `custom_payments_provider` alternative in
-  `factory_app/build_context/AppGenerator/capability_directory.yaml`, still
-  exist until WP3C removes them. Contributors must not extend them.
+- Current: the `entitlement_dispatch` pack and its tests still exist until
+  WP3C removes them. Contributors must not extend them. The
+  `custom_payments_provider` alternative is gone (#1298), and the
+  generated-bundle check refuses any payment provider other than MozaiksPay
+  (`_scan_payment_provider_leaks` in
+  `factory_app/workflows/AppGenerator/tools/generated_bundle_scanner.py`).
 - `monetization_provider: mozaiks_pay` remains the provider id.
 - Provider replaceability now means replacing the payment processor inside the
   hosted MozaiksPay service. From WP3C, generated apps depend only on the
