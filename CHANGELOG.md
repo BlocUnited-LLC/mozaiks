@@ -176,10 +176,11 @@ This project follows a practical pre-1.0 changelog format:
   (`app/data/contract.json`) and secret policy (`app/security/secrets.yaml`) on
   every alias lookup and database handle. Each file is now parsed once per
   version on disk and re-read when it changes, so edits still apply without a
-  restart; environment variables are still read on every call. On a 640 KB
-  contract a lookup drops from about 22 ms to under 1 ms, so a page that fires
-  several actions at once no longer queues them for seconds (App Zero's pricing
-  page showed "Billing status unavailable" because of this).
+  restart; environment variables are still read on every call. On a 633 KB
+  contract a lookup drops from 5 to 30 ms, depending on machine load, to about
+  0.3 ms, so a page that fires several actions at once no longer queues them
+  for seconds (App Zero's pricing page showed "Billing status unavailable"
+  because of this).
   `load_app_data_contract` and `load_secret_contract` now return a shared,
   read-only `dict`: changing it raises `TypeError`, and `copy.deepcopy` gives
   a mutable copy.
