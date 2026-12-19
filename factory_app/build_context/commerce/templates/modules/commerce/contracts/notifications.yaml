@@ -3,6 +3,9 @@ notifications:
   - id: commerce_order_receipt
     description: Notify the buyer after a successful payment.
     event_type: domain.commerce.order.paid
+    condition:
+      field: buyer_id
+      not_equals: ""
     channels:
       - in_app
     audience:

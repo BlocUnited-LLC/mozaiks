@@ -31,7 +31,6 @@ from .schemas import (
     timestamp_now,
 )
 
-
 # Every commerce checkout is paid through MozaiksPay. Buyers never choose the
 # payment provider, and record_checkout_result refuses results from any other.
 CHECKOUT_PROVIDER = "mozaikspay"
@@ -50,6 +49,29 @@ def _slugify(value: str) -> str:
 def _require_actor(ctx) -> str | None:
     actor = actor_id(ctx)
     return actor or None
+
+
+def _paid_event_delivered(receipt: Any, *, buyer_id: str) -> bool:
+    from mozaiksai.core.events.unified_event_dispatcher import EventDispatchOutcome
+    from mozaiksai.core.runtime.composition.module_event_router import ModuleEventDeliveryOutcome
+
+    if not isinstance(receipt, EventDispatchOutcome) or not receipt.listeners:
+        return False
+    # A session checkout has no in-app recipient. Only its own conditional
+    # receipt may be skipped. Every other listener and reaction must succeed.
+    for listener in receipt.listeners:
+        if listener.status == "ok":
+            continue
+        result = listener.result
+        if buyer_id or not isinstance(result, ModuleEventDeliveryOutcome) or not result.reactions:
+            return False
+        for reaction in result.reactions:
+            if not reaction.delivered and (
+                reaction.module_id != "commerce" or reaction.reaction_id != "commerce_paid_order_receipt"
+                or reaction.status != "skipped"
+            ):
+                return False
+    return True
 
 
 class CommerceService:
@@ -394,6 +416,7 @@ class CommerceService:
             "currency": currency,
             "payment": {
                 "provider": provider,
+                "buyer_is_user": actor == getattr(ctx, "user_id", None),
                 "status": "pending",
                 "provider_reference": None,
                 "checkout_id": checkout_id,
@@ -455,6 +478,10 @@ class CommerceService:
         if provider and provider != CHECKOUT_PROVIDER:
             return {"success": False, "error": "unsupported checkout provider", "order": None}
 
+        provider_reference = (provider_reference or "").strip()
+        if result_status == "paid" and len(provider_reference) > 160:
+            return {"success": False, "error": "payment reference too long", "order": None}
+
         existing_by_reference = await self.orders.find_by_provider_reference(
             ctx, provider_reference=provider_reference
         )
@@ -469,8 +496,15 @@ class CommerceService:
         if not order:
             return {"success": False, "error": "order not found", "order": None}
 
-        already_paid = order.get("status") == "paid" or (order.get("payment") or {}).get("status") == "paid"
-        if result_status == "paid" and not already_paid:
+        payment = dict(order.get("payment") or {})
+        if result_status == "paid":
+            # Fulfillment can advance the order while its payment stays paid.
+            if order.get("status") == "paid" or payment.get("status") == "paid":
+                if provider_reference and provider_reference != payment.get("provider_reference"):
+                    return {"success": False, "error": "payment reference conflict", "order": None}
+                if payment.get("pending_paid_event_id"):
+                    return await self._finish_checkout_result(ctx, order, result_status)
+                return {"success": True, "idempotent": True, "order": serialize_order(order)}
             reserve_error = await self._reserve_order_inventory(ctx, order)
             if reserve_error:
                 return {"success": False, "error": reserve_error, "order": serialize_order(order)}
@@ -482,7 +516,6 @@ class CommerceService:
             "cancelled": "cancelled",
             "expired": "expired",
         }[result_status]
-        payment = dict(order.get("payment") or {})
         payment.update(
             {
                 "provider": CHECKOUT_PROVIDER,
@@ -491,6 +524,9 @@ class CommerceService:
                 "updated_at": now,
             }
         )
+        if result_status == "paid":
+            # Save the event identity in the same write as the payment, before fan-out.
+            payment["pending_paid_event_id"] = str(uuid4())
         updates = {
             "status": mapped_order_status,
             "payment": payment,
@@ -503,22 +539,33 @@ class CommerceService:
             }
 
         updated = await self.orders.update(ctx, order_id=order_id, updates=updates)
+        return await self._finish_checkout_result(ctx, updated or {**order, **updates}, result_status)
+
+    async def _finish_checkout_result(self, ctx, order: dict[str, Any], result_status: str) -> dict[str, Any]:
+        payment = order["payment"]
+        order_id = order["order_id"]
         await self.checkout_requests.update_status(
             ctx,
             order_id=order_id,
-            updates={"status": result_status, "updated_at": now},
+            updates={"status": result_status, "updated_at": payment["updated_at"]},
         )
-        event_type = "domain.commerce.order.paid" if result_status == "paid" else "domain.commerce.checkout.failed"
-        await ctx.emit(
-            event_type,
-            {
-                "order_id": order_id,
-                "status": mapped_order_status,
-                "payment_provider": payment.get("provider"),
-                "provider_reference": payment.get("provider_reference"),
-            },
-        )
-        return {"success": True, "order": serialize_order(updated or {**order, **updates})}
+        payload = {
+            "order_id": order_id,
+            "status": "paid" if result_status == "paid" else order["status"],
+            "payment_provider": payment["provider"],
+            "provider_reference": payment.get("provider_reference") or "",
+        }
+        if result_status == "paid":
+            # Never address a receipt to a session ID or the payment callback's actor.
+            payload["buyer_id"] = order["actor_id"] if payment.get("buyer_is_user") is True else ""
+            event_id = payment["pending_paid_event_id"]
+            receipt = await ctx.emit("domain.commerce.order.paid", payload, event_id=event_id)
+            if not _paid_event_delivered(receipt, buyer_id=payload["buyer_id"]):
+                raise RuntimeError("Payment recorded but paid event dispatch needs a retry")
+            await self.orders.mark_paid_event_delivered(ctx, order_id=order_id, event_id=event_id)
+        else:
+            await ctx.emit("domain.commerce.checkout.failed", payload)
+        return {"success": True, "order": serialize_order(order)}
 
     async def list_orders(
         self,
