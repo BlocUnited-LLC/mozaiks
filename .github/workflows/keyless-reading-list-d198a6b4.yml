@@ -1,0 +1,88 @@
+name: Keyless Reading List acceptance
+on:
+  push:
+    branches: [ci/keyless-reading-list-d198a6b4]
+    paths:
+      - .github/workflows/keyless-reading-list-d198a6b4.yml
+      - scripts/ci/keyless_reading_list_hosted.py
+      - scripts/ci/keyless_reading_list_cleanup.py
+      - scripts/keyless_reading_list.py
+      - scripts/keyless_reading_list_fixture.py
+      - scripts/keyless_reading_list_boot.py
+      - tests/test_keyless_reading_list_hosted.py
+      - tests/test_keyless_reading_list_cleanup.py
+      - tests/test_keyless_reading_list_runner.py
+      - tests/test_keyless_reading_list_fixture.py
+      - tests/test_keyless_reading_list_boot.py
+      - web_shell/playwright/generated-ui/reading-list.real-host.acceptance.spec.js
+permissions: {}
+concurrency:
+  group: keyless-reading-list-d198a6b4
+  cancel-in-progress: false
+jobs:
+  reading-list:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      PYTHON_DOTENV_DISABLED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+          token: ''
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          token: ''
+          package-manager-cache: false
+      - name: Fetch and verify the exact control commit anonymously
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          [[ "$GITHUB_REPOSITORY" == BlocUnited-LLC/mozaiks ]]
+          [[ "$GITHUB_REF" == refs/heads/ci/keyless-reading-list-d198a6b4 ]]
+          [[ "$GITHUB_EVENT_NAME" == push ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          root="$(mktemp -d "$RUNNER_TEMP/mozaiks-reading-list.XXXXXXXX")"
+          echo "READING_LIST_ROOT=$root" >> "$GITHUB_ENV"
+          git init --quiet "$root/control"
+          git -C "$root/control" remote add origin https://github.com/BlocUnited-LLC/mozaiks.git
+          git -c credential.helper= -C "$root/control" fetch --quiet --no-tags --depth=8 origin "$GITHUB_SHA"
+          git -C "$root/control" checkout --quiet --detach FETCH_HEAD
+          [[ "$(git -C "$root/control" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          python3 "$root/control/scripts/ci/keyless_reading_list_hosted.py" init --root "$root"
+      - name: Prepare only pinned candidate dependencies and Chromium
+        timeout-minutes: 10
+        run: python3 "$READING_LIST_ROOT/control/scripts/ci/keyless_reading_list_hosted.py" prepare --root "$READING_LIST_ROOT"
+      - name: Resolve digest-only services and build the exact-source preview
+        timeout-minutes: 15
+        run: python3 "$READING_LIST_ROOT/control/scripts/ci/keyless_reading_list_hosted.py" images --root "$READING_LIST_ROOT"
+      - name: Run one provider-free Reading List journey
+        timeout-minutes: 22
+        run: python3 "$READING_LIST_ROOT/control/scripts/ci/keyless_reading_list_hosted.py" run --root "$READING_LIST_ROOT"
+      - name: Verify only owned resources are absent
+        if: always()
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${READING_LIST_ROOT:-}" ]]; then
+            python3 "$READING_LIST_ROOT/control/scripts/ci/keyless_reading_list_hosted.py" cleanup --root "$READING_LIST_ROOT"
+          else
+            echo '{"cleanup":"no_resources_registered"}'
+          fi
+      - name: Print only the allowlisted public receipt
+        if: always()
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${READING_LIST_ROOT:-}" && -f "$READING_LIST_ROOT/ledger.json" ]]; then
+            python3 "$READING_LIST_ROOT/control/scripts/ci/keyless_reading_list_hosted.py" summary --root "$READING_LIST_ROOT"
+          else
+            echo '{"status":"failed","execution":"not_started"}'
+            exit 1
+          fi
