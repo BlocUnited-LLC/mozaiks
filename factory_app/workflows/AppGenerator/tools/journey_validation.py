@@ -42,6 +42,7 @@ from mozaiksai.core.runtime.app.paths import (
     page_schema_name,
 )
 from mozaiksai.core.semantics.archive import archive_digest
+from mozaiksai.resources import resolve_web_shell_root
 
 
 @dataclass
@@ -298,6 +299,174 @@ async def _baseline(
         return before, observed, "collected" if observed else "incomplete"
     except Exception:
         return None, None, "unavailable"
+
+
+# Builds that select the MozaiksPay pack get its pricing and billing pages. Every
+# enabled control there must answer visibly (web_shell/live-traversal/plan-journey.js).
+PLAN_CONTROL_PACK = "mozaikspay"
+PLAN_CONTROL_ROUTES = ("/pricing", "/billing")
+_CONTROL_ROOT = "main"
+
+
+def control_answer_probe() -> str:
+    """The same in-page rule the Node harness injects; this driver only clicks and polls."""
+    root = resolve_web_shell_root()
+    if root is None:
+        raise FileNotFoundError("web_shell is not available")
+    return (root / "live-traversal" / "control-answer-probe.js").read_text(encoding="utf-8")
+
+
+def plan_control_routes(context: Any) -> tuple[str, ...]:
+    """The reviewed pack selection, not page content, decides which routes are checked."""
+    from factory_app.workflows.AppGenerator.tools import code_file_utils
+    from factory_app.workflows.AppGenerator.tools.managed_monetization_contract import selected_pack_ids
+
+    selected = selected_pack_ids(code_file_utils.selected_capability_packs(context))
+    return PLAN_CONTROL_ROUTES if PLAN_CONTROL_PACK in selected else ()
+
+
+async def _click_and_classify(page: Any, index: int, *, timeout_ms: int, settle_ms: int) -> dict[str, Any]:
+    start_url = page.url
+    navigated = False
+
+    def on_request(request: Any) -> None:
+        nonlocal navigated
+        if request.is_navigation_request() and request.frame == page.main_frame:
+            navigated = True
+
+    def on_popup(_page: Any) -> None:
+        nonlocal navigated
+        navigated = True
+
+    page.on("request", on_request)
+    page.on("popup", on_popup)
+    try:
+        await page.evaluate("i => globalThis.__mozaiksControlProbe.arm(i)", index)
+        await page.locator(f'[data-mozaiks-control="{index}"]').click(timeout=2000)
+        started = monotonic_ns()
+        pending = False
+        last: dict[str, Any] = {"answer": None, "reason": "nothing happened"}
+        while True:
+            if navigated or page.url != start_url:
+                return {"answer": "navigation"}
+            try:
+                last = await page.evaluate("i => globalThis.__mozaiksControlProbe.classify(i)", index)
+            except Exception:
+                if navigated or page.url != start_url:
+                    return {"answer": "navigation"}
+                last = {"answer": None, "reason": "the page context was lost without a navigation"}
+            if last.get("answer") and not last.get("pending"):
+                return last
+            pending = pending or bool(last.get("pending"))
+            elapsed_ms = (monotonic_ns() - started) // 1_000_000
+            if elapsed_ms > (settle_ms if pending else timeout_ms):
+                return {"answer": None, "reason": "still pending" if pending else last.get("reason") or "no answer"}
+            await asyncio.sleep(0.05)
+    finally:
+        page.remove_listener("request", on_request)
+        page.remove_listener("popup", on_popup)
+
+
+async def control_answers(
+    page: Any, url: str, *, root: str = _CONTROL_ROOT, timeout_ms: int = 1500, settle_ms: int = 10000,
+) -> dict[str, Any]:
+    """Click every enabled control under ``root`` on ``url``; each must answer visibly.
+
+    Results name controls by position and kind only, never by their text.
+    """
+    probe = control_answer_probe()
+    target_path = urlsplit(url).path
+
+    async def restart() -> bool:
+        await page.goto(url, wait_until="networkidle")
+        if urlsplit(page.url).path != target_path:
+            return False
+        await page.evaluate(probe)
+        return True
+
+    async def controls() -> list[dict[str, Any]]:
+        return list(await page.evaluate("r => globalThis.__mozaiksControlProbe.list(r)", root))
+
+    async def open_tab(tab: dict[str, Any] | None) -> list[dict[str, Any]]:
+        listed = await controls()
+        if tab is not None:
+            match = next((c for c in listed if c["kind"] == "tab" and c["name"] == tab["name"]), None)
+            if match is None:
+                raise LookupError("tab missing")
+            await page.locator(f'[data-mozaiks-control="{match["index"]}"]').click(timeout=2000)
+            listed = await controls()
+        return listed
+
+    if not await restart():
+        return {"status": "unavailable", "reason": "the route redirected"}
+    initial = await controls()
+    tabs = [c for c in initial if c["kind"] == "tab" and not c["selected"] and not c["disabled"]]
+    failures: list[dict[str, Any]] = []
+    answered: dict[str, int] = {}
+    seen: set[tuple[str, str]] = set()
+
+    def record(control: dict[str, Any], tab: dict[str, Any] | None, reason: str) -> None:
+        failures.append({"tab": tab["index"] if tab else None, "index": control["index"],
+                         "kind": control["kind"], "reason": reason})
+
+    for tab in (None, *tabs):
+        await restart()
+        for control in await open_tab(tab):
+            key = (control["kind"], control["name"])
+            if control["kind"] == "tab" or key in seen:
+                continue
+            seen.add(key)
+            if control["disabled"]:
+                if not control["reason"]:
+                    record(control, tab, "disabled without a visible reason")
+                continue
+            if not await restart():
+                return {"status": "unavailable", "reason": "the route redirected"}
+            again = await open_tab(tab)
+            if not any(c["index"] == control["index"] and c["name"] == control["name"] for c in again):
+                record(control, tab, "could not be found again after a reset")
+                continue
+            result = await _click_and_classify(page, control["index"], timeout_ms=timeout_ms, settle_ms=settle_ms)
+            if result.get("answer"):
+                answered[result["answer"]] = answered.get(result["answer"], 0) + 1
+            else:
+                record(control, tab, str(result.get("reason") or "no answer"))
+    for tab in tabs:
+        await restart()
+        match = next((c for c in await controls() if c["kind"] == "tab" and c["name"] == tab["name"]), None)
+        result = await _click_and_classify(page, match["index"], timeout_ms=timeout_ms, settle_ms=settle_ms) if match else {}
+        if result.get("answer"):
+            answered["tab"] = answered.get("tab", 0) + 1
+        else:
+            record(tab, None, str(result.get("reason") or "tab missing"))
+    return {"status": "failed" if failures else "passed", "answered": answered, "failures": failures}
+
+
+async def check_plan_controls(files: dict[str, str | bytes], image: str, context: Any) -> dict[str, Any]:
+    """Run the control-answer check on the MozaiksPay pricing and billing pages of a candidate.
+
+    Evidence only: the result is recorded beside the browser check and never
+    changes its status.
+    """
+    routes = plan_control_routes(context)
+    if not routes:
+        return {"status": "not_applicable"}
+    try:
+        binding = require_build_binding(context)
+        data = browser.preview_archive(browser.bind_preview_target(files, binding.target_app_id))
+        results: dict[str, Any] = {}
+        async with browser.sealed_preview(data, image, context) as session:
+            async with asyncio.timeout(240), browser.preview_browser(session) as instance:
+                async with browser.journey_context(instance) as browser_context:
+                    page = await browser_context.new_page()
+                    for route in routes:
+                        results[route] = await control_answers(page, browser._ORIGIN + route)
+    except Exception:
+        # Never include browser errors or page content in a workflow result.
+        return {"status": "unverified"}
+    statuses = {result["status"] for result in results.values()}
+    status = "failed" if "failed" in statuses else "passed" if statuses == {"passed"} else "unverified"
+    return {"status": status, "routes": results, "archive_sha256": archive_digest(data)}
 
 
 async def observe_journeys(

@@ -1,0 +1,190 @@
+"""MozaiksPay builds check that every pricing and billing control answers visibly.
+
+The rule itself is web_shell/live-traversal/control-answer-probe.js, proven in
+a real browser by web_shell/tests/planJourney.test.js. These tests cover the
+Python driver that injects it into the Factory's sealed preview.
+"""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from factory_app.workflows.AppGenerator.tools import browser_validation as browser
+from factory_app.workflows.AppGenerator.tools import code_file_utils
+from factory_app.workflows.AppGenerator.tools import journey_validation as journeys
+
+URL = browser._ORIGIN + "/pricing"
+
+
+class _Locator:
+    def __init__(self, page: _Page, index: int) -> None:
+        self.page, self.index = page, index
+
+    async def click(self, timeout: int) -> None:
+        self.page.clicks.append(self.index)
+        behaviour = self.page.behaviour[self.index]
+        if behaviour == "navigate":
+            request = SimpleNamespace(is_navigation_request=lambda: True, frame=self.page.main_frame)
+            for listener in list(self.page.listeners["request"]):
+                listener(request)
+        self.page.polls[self.index] = 0
+
+
+class _Page:
+    """A scripted Playwright page: each control index has one behaviour."""
+
+    def __init__(self, controls: list[dict[str, Any]], behaviour: dict[int, str], *, redirect: bool = False) -> None:
+        self.controls, self.behaviour, self.redirect = controls, behaviour, redirect
+        self.url = "about:blank"
+        self.main_frame = object()
+        self.listeners: dict[str, list[Any]] = {"request": [], "popup": []}
+        self.clicks: list[int] = []
+        self.polls: dict[int, int] = {}
+        self.probe_loaded = 0
+
+    async def goto(self, url: str, wait_until: str) -> None:
+        self.url = browser._ORIGIN + "/login" if self.redirect else url
+
+    async def evaluate(self, expression: str, arg: Any = None) -> Any:
+        if "__mozaiksControlProbe.list" in expression:
+            return [dict(control) for control in self.controls]
+        if "__mozaiksControlProbe.arm" in expression:
+            return True
+        if "__mozaiksControlProbe.classify" in expression:
+            self.polls[arg] = self.polls.get(arg, 0) + 1
+            return {
+                "dead": {"answer": None, "reason": "focus stayed on the control"},
+                "panel": {"answer": "panel"},
+                "tab": {"answer": "tab"},
+                "slow_alert": {"answer": "status", "pending": True} if self.polls[arg] < 3 else {"answer": "alert"},
+                "stuck": {"answer": "status", "pending": True},
+                "navigate": {"answer": None, "reason": "navigating"},
+            }[self.behaviour[arg]]
+        assert "__mozaiksControlProbe = {" in expression, "only the shared probe is injected"
+        self.probe_loaded += 1
+        return None
+
+    def locator(self, selector: str) -> _Locator:
+        return _Locator(self, int(selector.split('"')[1]))
+
+    def on(self, event: str, listener: Any) -> None:
+        self.listeners[event].append(listener)
+
+    def remove_listener(self, event: str, listener: Any) -> None:
+        self.listeners[event].remove(listener)
+
+
+def _control(index: int, name: str, kind: str = "control", **extra: Any) -> dict[str, Any]:
+    return {"index": index, "name": name, "kind": kind, "selected": False, "disabled": False, "reason": "", **extra}
+
+
+async def test_every_answering_control_passes_and_results_carry_no_page_text():
+    page = _Page(
+        [_control(0, "Choose Pro"), _control(1, "Start free"), _control(2, "Choose Team"),
+         _control(3, "Current plan", disabled=True, reason="This is your current plan.")],
+        {0: "panel", 1: "navigate", 2: "slow_alert"},
+    )
+    result = await journeys.control_answers(page, URL, timeout_ms=200, settle_ms=2000)
+    assert result == {"status": "passed", "answered": {"panel": 1, "navigation": 1, "alert": 1}, "failures": []}
+    assert page.clicks == [0, 1, 2]
+    assert page.listeners == {"request": [], "popup": []}
+    assert page.probe_loaded >= 4
+
+
+async def test_a_dead_control_a_stuck_status_and_an_unexplained_disabled_control_fail():
+    page = _Page(
+        [_control(0, "Choose Launch"), _control(1, "Choose Pro"), _control(2, "Choose Business", disabled=True)],
+        {0: "dead", 1: "stuck"},
+    )
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200)
+    assert result["status"] == "failed"
+    assert result["failures"] == [
+        {"tab": None, "index": 0, "kind": "control", "reason": "focus stayed on the control"},
+        {"tab": None, "index": 1, "kind": "control", "reason": "still pending"},
+        {"tab": None, "index": 2, "kind": "control", "reason": "disabled without a visible reason"},
+    ]
+    assert "Choose" not in repr(result)
+
+
+async def test_tabs_are_selected_and_their_controls_checked():
+    page = _Page([_control(0, "Apps", "tab", selected=True), _control(1, "AI", "tab"), _control(2, "Choose Pro")],
+                 {1: "tab", 2: "panel"})
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200)
+    assert result == {"status": "passed", "answered": {"panel": 1, "tab": 1}, "failures": []}
+
+
+async def test_a_redirected_route_is_unavailable_not_passed():
+    page = _Page([_control(0, "Sign in")], {0: "panel"}, redirect=True)
+    assert await journeys.control_answers(page, URL) == {"status": "unavailable", "reason": "the route redirected"}
+    assert page.clicks == []
+
+
+def test_the_shared_probe_ships_with_web_shell():
+    source = journeys.control_answer_probe()
+    assert "globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen }" in source
+    assert "elementFromPoint" in source
+
+
+def test_only_a_mozaikspay_selection_checks_pricing_and_billing(monkeypatch):
+    monkeypatch.setattr(code_file_utils, "selected_capability_packs", lambda _context: [{"capability_pack_id": "mozaikspay"}])
+    assert journeys.plan_control_routes({}) == ("/pricing", "/billing")
+    monkeypatch.setattr(code_file_utils, "selected_capability_packs", lambda _context: [{"capability_pack_id": "other"}])
+    assert journeys.plan_control_routes({}) == ()
+
+
+async def test_check_plan_controls_runs_both_routes_in_one_sealed_preview(monkeypatch):
+    opened: list[str] = []
+
+    @asynccontextmanager
+    async def sealed_preview(data, image, context):
+        opened.append(image)
+        yield "a" * 64
+
+    @asynccontextmanager
+    async def preview_browser(session):
+        yield SimpleNamespace()
+
+    @asynccontextmanager
+    async def journey_context(instance):
+        async def new_page():
+            return "page"
+        yield SimpleNamespace(new_page=new_page)
+
+    visited: list[str] = []
+
+    async def control_answers(page, url):
+        visited.append(url)
+        return {"status": "failed" if url.endswith("/billing") else "passed", "answered": {}, "failures": []}
+
+    monkeypatch.setattr(code_file_utils, "selected_capability_packs", lambda _context: [{"capability_pack_id": "mozaikspay"}])
+    monkeypatch.setattr(journeys, "require_build_binding", lambda _context: SimpleNamespace(target_app_id="app-1"))
+    monkeypatch.setattr(browser, "bind_preview_target", lambda files, app_id: files)
+    monkeypatch.setattr(browser, "preview_archive", lambda files: b"archive")
+    monkeypatch.setattr(browser, "sealed_preview", sealed_preview)
+    monkeypatch.setattr(browser, "preview_browser", preview_browser)
+    monkeypatch.setattr(browser, "journey_context", journey_context)
+    monkeypatch.setattr(journeys, "control_answers", control_answers)
+    monkeypatch.setattr(journeys, "archive_digest", lambda data: "digest")
+
+    result = await journeys.check_plan_controls({"app.json": "{}"}, "image-1", {})
+    assert opened == ["image-1"]
+    assert visited == [browser._ORIGIN + "/pricing", browser._ORIGIN + "/billing"]
+    assert result["status"] == "failed" and result["archive_sha256"] == "digest"
+
+    monkeypatch.setattr(code_file_utils, "selected_capability_packs", lambda _context: [])
+    assert await journeys.check_plan_controls({}, "image-1", {}) == {"status": "not_applicable"}
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("docker down"), ValueError("Preview ownership mismatch")])
+async def test_check_plan_controls_never_leaks_errors(monkeypatch, failure):
+    monkeypatch.setattr(code_file_utils, "selected_capability_packs", lambda _context: [{"capability_pack_id": "mozaikspay"}])
+
+    def broken(_context):
+        raise failure
+
+    monkeypatch.setattr(journeys, "require_build_binding", broken)
+    assert await journeys.check_plan_controls({}, "image-1", {}) == {"status": "unverified"}
