@@ -9,7 +9,7 @@ from factory_app.workflows.AppGenerator.tools import app_validation as gate
 from factory_app.workflows.AppGenerator.tools.build_diagnostics import build_failure_diagnostics
 from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
 from factory_app.workflows.AppGenerator.tools.task_integrity import artifact_snapshot_digest
-from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH
+from mozaiksai.core.runtime.app.paths import APP_DATA_CONTRACT_PATH, APP_JOURNEY_CATALOG_PATH
 
 
 def browser_checks_enabled() -> bool:
@@ -62,7 +62,8 @@ async def _observe_ui(
             bundle: dict[str, str | bytes] = {**files, **assets}
             observation = await check_generated_ui(files=bundle, image_id=image, context_variables=context)
             if (observation["status"] in {"passed", "not_applicable"}
-                    and APP_JOURNEY_CATALOG_PATH in bundle and _matches_snapshot(context, digest)):
+                    and (APP_JOURNEY_CATALOG_PATH in bundle or APP_DATA_CONTRACT_PATH in bundle)
+                    and _matches_snapshot(context, digest)):
                 try:
                     from factory_app.workflows.AppGenerator.tools.journey_validation import (
                         observe_journeys,
