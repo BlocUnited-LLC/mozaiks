@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
@@ -111,3 +112,115 @@ def safe_checkout_response(raw: dict[str, Any]) -> dict[str, Any]:
         "currency": raw.get("currency"),
         "error": raw.get("error") or raw.get("error_code"),
     }
+
+
+# Provider statuses as one small, provider-neutral vocabulary for display.
+_DISPLAY_STATUS = {
+    "active": "active",
+    "trialing": "trialing",
+    "pending": "pending",
+    "incomplete": "pending",
+    "past_due": "past_due",
+    "unpaid": "past_due",
+    "cancelled": "ended",
+    "canceled": "ended",
+    "expired": "ended",
+}
+
+
+def _expired(value: str | None) -> bool:
+    if not value:
+        return False
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed <= datetime.now(UTC)
+
+
+def _catalog_plans(catalog: dict[str, Any], product_id: str | None) -> tuple[dict[str, dict[str, Any]], str | None]:
+    products = [item for item in catalog.get("products") or [] if isinstance(item, dict)]
+    if products:
+        product = next(
+            (item for item in products if item.get("product_id") == (product_id or catalog.get("default_product_id"))),
+            products[0],
+        )
+        source, default_plan_id = product.get("plans") or [], product.get("default_plan_id")
+    else:
+        source, default_plan_id = catalog.get("plans") or [], catalog.get("default_plan_id")
+    plans = {plan["plan_id"]: plan for plan in source if isinstance(plan, dict) and plan.get("plan_id")}
+    return plans, default_plan_id
+
+
+def _display_status(view: Any) -> str:
+    status = _DISPLAY_STATUS.get(getattr(view, "status", None) or "", "unknown")
+    if status in {"active", "trialing", "pending"} and _expired(getattr(view, "expires_at", None)):
+        return "ended"
+    return status
+
+
+def current_plan_id(view: Any, catalog: dict[str, Any]) -> str | None:
+    """The plan the pricing page marks as current for a signed-in customer."""
+    _plans, default_plan_id = _catalog_plans(catalog, getattr(view, "product_id", None))
+    if view is not None and view.plan_id and _display_status(view) in {"active", "trialing", "past_due"}:
+        return str(view.plan_id)
+    return default_plan_id
+
+
+def my_subscription_response(view: Any, catalog: dict[str, Any], wallets: list[Any]) -> dict[str, Any]:
+    """Display fields only: no provider, customer or subscription identifiers."""
+    plans, default_plan_id = _catalog_plans(catalog, getattr(view, "product_id", None))
+    status = _display_status(view) if view is not None else "free"
+    plan_id = getattr(view, "plan_id", None)
+    free = view is None or not plan_id or plan_id == default_plan_id or status == "ended"
+    response: dict[str, Any] = {
+        "success": True,
+        "on_free_plan": free,
+        "plan_id": default_plan_id if free else plan_id,
+        "name": None,
+        "price_display": None,
+        "status": "free" if free else status,
+        "current_period_end": None,
+        "cancel_at_period_end": None,
+        "scheduled_change": None,
+        "allowances": [],
+    }
+    plan = plans.get(response["plan_id"] or "") or {}
+    response["name"] = plan.get("label") or response["plan_id"]
+    if free:
+        return response
+    price = plan.get("price") if isinstance(plan.get("price"), dict) else None
+    if price:
+        display = price.get("display")
+        amount, currency, interval = price.get("amount_cents"), price.get("currency"), price.get("interval")
+        if not display and isinstance(amount, int) and isinstance(currency, str) and interval:
+            whole, cents = divmod(amount, 100)
+            display = f"{currency.upper()} {whole}.{cents:02d}/{interval}"
+        response["price_display"] = display or None
+    units = {
+        wallet.get("wallet_id"): wallet.get("unit")
+        for wallet in wallets if isinstance(wallet, dict) and wallet.get("wallet_id")
+    }
+    response["allowances"] = [
+        {
+            "wallet_id": item.get("wallet_id") or "ai_tokens",
+            "label": item.get("label"),
+            "unit": units.get(item.get("wallet_id") or "ai_tokens") or "tokens",
+            "amount": item.get("amount"),
+            "cadence": item.get("cadence") or "monthly",
+        }
+        for item in plan.get("token_allowances") or []
+        if isinstance(item, dict) and isinstance(item.get("amount"), int)
+    ]
+    response["current_period_end"] = view.expires_at
+    response["cancel_at_period_end"] = view.cancel_at_period_end
+    if view.scheduled_plan_id and view.scheduled_change_at:
+        target = plans.get(view.scheduled_plan_id) or {}
+        response["scheduled_change"] = {
+            "plan_id": view.scheduled_plan_id,
+            "name": target.get("label") or view.scheduled_plan_id,
+            "effective_at": view.scheduled_change_at,
+        }
+    return response

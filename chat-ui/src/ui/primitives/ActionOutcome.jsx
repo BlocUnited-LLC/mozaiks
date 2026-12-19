@@ -1,0 +1,197 @@
+/**
+ * ActionOutcome — the visible, focused result of one control.
+ *
+ * A control that does not navigate must answer where the person is looking.
+ * The slot scrolls itself into view and moves focus to its result, so a
+ * click is never silent and never answered off-screen.
+ *
+ * Outcome shapes (plain objects, provider-neutral):
+ *   { kind: 'navigate', href, label?, external? }
+ *       Navigates (onNavigate for in-app paths, location.assign otherwise)
+ *       and shows a focused role=status "Opening {label}…" meanwhile.
+ *   { kind: 'panel', title, message?, content?, actions?, focus? }
+ *       A labelled region. Focus moves to its first form field, or to its
+ *       heading when it has none (focus: 'heading' forces the heading).
+ *   { kind: 'notice', message, title?, actions?, busy? }
+ *       A focused role=status message. busy: true marks a pending answer.
+ *   { kind: 'error', message, title?, actions?, retry? }
+ *       A focused role=alert message. Retry shows when onRetry is given and
+ *       retry !== false.
+ *   { kind: 'checkout', session, adapter?, title?, description? }
+ *       Opens CheckoutPanel, a focused dialog whose body the adapter mounts.
+ *
+ * Outcome action: { label, href?, onClick?, variant? }. onClick may return
+ * an outcome (or a Promise of one), which replaces this outcome.
+ */
+
+import { useEffect, useId, useRef } from 'react';
+
+import { Button } from './Button.jsx';
+import { CheckoutPanel } from './CheckoutPanel.jsx';
+import { cn } from '../lib/cn.js';
+
+export const OUTCOME_KINDS = Object.freeze(['navigate', 'panel', 'notice', 'error', 'checkout']);
+
+export function isOutcome(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    OUTCOME_KINDS.includes(value.kind);
+}
+
+const FIELD_SELECTOR = [
+  'input:not([type="hidden"]):not([disabled])',
+  'textarea:not([disabled])',
+  'select:not([disabled])',
+].join(',');
+
+function isInAppPath(href) {
+  return typeof href === 'string' && href.startsWith('/') && !href.startsWith('//');
+}
+
+function OutcomeActions({ actions, onOutcome, onNavigate }) {
+  if (!Array.isArray(actions) || actions.length === 0) return null;
+  return (
+    <div className="mt-3 flex flex-wrap gap-2">
+      {actions.filter((action) => action && action.label).map((action) => {
+        if (action.href && !action.onClick) {
+          return (
+            <a
+              key={action.label}
+              href={action.href}
+              className="inline-flex items-center text-sm font-semibold text-primary underline"
+              onClick={(event) => {
+                if (onNavigate && isInAppPath(action.href)) {
+                  event.preventDefault();
+                  onNavigate(action.href);
+                }
+              }}
+            >
+              {action.label}
+            </a>
+          );
+        }
+        return (
+          <Button
+            key={action.label}
+            variant={action.variant ?? 'secondary'}
+            size="sm"
+            onClick={async () => {
+              const next = await action.onClick?.();
+              if (isOutcome(next)) onOutcome?.(next);
+            }}
+          >
+            {action.label}
+          </Button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function ActionOutcome({
+  outcome,
+  onNavigate,
+  onOutcome,
+  onRetry,
+  onDismiss,
+  className,
+}) {
+  const slotRef = useRef(null);
+  const focusRef = useRef(null);
+  const headingId = useId();
+
+  useEffect(() => {
+    if (!isOutcome(outcome) || outcome.kind === 'checkout') return undefined;
+    const slot = slotRef.current;
+    if (!slot) return undefined;
+    slot.scrollIntoView?.({ block: 'nearest' });
+    let target = focusRef.current;
+    if (outcome.kind === 'panel' && outcome.focus !== 'heading') {
+      target = slot.querySelector(FIELD_SELECTOR) || target;
+    }
+    target?.focus({ preventScroll: false });
+    if (outcome.kind !== 'navigate' || typeof outcome.href !== 'string' || !outcome.href) return undefined;
+    // Let the status paint before the document unloads.
+    const timer = setTimeout(() => {
+      if (!outcome.external && onNavigate && isInAppPath(outcome.href)) onNavigate(outcome.href);
+      else window.location.assign(outcome.href);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [outcome, onNavigate]);
+
+  if (!isOutcome(outcome)) return null;
+
+  if (outcome.kind === 'checkout') {
+    return (
+      <CheckoutPanel
+        open
+        session={outcome.session}
+        adapter={outcome.adapter}
+        title={outcome.title}
+        description={outcome.description}
+        onClose={() => onDismiss?.()}
+      />
+    );
+  }
+
+  const dismiss = onDismiss && outcome.kind !== 'navigate' && !outcome.busy ? (
+    <Button variant="ghost" size="sm" onClick={() => onDismiss()}>Dismiss</Button>
+  ) : null;
+
+  if (outcome.kind === 'panel') {
+    return (
+      <section
+        ref={slotRef}
+        role="region"
+        aria-labelledby={headingId}
+        data-action-outcome="panel"
+        className={cn('rounded-lg border border-border/60 bg-card/60 p-4 text-left', className)}
+      >
+        <h3 id={headingId} ref={focusRef} tabIndex={-1} className="text-base font-semibold text-foreground outline-none">
+          {outcome.title}
+        </h3>
+        {outcome.message ? <p className="mt-2 text-sm leading-6 text-muted-foreground">{outcome.message}</p> : null}
+        {outcome.content ? <div className="mt-3">{outcome.content}</div> : null}
+        <OutcomeActions actions={outcome.actions} onOutcome={onOutcome} onNavigate={onNavigate} />
+        {dismiss ? <div className="mt-2">{dismiss}</div> : null}
+      </section>
+    );
+  }
+
+  const isError = outcome.kind === 'error';
+  const message = outcome.kind === 'navigate'
+    ? `Opening ${outcome.label || 'the next page'}…`
+    : outcome.message;
+  return (
+    <div
+      ref={slotRef}
+      data-action-outcome={outcome.kind}
+      className={cn(
+        'rounded-lg border p-3 text-left text-sm',
+        isError ? 'border-destructive/40 bg-destructive/10 text-destructive' : 'border-border/60 bg-card/60 text-foreground',
+        className,
+      )}
+    >
+      <div
+        ref={focusRef}
+        tabIndex={-1}
+        role={isError ? 'alert' : 'status'}
+        aria-busy={outcome.busy === true || outcome.kind === 'navigate' ? 'true' : undefined}
+        className="outline-none"
+      >
+        {outcome.title ? <p className="font-semibold">{outcome.title}</p> : null}
+        <p className={outcome.title ? 'mt-1' : undefined}>{message}</p>
+      </div>
+      <OutcomeActions actions={outcome.actions} onOutcome={onOutcome} onNavigate={onNavigate} />
+      {(isError && onRetry && outcome.retry !== false) || dismiss ? (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {isError && onRetry && outcome.retry !== false ? (
+            <Button variant="secondary" size="sm" onClick={() => onRetry()}>Retry</Button>
+          ) : null}
+          {dismiss}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export default ActionOutcome;

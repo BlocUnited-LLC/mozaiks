@@ -39,6 +39,8 @@ export { CollectionToolbar } from './CollectionToolbar.jsx';
 export { FileList }        from './FileList.jsx';
 export { PageHeader }      from './PageHeader.jsx';
 export { PricingCatalog }  from './PricingCatalog.jsx';
+export { ActionOutcome, OUTCOME_KINDS, isOutcome } from './ActionOutcome.jsx';
+export { CheckoutPanel, redirectCheckout } from './CheckoutPanel.jsx';
 export { ResourceList }    from './ResourceList.jsx';
 export { ResourceTable }   from './ResourceTable.jsx';
 export { SummaryStrip }    from './SummaryStrip.jsx';

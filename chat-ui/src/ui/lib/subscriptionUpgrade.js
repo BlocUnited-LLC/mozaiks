@@ -1,4 +1,5 @@
 import { authFetch } from '../../adapters/api.js';
+import { redirectCheckout, safeCheckoutUrl } from './checkoutAdapter.js';
 
 const BOOKMARK = 'mozaiks:subscription-checkout';
 const CHECKOUT = '/api/modules/billing_portal/start_subscription_checkout';
@@ -36,9 +37,123 @@ async function post(path, scope, payload, signal) {
   return result;
 }
 
+const MY_SUBSCRIPTION = '/api/modules/billing_portal/get_my_subscription';
+const PORTAL = '/api/modules/billing_portal/open_billing_portal';
+
+// Plain-language refusals for checkout codes the pack can return. Every one
+// is answered before any payment starts, so each says nothing was charged.
+const CHECKOUT_REFUSALS = {
+  CATALOG_CHANGED: 'Prices changed since this page loaded. Reload to see the current plans. Nothing was charged.',
+  PLAN_UNAVAILABLE: 'This plan is not on sale right now. Nothing was charged.',
+  PLAN_NOT_CHECKOUTABLE: 'This plan does not need checkout. Nothing was charged.',
+  CUSTOM_PLAN_REQUIRES_SALES: 'This plan is set up by the team, not online. Nothing was charged.',
+  SUBSCRIPTION_ALREADY_EXISTS: 'You already have a plan. Change it from your billing settings. Nothing was charged.',
+};
+
+async function readJson(response) {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+function signInOutcome(plan) {
+  const back = window.location.pathname + window.location.search;
+  return {
+    kind: 'panel',
+    title: plan?.label ? `Sign in to choose ${plan.label}` : 'Sign in to continue',
+    message: 'Choosing a plan needs an account. Nothing has been charged.',
+    actions: [{ label: 'Sign in', href: '/login?returnTo=' + encodeURIComponent(back) }],
+  };
+}
+
+/**
+ * The pack's billing adapter. Hosts replace it with installSubscriptionUpgrade(billing);
+ * a host adapter implements the same methods for its own billing service.
+ *
+ *   startCheckout({ plan, revision?, scope?, signal? }) -> Promise<ActionOutcome>
+ *   mountCheckout(container, session) -> { destroy() }   (CheckoutPanel adapter)
+ *   loadSubscription({ data?, signal? }) -> Promise<MySubscription>
+ *   changePlanHref(subscription) -> string
+ *   openPayments({ intent: 'manage' | 'cancel', returnUrl, signal? }) -> Promise<ActionOutcome>
+ */
 export const billingPortalUpgrade = {
   checkoutModule: 'billing_portal',
   checkoutAction: 'start_subscription_checkout',
+  mountCheckout: redirectCheckout.mountCheckout,
+  async startCheckout({ plan, revision, scope = {}, signal } = {}) {
+    if (!plan?.plan_id) return { kind: 'error', message: 'Choose a plan first. Nothing was charged.', retry: false };
+    const origin = window.location.origin;
+    const payload = {
+      plan_id: plan.plan_id,
+      ...(Number.isSafeInteger(revision) ? { revision } : {}),
+      success_url: new URL('/billing', origin).href,
+      cancel_url: new URL('/pricing', origin).href,
+    };
+    let response;
+    try {
+      response = await authFetch(scopedPath(CHECKOUT, scope), {
+        method: 'POST', cache: 'no-store', signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      return { kind: 'error', message: 'Could not reach billing. Nothing was charged.' };
+    }
+    if (response.status === 401) return signInOutcome(plan);
+    const result = await readJson(response);
+    if (!response.ok || !result) {
+      if (response.status === 403) {
+        return { kind: 'error', message: 'Your account cannot buy plans here. Ask the account owner. Nothing was charged.', retry: false };
+      }
+      return { kind: 'error', message: 'Checkout could not start. Nothing was charged.' };
+    }
+    if (result.success === true && result.checkout_url) {
+      return {
+        kind: 'checkout',
+        title: plan.label ? `Checkout: ${plan.label}` : 'Checkout',
+        session: { mode: 'redirect', plan_id: plan.plan_id, checkout_url: result.checkout_url },
+        adapter: billingPortalUpgrade,
+      };
+    }
+    const code = result.error_code || result.error;
+    if (code === 'PLAN_UNAVAILABLE') {
+      return { kind: 'panel', title: `${plan.label || 'This plan'} is not on sale yet`, message: CHECKOUT_REFUSALS[code] };
+    }
+    return { kind: 'error', message: CHECKOUT_REFUSALS[code] || 'Checkout could not start. Nothing was charged.' };
+  },
+  async loadSubscription({ data, signal } = {}) {
+    if (data && data.success === true) return data;
+    const response = await authFetch(MY_SUBSCRIPTION, {
+      method: 'POST', cache: 'no-store', signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const result = response.ok ? await readJson(response) : null;
+    if (!result || result.success !== true) throw new Error('Subscription unavailable');
+    return result;
+  },
+  changePlanHref() {
+    return '/pricing';
+  },
+  async openPayments({ intent = 'manage', returnUrl, signal } = {}) {
+    const failed = intent === 'cancel'
+      ? 'Could not open cancellation. Nothing changed.'
+      : 'Could not open payments. Nothing changed.';
+    try {
+      const response = await authFetch(PORTAL, {
+        method: 'POST', cache: 'no-store', signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ return_url: returnUrl || window.location.href }),
+      });
+      const result = response.ok ? await readJson(response) : null;
+      if (!result || result.success !== true) return { kind: 'error', message: failed };
+      return { kind: 'navigate', href: safeCheckoutUrl(result.portal_url), external: true, label: 'payments' };
+    } catch {
+      return { kind: 'error', message: failed };
+    }
+  },
   async offers({ scope, capabilityId }, signal) {
     const catalog = await post('/api/modules/billing_portal/list_plans', scope, {}, signal);
     const status = await post('/api/modules/billing_portal/get_subscription_status', scope, {}, signal);

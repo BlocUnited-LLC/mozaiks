@@ -8,11 +8,14 @@ from urllib.parse import urlparse
 from pydantic import ValidationError
 from services.integrations.mozaikspay_client import MozaiksPayClient
 
+from mozaiksai.core.runtime.app.entitlements import ConfiguredEntitlementAdapter
 from mozaiksai.core.runtime.app.live_catalog import live_catalog_snapshot
 from mozaiksai.core.runtime.app.subscriptions_loader import PlanPriceDef, SubscriptionsConfig
 
 from .schemas import (
     SubscriptionStatus,
+    current_plan_id,
+    my_subscription_response,
     safe_checkout_response,
     safe_portal_response,
     safe_review_response,
@@ -168,8 +171,35 @@ def _safe_top_up_product(product: dict[str, Any]) -> dict[str, Any]:
 
 
 class BillingPortalService:
-    def __init__(self, mozaikspay_client: MozaiksPayClient | None = None) -> None:
+    def __init__(
+        self,
+        mozaikspay_client: MozaiksPayClient | None = None,
+        *,
+        assignment_collection: Any | None = None,
+    ) -> None:
         self._mozaikspay_client = mozaikspay_client
+        # Tests may bind the assignment store; the runtime resolves it from the data alias.
+        self._assignment_collection = assignment_collection
+
+    async def _subscription_view(self, ctx: Any, catalog: dict[str, Any], scope: dict[str, Any]) -> Any:
+        resolver = (lambda _alias: self._assignment_collection) if self._assignment_collection is not None else None
+        adapter = ConfiguredEntitlementAdapter(
+            config=SubscriptionsConfig.model_validate(catalog), collection_resolver=resolver,
+        )
+        return await adapter.subscription_view(app_id=ctx.app_id, **scope)
+
+    async def get_my_subscription(self, ctx: Any) -> dict[str, Any]:
+        """The signed-in customer's own plan. No input selects another subject."""
+        scope = _subscriber_scope(ctx)
+        if scope is None or not getattr(ctx, "app_id", None):
+            return {"success": False, "error_code": "SIGN_IN_REQUIRED"}
+        try:
+            catalog, _ = await _catalog(ctx)
+            view = await self._subscription_view(ctx, catalog, scope)
+        except Exception:
+            # Never claim Free when the plan could not be read.
+            return {"success": False, "error_code": "SUBSCRIPTION_UNAVAILABLE"}
+        return my_subscription_response(view, catalog, _subscriptions_config().get("token_wallets") or [])
 
     def _client(self, ctx: Any) -> MozaiksPayClient:
         if self._mozaikspay_client is not None:
@@ -271,7 +301,18 @@ class BillingPortalService:
         raw, revision = await _catalog(ctx)
         plans = raw.get("plans", [])
         top_up_products = raw.get("top_up_products", [])
+        current: dict[str, Any] = {}
+        scope = _subscriber_scope(ctx) if ctx is not None else None
+        if scope is not None and getattr(ctx, "app_id", None):
+            try:
+                # Only marks the signed-in customer's own plan on the public catalog.
+                plan_id = current_plan_id(await self._subscription_view(ctx, raw, scope), raw)
+                if plan_id:
+                    current["current_plan_id"] = plan_id
+            except Exception:
+                pass
         return {
+            **current,
             "success": True,
             "revision": revision,
             "default_plan_id": raw.get("default_plan_id") or "",

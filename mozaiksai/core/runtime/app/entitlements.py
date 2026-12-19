@@ -32,6 +32,25 @@ class ProductPlanSelection:
     allowances_snapshot: Any | None = None
 
 
+@dataclass(frozen=True)
+class SubscriptionAssignmentView:
+    """Display projection of one scope's assignment. Holds no provider identifiers.
+
+    ``cancel_at_period_end`` and the scheduled change come from optional,
+    provider-neutral fulfillment metadata (``cancel_at_period_end``,
+    ``scheduled_plan_id``, ``scheduled_change_at``); ``None`` means unknown.
+    """
+
+    product_id: str | None
+    plan_id: str | None
+    status: str | None
+    starts_at: str | None
+    expires_at: str | None
+    cancel_at_period_end: bool | None = None
+    scheduled_plan_id: str | None = None
+    scheduled_change_at: str | None = None
+
+
 def _default_database_name() -> str:
     return (
         os.getenv("MOZAIKS_APP_DATA_DATABASE_NAME")
@@ -368,6 +387,56 @@ class ConfiguredEntitlementAdapter:
             return ProductPlanSelection(
                 product_id=product.product_id, plan_id=None, source="unavailable"
             )
+
+    async def subscription_view(
+        self,
+        *,
+        app_id: str,
+        user_id: str | None = None,
+        tenant_id: str | None = None,
+        workspace_id: str | None = None,
+    ) -> SubscriptionAssignmentView | None:
+        """Read the scope's assignment for display, never for authorization.
+
+        Uses the same scope resolution as ``check``. A v2 catalog reads its
+        default (or first) product. Returns ``None`` when no assignment store
+        is configured or no record matches. Read failures propagate, so a
+        caller can say the plan is unavailable instead of claiming none.
+        """
+        app_id = str(app_id or "").strip()
+        if not self._config or not app_id:
+            return None
+        store = self._config.assignment_store
+        product_id: str | None = None
+        if self._config.products:
+            product = next(
+                (item for item in self._config.products if item.product_id == self._config.default_product_id),
+                self._config.products[0],
+            )
+            store, product_id = product.assignment_store, product.product_id
+        if store is None:
+            return None
+        record = await self._find_assignment(
+            store, app_id=app_id, user_id=user_id, tenant_id=tenant_id, workspace_id=workspace_id,
+        )
+        if not record:
+            return None
+        metadata = _field_value(record, "billing_fulfillment.metadata", {})
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        cancel_flag = metadata.get("cancel_at_period_end")
+        scheduled_plan = str(metadata.get("scheduled_plan_id") or "").strip() or None
+        scheduled_at = str(metadata.get("scheduled_change_at") or "").strip() or None
+        starts_at = _field_value(record, store.starts_at_field)
+        return SubscriptionAssignmentView(
+            product_id=product_id,
+            plan_id=str(_field_value(record, store.plan_id_field, "") or "").strip() or None,
+            status=str(_field_value(record, store.status_field, "") or "").strip().lower() or None,
+            starts_at=starts_at.isoformat() if isinstance(starts_at, datetime) else (str(starts_at) if starts_at else None),
+            expires_at=self._expires_at(record, store),
+            cancel_at_period_end=cancel_flag if isinstance(cancel_flag, bool) else None,
+            scheduled_plan_id=scheduled_plan if scheduled_plan and scheduled_at else None,
+            scheduled_change_at=scheduled_at if scheduled_plan and scheduled_at else None,
+        )
 
     def _check_default_plan(self, capability_id: str) -> EntitlementResult:
         if self._config is None:

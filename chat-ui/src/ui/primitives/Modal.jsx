@@ -10,13 +10,15 @@
  *   actions     {Action[]} — footer buttons
  *   open        {boolean}  — controlled open state (optional)
  *   onClose     {Function}
+ *   initialFocus {string}  — "title" focuses the dialog heading on open
+ *                            (default: the first focusable element)
  *
  * Agent events:
  *   ui.modal.open  { modal_id }   — opens this modal
  *   ui.modal.close { modal_id }   — closes this modal
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import {
   Dialog,
@@ -42,8 +44,11 @@ export function Modal({
   onClose,
   error,
   className,
+  initialFocus,
 }) {
   const [open, setOpen] = useState(controlledOpen ?? false);
+  const titleRef = useRef(null);
+  const focusTitle = initialFocus === 'title' && !!title;
 
   // Sync with controlled prop
   useEffect(() => {
@@ -63,13 +68,24 @@ export function Modal({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent size={size} className={cn('gap-0 p-0', className)}>
+      <DialogContent
+        size={size}
+        className={cn('gap-0 p-0', className)}
+        onOpenAutoFocus={focusTitle ? (event) => {
+          event.preventDefault();
+          titleRef.current?.focus();
+        } : undefined}
+      >
         <DialogClose className="absolute right-3 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring" aria-label="Close" title="Close">
           <X size={18} aria-hidden="true" />
         </DialogClose>
         {(title || description) && (
           <DialogHeader className="pl-4 pr-12 pb-3 pt-4 sm:pl-6 sm:pr-12 sm:pb-4 sm:pt-6">
-            {title       && <DialogTitle>{title}</DialogTitle>}
+            {title       && (
+              <DialogTitle ref={titleRef} tabIndex={focusTitle ? -1 : undefined} className={focusTitle ? 'outline-none' : undefined}>
+                {title}
+              </DialogTitle>
+            )}
             {description && <DialogDescription>{description}</DialogDescription>}
           </DialogHeader>
         )}

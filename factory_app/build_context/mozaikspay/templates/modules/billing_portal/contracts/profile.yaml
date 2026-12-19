@@ -1,10 +1,14 @@
 schema_version: mozaiks.profile.v2
 
+# The signed-in customer's own plan, included usage and billing actions at
+# /me?tab=billing. The platform hydrates it with get_my_subscription, which
+# reads only the authenticated customer's assignment.
 pages:
-  - id: tokens
-    label: Billing & usage
-    route: tokens
+  - id: billing
+    label: Plan & billing
+    route: billing
     section: settings
     order: 80
     visibility: owner_only
-    component: TokenStatusTab
+    action: get_my_subscription
+    component: SubscriptionProfileTab
