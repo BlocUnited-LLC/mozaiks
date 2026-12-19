@@ -16,6 +16,7 @@ from typing import Any
 
 from mozaiksai.core.core_config import get_mongo_client
 from mozaiksai.core.runtime.app.paths import APP_DATA_CONTRACT_PATH
+from mozaiksai.core.utils.parsed_file_cache import ParsedFileCache, ReadOnlyDict, freeze_json
 from mozaiksai.core.workflow.paths import resolve_active_app_root
 
 from .mongo import DEFAULT_APP_DATABASE_NAME, MongoPersistenceContext
@@ -27,29 +28,34 @@ class AppDataAliasError(KeyError):
     """Raised when an app data alias is missing from the data contract."""
 
 
-def _candidate_app_roots(app_root: str | os.PathLike[str] | None = None) -> list[Path]:
-    roots: list[Path] = []
+def _unresolved_app_roots(app_root: str | os.PathLike[str] | None) -> Iterator[Path]:
     if app_root is not None:
-        roots.append(Path(app_root))
+        yield Path(app_root)
 
     for env_name in ("PLATFORM_PATH", "MOZAIKS_APP_WORKSPACE_PATH"):
         raw = str(os.getenv(env_name) or "").strip()
         if raw:
-            roots.append(Path(raw))
+            yield Path(raw)
 
     try:
-        active = resolve_active_app_root()
-        if active.name != "__no_active_app__":
-            roots.append(active)
+        active: Path | None = resolve_active_app_root()
     except Exception:
-        pass
+        active = None
+    if active is not None and active.name != "__no_active_app__":
+        yield active
 
-    roots.append(Path.cwd())
-    roots.append(Path.cwd() / "app")
+    yield Path.cwd()
+    yield Path.cwd() / "app"
 
-    normalized: list[Path] = []
+
+def _candidate_app_roots(app_root: str | os.PathLike[str] | None = None) -> Iterator[Path]:
+    """Yield distinct app roots in priority order, resolving each only when reached.
+
+    Lookups stop at the first match, so the request path resolves one root
+    instead of every candidate.
+    """
     seen: set[Path] = set()
-    for root in roots:
+    for root in _unresolved_app_roots(app_root):
         candidate = root.expanduser()
         if not candidate.is_absolute():
             candidate = (Path.cwd() / candidate).resolve()
@@ -61,16 +67,39 @@ def _candidate_app_roots(app_root: str | os.PathLike[str] | None = None) -> list
             resolved = candidate.resolve()
         if resolved not in seen:
             seen.add(resolved)
-            normalized.append(resolved)
-    return normalized
+            yield resolved
 
 
 def default_data_contract_path(app_root: str | os.PathLike[str] | None = None) -> Path:
-    for root in _candidate_app_roots(app_root):
+    roots = _candidate_app_roots(app_root)
+    # The working directory is always a candidate, so there is a first root.
+    first = next(roots) / APP_DATA_CONTRACT_PATH
+    if first.exists():
+        return first
+    for root in roots:
         candidate = root / APP_DATA_CONTRACT_PATH
         if candidate.exists():
             return candidate
-    return _candidate_app_roots(app_root)[0] / APP_DATA_CONTRACT_PATH
+    return first
+
+
+class _CachedDataContract(ReadOnlyDict):
+    """A parsed data contract shared from the cache, with its aliases derived once."""
+
+    __slots__ = ("aliases",)
+    aliases: Mapping[str, str]
+
+
+def _parse_data_contract(path: Path) -> Any:
+    contract = freeze_json(json.loads(path.read_text(encoding="utf-8")))
+    if not isinstance(contract, dict):
+        return contract
+    cached = _CachedDataContract(contract)
+    cached.aliases = MappingProxyType(aliases_from_data_contract(contract))
+    return cached
+
+
+_DATA_CONTRACT_CACHE: ParsedFileCache[Any] = ParsedFileCache(_parse_data_contract)
 
 
 def load_app_data_contract(
@@ -78,13 +107,21 @@ def load_app_data_contract(
     *,
     contract_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
+    """Return the app's parsed data contract, shared and read-only.
+
+    The parse is cached per resolved path and repeated only when the file
+    changes on disk. Mutating the result raises ``TypeError``; callers that need
+    a mutable copy use ``copy.deepcopy``.
+    """
     path = Path(contract_path).expanduser().resolve() if contract_path else default_data_contract_path(app_root)
-    return json.loads(path.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+    return _DATA_CONTRACT_CACHE.load(path)  # type: ignore[no-any-return]
 
 
 def aliases_from_data_contract(contract: Mapping[str, Any] | None) -> dict[str, str]:
     """Return ``data_alias``/``alias`` to literal Mongo collection mappings."""
 
+    if isinstance(contract, _CachedDataContract):
+        return dict(contract.aliases)
     if not isinstance(contract, Mapping):
         return {}
 
