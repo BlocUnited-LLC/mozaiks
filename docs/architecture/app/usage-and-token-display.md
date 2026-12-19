@@ -21,12 +21,16 @@ the same gateway process and journal throughout the build and its edits so
 they share one allowance. Reconcile the complete journal against all receipts
 for that isolated run. Repeat `--chat-id` for each participating chat. The
 reconciliation report includes receipt subtotals by workflow.
-The Windows operator harness in `scripts/isolated_journey_supervisor.py` starts
-new processes in a private Job. Use its context manager to own the Studio
-host, gateway and driver. Its deadline and cleanup apply to processes in that
-Job. Mark long-running hosts and gateways with `service=True` when starting
-them. Containers launched by a Docker daemon have a separate lifetime. Keep
-their exact task-owned IDs, stop them and verify their removal independently.
+
+Use the context manager in `scripts/isolated_journey_supervisor.py` to own
+the Studio host, gateway and driver. Mark hosts and gateways with `service=True`.
+Windows uses a private Job. On Linux each role requires a dedicated subreaper,
+pidfds and a matching procfs view. Each guardian monitors the controller and
+the deadline independently. Use only for trusted, same-user processes.
+A missing guardian receipt means cleanup is unverified. If the guardian
+itself is killed, its descendants may survive. Keep live runs gated until
+the host's independent cleanup is qualified. Docker containers have a separate
+lifetime. Record exact task-owned IDs, stop them and verify removal independently.
 
 For Studio's Luna selection, authorize one allowance offline for the complete
 build and its edits. Use the model `gpt-6-luna` and the shipped
