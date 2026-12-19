@@ -273,6 +273,74 @@ refresh the same view after a verified grant. It must never submit a mutation
 or treat payment as approval. Existing apps must update their shell, runtime,
 module helper and billing facade together. No offer is created for a free app.
 
+## Every plan action answers visibly
+
+A plan button must never be silent. Within 1.5 s each enabled control
+navigates, opens an on-screen dialog or result panel that holds focus, or
+shows a focused on-screen `role=status` / `role=alert` message. A disabled
+control names its reason with `aria-describedby`.
+
+`PricingCatalog` enforces this for its cards. `onPlanAction` and
+`onAddOnAction` may return an `ActionOutcome` object, or a Promise of one,
+and the catalog renders it directly under the clicked card, scrolled into view
+and focused:
+
+| `kind` | Renders | Focus |
+|---|---|---|
+| `navigate` | `{ href, label?, external? }`: navigates and shows "Opening …" | the status |
+| `panel` | `{ title, message?, content?, actions?, focus? }`: a labelled region | first form field, else the heading |
+| `notice` | `{ message, title?, actions?, busy? }`: `role=status` | the message |
+| `error` | `{ message, title?, actions?, retry? }`: `role=alert`, with Retry | the message |
+| `checkout` | `{ session, adapter?, title?, description? }`: `CheckoutPanel` | the dialog heading |
+
+While a Promise is pending the slot shows a focused, busy status. A rejected
+Promise becomes an error with Retry. Returning nothing keeps the older
+behaviour, so existing callers work unchanged. Optional page copy sits under
+the cards: `entry_line` (a line with one navigate link, such as a free entry
+point), `strip` (up to four short assurances), `faq` and `compare` (a
+"compare all features" table). A group object may carry its own copy for its
+tab. Copy must only promise what the plans grant.
+
+`CheckoutPanel` is a focused dialog whose body a host adapter mounts with
+`mountCheckout(container, session)`, returning `{ destroy() }`. Close and
+Escape call `destroy`; a failed mount shows "Checkout could not open. Nothing
+was charged." The default adapter redirects to the session's `checkout_url`.
+
+The billing adapter (`installSubscriptionUpgrade(adapter)`, read back with
+`subscriptionAdapter()`) gains `startCheckout`, `mountCheckout`,
+`loadSubscription`, `changePlanHref` and `openPayments`. A schema page submit
+whose `href` is the adapter's declared checkout action
+(`checkoutModule`/`checkoutAction`) or payments action
+(`paymentsModule`/`paymentsAction`) runs through the adapter, and the page
+shows the outcome it returns. The MozaiksPay pack's `/pricing` binds each plan
+to `billing_portal.start_subscription_checkout` this way. Every failed section
+action on a schema page now shows a focused alert.
+
+Hosts with a fixed or sticky header set `--mozaiks-scroll-offset` once, for
+example `:root { --mozaiks-scroll-offset: 72px }`. Outcome containers use it
+as `scroll-margin-top`, so a result never lands under the header.
+
+`web_shell/live-traversal/plan-journey.js` checks any subscription app the
+same way:
+
+- `assertEveryControlAnswers(page, { root, prepare, reset, exclude })` clicks
+  every enabled control under `root` (on every tab) and throws a list of the
+  controls that did not answer. A result counts as on screen only when
+  `elementFromPoint` at its first line hits it, so a fixed header covering it
+  fails the check.
+- `runPlanJourney({ page, plan, actor, steps: { pay, cancel, advancePastPeriodEnd, readAccess } })`
+  expects access denied before paying, granted after paying and after
+  cancelling, and denied after the period ends. It returns a
+  `mozaiks.plan_journey.v1` receipt.
+- `planStateFixtures(catalog)` builds the five pricing states: signed out,
+  signed in with sales closed, sales open, dry run, and error.
+
+The rule lives in `control-answer-probe.js`, which the Factory's own driver
+also injects: builds that select the MozaiksPay pack check the generated
+`/pricing` and `/billing` in the sealed preview and record the result as
+`plan_controls` beside the browser check. It is evidence only and never
+changes that check's status.
+
 ## Managed single-product receipts
 
 For a managed v1 plan, a revision delivered with the deployment credential
