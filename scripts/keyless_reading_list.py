@@ -178,6 +178,13 @@ def execute(args: argparse.Namespace) -> dict:
                 for key in ("normal_signin", "add_edit_ui", "reload_persistence", "second_account_isolation"):
                     result["legs"][key] = "attempted_unverified"
                 write_json(receipt, result)
+                progress = output / "private/browser-progress"
+                try:
+                    progress.mkdir(mode=0o700)
+                except OSError:
+                    pass  # Diagnostics cannot be a release gate.
+                else:
+                    child_env["MOZAIKS_READING_LIST_PROGRESS"] = str(progress)
                 with patch.dict(os.environ, child_env, clear=True):
                     browser = acceptance.run_playwright_acceptance(app_root=app_root, repo_root=ROOT,
                         mode="real_host", profile_path=output / "profile.json", base_url=state["base_url"],

@@ -1,6 +1,6 @@
 // Source patterns: verified reader-v2.mjs fcc57fe5 and current paired real-host acceptance.
 // Real Keycloak/PKCE + real HTTP/Mongo; no routed module responses or injected auth session.
-import {readFileSync} from 'node:fs';
+import {readFileSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {expect,test} from '@playwright/test';
@@ -13,11 +13,13 @@ const apiURL=loopbackBaseUrl(environment.api_url), issuer=new URL(environment.au
 loopbackBaseUrl(issuer.origin);
 if(profile.routes.filter(r=>!r.excluded_reason).map(r=>r.path).join(',')!=='/books') throw Error('Unexpected route inventory');
 
-async function signIn(page,username){
+async function signIn(page,username,onReady=()=>{}){
  const identity=environment.users.find(u=>u.username===username);
  expect(identity,'Synthetic account must exist').toBeTruthy();
  await page.goto(baseURL+'/books');
- await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ const signInButton=page.getByRole('button',{name:'Sign in',exact:true});
+ await expect(signInButton).toBeVisible(); onReady();
+ await signInButton.click();
  await expect(page).toHaveURL(url=>url.origin===issuer.origin&&url.pathname===issuer.pathname+'/protocol/openid-connect/auth');
  await page.locator('#username').fill(username); await page.locator('#password').fill(identity.password);
  const exchange=page.waitForResponse(r=>r.url()===issuer.href+'/protocol/openid-connect/token'&&r.request().method()==='POST');
@@ -49,6 +51,14 @@ async function select(page,title){
 
 test('Reading List real sign-in, UI add/edit, durable reload and second-account isolation',async({page,browser},info)=>{
  test.setTimeout(120000);
+ const progress=process.env.MOZAIKS_READING_LIST_PROGRESS;
+ const project=info.project.name;
+ function mark(stage){
+  if(!progress||!['generated-desktop','generated-mobile'].includes(project)) return;
+  try{writeFileSync(path.join(progress,project+'.'+stage),'',{flag:'wx',mode:0o600});}
+  catch{} // Diagnostics must not alter the acceptance result.
+ }
+ mark('chromium_page_ready');
  info.annotations.push({type:'mozaiks.case_id',description:'route:/books'},
   {type:'mozaiks.route',description:'/books'},{type:'mozaiks.run_id',description:runId},
   {type:'mozaiks.candidate',description:JSON.stringify(profile.candidate)});
@@ -61,12 +71,14 @@ test('Reading List real sign-in, UI add/edit, durable reload and second-account 
   if(['127.0.0.1','localhost','[::1]'].includes(url.hostname)) return route.continue();
   external.push(url.origin); return route.abort();
  });
- const actor=await signIn(page,primary);
+ const actor=await signIn(page,primary,()=>mark('signin_surface_ready'));
+ mark('signed_in');
  const token=await page.evaluate(()=>window.mozaiksAuth.getAccessToken());
  const shellResponse=await page.request.get(apiURL+'/api/shell-config?surface=platform',{headers:{Authorization:'Bearer '+token}});
  expect(shellResponse.status()).toBe(200); const config=await shellResponse.json();
  expect(config.appId).toBe(profile.candidate.app_id); expect(routeInventory(config.pages)).toEqual(routeInventory(profile.routes));
  await expect(page.getByRole('main').getByRole('heading',{name:'Reading List',exact:true}).first()).toBeVisible();
+ mark('app_ready');
  const book=await add(page,label+' original','Synthetic initial notes'); expect(book.created_by).toBe(actor);
  await select(page,label+' original');
  await page.getByRole('button',{name:'Edit book',exact:true}).click();
@@ -76,12 +88,14 @@ test('Reading List real sign-in, UI add/edit, durable reload and second-account 
  const changed=mutation(page,'update_book'); await dialog.getByRole('button',{name:'Save book',exact:true}).click();
  const changedResponse=await changed; expect(changedResponse.status()).toBe(200);
  expect((await changedResponse.json()).item.book_id).toBe(book.book_id);
+ mark('crud_verified');
  const fresh=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/modules/books/list_books'&&r.status()===200);
  await page.reload(); await fresh;
  await expect(page.getByRole('main').getByText(label+' edited',{exact:true}).filter({visible:true})).toBeVisible();
  await expect(page.getByRole('main').getByText('Synthetic edited notes',{exact:true}).filter({visible:true})).toBeVisible();
  const own=await invoke(page,'get_books',{id:book.book_id}); expect(own.status).toBe(200);
  expect(own.data.item.title).toBe(label+' edited'); expect(own.data.item.created_by).toBe(actor);
+ mark('reload_verified');
  const other=await browser.newContext({viewport:page.viewportSize()});
  try{
   const peerPage=await other.newPage();
@@ -112,6 +126,7 @@ test('Reading List real sign-in, UI add/edit, durable reload and second-account 
   expect([401,403]).toContain(anonymous.status());
  } finally {await other.close();}
  expect(errors).toEqual([]); expect(external).toEqual([]);
+ mark('peer_isolation_verified');
  await info.attach('reading-list-keyless-legs',{body:JSON.stringify({normal_signin:true,add_edit_ui:true,
   reload_persistence:true,second_account_isolation:true,provider_calls:0,live_ag2:false,
   app_id:profile.candidate.app_id,bundle_sha256:profile.candidate.bundle_sha256}),contentType:'application/json'});
