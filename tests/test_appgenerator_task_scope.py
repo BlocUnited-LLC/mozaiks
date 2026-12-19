@@ -19,6 +19,7 @@ from mozaiksai.core.adapters.llm_fallback import response_schema_to_ag2
 from mozaiksai.core.workflow import task_batches
 from mozaiksai.core.workflow.context.context_utils import TaskBatchEnvelope
 from mozaiksai.core.workflow.execution.middleware import MozaiksPromptMiddleware, TaskWorkerScope
+from mozaiksai.core.workflow.generator_support.code_files import extract_code_file_map_from_payload
 from mozaiksai.core.workflow.outputs import structured
 from mozaiksai.core.workflow.outputs.structured import (
     get_provider_response_model,
@@ -28,6 +29,7 @@ from mozaiksai.core.workflow.outputs.structured import (
 ROOT = Path(__file__).resolve().parents[1] / "factory_app/workflows"
 CONFIG = "ConfigMiddlewareAgent"
 CONTROLLER = "ControllerAgent"
+PAGE = "AppSchemaAgent"
 ADMIN = ["services/admin_config.py", "services/routes/admin.py"]
 FOUNDATION = ["services/config.py"]
 ROUTE = ["modules/books/backend/api.py"]
@@ -37,7 +39,7 @@ CLIENT = ["services/integrations/books_client.py"]
 @pytest.fixture(scope="module")
 def sections():
     roster = yaml.safe_load((ROOT / "AppGenerator/agents.yaml").read_text(encoding="utf-8"))
-    return {row["name"]: row["prompt_sections"] for row in roster["agents"] if row["name"] in (CONFIG, CONTROLLER)}
+    return {row["name"]: row["prompt_sections"] for row in roster["agents"] if row["name"] in (CONFIG, CONTROLLER, PAGE)}
 
 
 @pytest.fixture
@@ -59,6 +61,110 @@ def _agent(sections):
         _mozaiks_prompt_sections=sections,
         _mozaiks_prepare_response_schema=lambda *, structured_model_cls: get_provider_response_model(structured_model_cls),
     )
+
+
+def _page_assignment():
+    task = _task(PAGE, "page_bundle", ["ui/pages/customers.yaml"])
+    page = {"name": "Customers", "route": "/customers", "ui_surface": "declarative_page"}
+    return task, {
+        "task_run_mode": True, "build_mode": "initial", "current_build_task_id": task["task_id"],
+        "current_build_task_type": task["task_type"], "current_task": deepcopy(task), "current_build_task": deepcopy(task),
+        "app_build_plan": {"build_tasks": [deepcopy(task["current_build_task"])], "pages": [page]},
+    }
+
+
+def test_page_projection_keeps_primitives_and_app_owned_branding(registry, sections):
+    task, ctx = _page_assignment()
+    canonical = registry[PAGE]
+    original = deepcopy(sections[PAGE])
+    agent = _agent([*sections[PAGE], {"id": "house_style", "content": "Keep the portrait studio lettering."}])
+    scope = app_worker_scope(agent, PAGE, canonical, task, ctx)
+    assert scope is not None
+    assert "Keep the portrait studio lettering." in scope.system_message
+    assert sections[PAGE] == original
+    assert "My App helps operators" not in scope.system_message
+    example, = [json.loads(line) for line in scope.system_message.splitlines() if line.startswith('{"agent_message":')]
+    model = scope.response_model
+    assert app_worker_scope(agent, PAGE, canonical, task, ctx).response_model is model
+    assert model.model_validate(example).model_dump() == canonical.model_validate(example).model_dump()
+    native = get_provider_response_model(model)
+    full = json.loads(next(s["content"] for s in original if s["id"] == "app_schema__example"))
+    get_provider_response_model(canonical).model_validate(full)
+    native.model_validate(example)
+    assert full["pages"] == example["pages"]
+    prompted = response_schema_to_ag2(model, {"structured_output_mode": "prompted"})
+    prompted_schema = json.loads(prompted.system_prompt.split("```json\n")[1].split("\n```")[0])
+    inactive = {"manifest", "journeys", "custom_route_bundle"}
+    for schema in (TypeAdapter(native).json_schema(), prompted_schema):
+        assert set(schema["properties"]) == set(canonical.model_fields)
+        assert schema["additionalProperties"] is False
+        for key in inactive:
+            assert schema["properties"][key]["type"] == "null" and key in schema["required"]
+            assert example[key] is None
+        assert {"AppManifest", "AppJourneySpec", "AppCustomRouteBundle"}.isdisjoint(schema.get("$defs", {}))
+    for name in canonical.model_fields.keys() - inactive:
+        assert model.model_fields[name].annotation == canonical.model_fields[name].annotation
+    for key in inactive:
+        for bad in ({**example, key: [] if key == "journeys" else {}}, {k: v for k, v in example.items() if k != key}):
+            with pytest.raises(ValidationError, match=key):
+                model.model_validate(bad)
+    assert "anyOf" in TypeAdapter(get_provider_response_model(canonical)).json_schema()["properties"]["manifest"]
+
+
+def test_page_scope_needs_one_unambiguous_initial_declarative_assignment(registry, sections):
+    task, ctx = _page_assignment()
+    agent = _agent(sections[PAGE])
+    plan = ctx["app_build_plan"]
+    for override in (
+        {"bundle_repair_target": PAGE}, {"build_mode": "revision"}, {"task_run_mode": False},
+        {"run_build_binding": {"phase": "refinement"}}, {"revision_scope": "feature"},
+        {"subscription_revision_baseline": {"plans": ["starter"]}}, {"workflow_sequence": "refinement"},
+        {"current_build_task_id": "other"}, {"current_task": {**task, "owned_paths": ["app.json"]}},
+        {"app_build_plan": {**plan, "build_tasks": plan["build_tasks"] * 2}},
+        {"app_build_plan": {**plan, "pages": [{**plan["pages"][0], "ui_surface": "custom_react_page"}]}},
+    ):
+        assert app_worker_scope(agent, PAGE, registry[PAGE], task, {**ctx, **override}) is None
+    for paths in (["ui/pages/customers.yaml", "app.json"], ["ui/pages/custom/customers.jsx"],
+                  ["config/journeys.json"], ["ui/pages/customers.yaml", "ui/pages/other.yaml"]):
+        other = _task(PAGE, "page_bundle", paths)
+        context = {**ctx, "current_task": other, "current_build_task": other, "app_build_plan": {**plan, "build_tasks": [other]}}
+        assert app_worker_scope(agent, PAGE, registry[PAGE], other, context) is None
+    assert app_worker_scope(_agent([]), PAGE, registry[PAGE], task, ctx) is None
+    for content in ("### Custom format", "[]", "{}"):
+        custom = _agent([{"id": "app_schema__example", "content": content}])
+        assert app_worker_scope(custom, PAGE, registry[PAGE], task, ctx) is None
+    for key in ("current_build_task_id", "current_build_task_type"):
+        assert app_worker_scope(agent, PAGE, registry[PAGE], {**task, key: "stale"}, ctx) is None
+    assert app_worker_scope(agent, PAGE, registry[CONFIG], task, ctx) is None
+
+
+@pytest.mark.asyncio
+async def test_page_batch_rejects_extra_journey_and_materializes_custom_copy_on_retry(registry, sections):
+    from tests.test_appschema_scoped_manifest import _page
+
+    task, ctx = _page_assignment()
+    page = _page()
+    page["sections"][0]["config"]["title"] = "Your Portraits"
+    payload = registry[PAGE].model_validate({"agent_message": "Updated page.", "pages": [page]}).model_dump(mode="json")
+    agent = _agent(sections[PAGE])
+    agent.ask = AsyncMock(return_value=SimpleNamespace(body=json.dumps({**payload, "journeys": []})))
+    twin = agent._mozaiks_correction_agent = SimpleNamespace(ask=AsyncMock(return_value=SimpleNamespace(body=json.dumps(payload))))
+    batch = task_batches.load_task_batches_config("AppGenerator", workflows_root=ROOT).batches[0]
+    admitted = await task_batches._run_one_task(
+        workflow_name="AppGenerator", batch=batch, task=task, all_task_items=[task],
+        base_context={"app_build_plan": ctx["app_build_plan"], "build_mode": "initial"},
+        completed_task_outputs={}, current_batch_outputs={}, agents={PAGE: agent}, chat_id="scope", app_id="scope",
+        user_id="owner", semaphore=asyncio.Semaphore(1), fresh_agents_per_task=False,
+        agents_factory=None, context_authority_policy=None,
+    )
+    assert agent.ask.await_count == twin.ask.await_count == 1
+    call, correction = agent.ask.await_args.kwargs, twin.ask.await_args.kwargs
+    assert call["dependencies"][TaskWorkerScope] is correction["dependencies"][TaskWorkerScope]
+    assert call["response_schema"] is correction["response_schema"]
+    assert admitted["_ag2_task_lifecycle"]["events"][-1]["result"] == payload
+    files = extract_code_file_map_from_payload(admitted)
+    assert set(files) == {"ui/pages/customers.yaml"}
+    assert yaml.safe_load(files["ui/pages/customers.yaml"])["sections"][0]["config"]["title"] == "Your Portraits"
 
 
 @pytest.mark.parametrize(("worker", "kind", "paths", "pack", "mode", "inactive"), [

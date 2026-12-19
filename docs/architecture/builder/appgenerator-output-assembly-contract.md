@@ -1109,6 +1109,15 @@ Workers report conflicting contracts or missing prerequisite ownership instead
 of silently weakening the request. This adds no context field, decision ledger,
 runtime routing policy, or alternate validator.
 
+For an initial business-services task, ServiceAgent uses the module type from
+the same admitted `module.yaml` as its read and write ownership checks. A single
+direct dependency must match the reviewed module-contract owner. The prompt
+keeps that archetype and its matching optional behavior patterns, including
+storage and notification guidance for standard modules. Explicit task hints
+retain precedence. Missing or ambiguous evidence, repairs and revisions keep
+the existing guidance. This selection changes no file ownership, record keys,
+action signatures or workspace code.
+
 The existing module-contract persistence guidance supplies ServiceAgent with
 the supported offset-pagination path: an ownership-filtered aggregate with
 stable ordering and a unique tie-breaker, offset, bounded limit, and a matching
@@ -1353,6 +1362,14 @@ It does **not** emit shell content such as header actions, profile menu items, n
 assembly validate those schemas without replacing their sections, forms, or
 bindings with planner hints. Invalid schemas receive bounded task feedback.
 Missing worker pages fail instead of being synthesized from incomplete hints.
+
+When an initial task owns just one declarative page and matches its reviewed
+plan, the worker schema requires explicit nulls for `manifest`, `journeys` and
+`custom_route_bundle`. The page primitives, action bindings, theme, shell and
+asset contracts stay available. The live worker and its correction turn use
+the same projection. The runner validates the original response again against
+`AppSchemaOutput` before file admission. Mixed ownership, custom React pages,
+revisions, bundle repairs and standalone generation keep the full schema.
 
 During a feature revision, a reviewed collection page can retain its accepted
 layout and Create action while adding a result column and a selected-record

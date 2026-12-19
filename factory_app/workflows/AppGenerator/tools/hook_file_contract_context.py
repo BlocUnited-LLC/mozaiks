@@ -6,7 +6,7 @@ import inspect
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from factory_app.workflows._shared.hook_utils import update_agent_section, workflow_context_path
 from factory_app.workflows._shared.revision_app_source import revision_source_artifact_id
@@ -39,6 +39,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     canonical_read_action_id,
     canonical_read_actions_for_surface,
     canonical_write_operations,
+    is_initial_app_build,
     pack_owned_output_paths,
 )
 from mozaiksai.core.workflow.generator_support.module_read_actions import (
@@ -247,7 +248,67 @@ def _foundation_task(agent: Any) -> bool:
     )
 
 
-def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> str:
+class _ServiceInputs(NamedTuple):
+    module: dict[str, Any]
+    sources: dict[str, str]
+    dependency_type: str
+
+
+def _service_inputs(agent: Any) -> _ServiceInputs:
+    """Resolve the same admitted manifest for ownership and advisory guidance."""
+    import yaml
+
+    context = getattr(agent, "context_variables", None)
+    task = _context_get(context, "current_build_task", {}) or {}
+    module = (_context_get(context, "module_contract", {}) or {}).get("module_yaml") or {}
+    module_id = task.get("capability_pack_id") or (module.get("module") or {}).get("id")
+    if not module_id:
+        return _ServiceInputs(module, {}, "")
+
+    # Match task compilation: admitted dependencies override the base file inventory.
+    path = f"modules/{module_id}/module.yaml"
+    sources = dict(_context_get(context, "generated_files", {}) or {})
+    providers = []
+    for key, dependency in (_context_get(context, "dependency_task_outputs", {}) or {}).items():
+        files = extract_code_file_map_from_payload(dependency)
+        if path in files:
+            providers.append(key)
+        sources.update(files)
+    if sources.get(path) is not None:
+        module = yaml.safe_load(sources[path]) or {}
+    identity = module.get("module") or {}
+    if module and identity.get("id") != module_id:
+        raise ValueError(f"Write ownership context does not belong to module {module_id!r}")
+
+    current = _context_get(context, "current_task") or {}
+    plan = _context_get(context, "app_build_plan") or {}
+    tasks = [row for row in plan.get("build_tasks") or [] if isinstance(row, dict)]
+    owners = [
+        row.get("task_id") for row in tasks if row.get("task_type") == "module_contract"
+        and row.get("capability_pack_id") == module_id and path in (row.get("owned_paths") or [])
+    ]
+    assigned = [row for row in tasks if row.get("task_id") == task.get("task_id")]
+    keys = ("task_id", "task_type", "initial_agent", "capability_pack_id", "depends_on")
+    if (
+        len(providers) == 1 and providers == owners and isinstance(task.get("depends_on"), list)
+        and providers[0] in task["depends_on"]
+        and task.get("initial_agent") == "ServiceAgent" and task.get("task_type") == "business_services"
+        and task.get("capability_pack_id") == module_id and task.get("task_id")
+        and len(assigned) == 1 and isinstance(current, dict)
+        and all(task.get(k) == current.get(k) == assigned[0].get(k) for k in keys)
+        and _context_get(context, "current_build_task_id") == task["task_id"]
+        and _context_get(context, "current_task_id", task["task_id"]) == task["task_id"]
+        and _context_get(context, "current_build_task_type", task["task_type"]) == task["task_type"]
+        and _context_get(context, "task_run_mode") is True and not _context_get(context, "bundle_repair_target")
+        and is_initial_app_build(plan, context)
+    ):
+        return _ServiceInputs(module, sources, str(identity.get("type") or ""))
+    return _ServiceInputs(module, sources, "")
+
+
+def _build_file_contracts_body(
+    agent: Any, file_contracts: dict[str, Any], *, service: _ServiceInputs | None = None,
+) -> str:
     task_contracts = file_contracts.get("task_contracts")
     if not isinstance(task_contracts, dict):
         task_contracts = {}
@@ -433,18 +494,7 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
                 )
 
     if agent_name == "ServiceAgent":
-        if module_id:
-            import yaml
-
-            # Match task compilation: admitted dependencies override the base file inventory.
-            sources = dict(_context_get(context, "generated_files", {}) or {})
-            for dependency in (_context_get(context, "dependency_task_outputs", {}) or {}).values():
-                sources.update(extract_code_file_map_from_payload(dependency))
-            source = sources.get(f"modules/{module_id}/module.yaml")
-            if source is not None:
-                module = yaml.safe_load(source)
-            if module and (module.get("module") or {}).get("id") != module_id:
-                raise ValueError(f"Write ownership context does not belong to module {module_id!r}")
+        module, sources, _ = service or _service_inputs(agent)
         baseline_files = detach(_context_get(context, "generated_files", {})) or {}
         revision_paths = scoped_service_revision_paths(context, baseline_files)
         owned_revision_paths = revision_paths.intersection(task.get("owned_paths") or ())
@@ -592,7 +642,9 @@ def _build_archetype_block(name: str, archetype: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _build_module_archetypes_body(agent: Any, module_archetypes: dict[str, Any]) -> str:
+def _build_module_archetypes_body(
+    agent: Any, module_archetypes: dict[str, Any], *, service: _ServiceInputs | None = None,
+) -> str:
     agent_name = getattr(agent, "name", "")
     if agent_name not in {"ConfigMiddlewareAgent", "ServiceAgent"} or _foundation_task(agent):
         return ""
@@ -607,6 +659,9 @@ def _build_module_archetypes_body(agent: Any, module_archetypes: dict[str, Any])
         return ""
 
     selected_type = _selected_module_archetype(agent)
+    inferred = agent_name == "ServiceAgent" and not selected_type
+    if inferred:
+        selected_type = (service or _service_inputs(agent)).dependency_type
     lines = [
         "Module archetypes keep backend layering cookie-cutter across domains.",
         "They guide conventions only; never serialize archetype names into module.yaml or replace owned_paths.",
@@ -626,6 +681,11 @@ def _build_module_archetypes_body(agent: Any, module_archetypes: dict[str, Any])
                 "Available behavior patterns (map to canonical module types; do not serialize pattern names as module.type): "
                 + ", ".join(str(name) for name in behavior_patterns)
             )
+            if inferred:
+                # A module type alone cannot distinguish its optional specializations.
+                for name, pattern in behavior_patterns.items():
+                    if isinstance(pattern, dict) and pattern.get("canonical_module_type") in (None, selected_type):
+                        lines.append(_build_archetype_block(str(name), pattern))
         return "\n\n".join(lines)
 
     for name, archetype in archetypes.items():
@@ -714,15 +774,16 @@ def inject_cookie_cutter_contracts_context(agent: Any, messages: list[dict[str, 
         return
 
     try:
+        service = _service_inputs(agent) if agent_name == "ServiceAgent" else None
         file_contracts = _load_yaml(_FILE_CONTRACTS_PATH)
         if file_contracts:
-            file_contracts_body = _build_file_contracts_body(agent, file_contracts)
+            file_contracts_body = _build_file_contracts_body(agent, file_contracts, service=service)
             if file_contracts_body:
                 update_agent_section(agent, _FILE_CONTRACTS_HEADER, file_contracts_body)
 
         module_archetypes = _load_yaml(_MODULE_ARCHETYPES_PATH)
         if module_archetypes:
-            module_archetypes_body = _build_module_archetypes_body(agent, module_archetypes)
+            module_archetypes_body = _build_module_archetypes_body(agent, module_archetypes, service=service)
             if module_archetypes_body:
                 update_agent_section(agent, _MODULE_ARCHETYPES_HEADER, module_archetypes_body)
 
