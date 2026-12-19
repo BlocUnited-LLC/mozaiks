@@ -1363,6 +1363,14 @@ assembly validate those schemas without replacing their sections, forms, or
 bindings with planner hints. Invalid schemas receive bounded task feedback.
 Missing worker pages fail instead of being synthesized from incomplete hints.
 
+When an initial task owns just one declarative page and matches its reviewed
+plan, the worker schema requires explicit nulls for `manifest`, `journeys` and
+`custom_route_bundle`. The page primitives, action bindings, theme, shell and
+asset contracts stay available. The live worker and its correction turn use
+the same projection. The runner validates the original response again against
+`AppSchemaOutput` before file admission. Mixed ownership, custom React pages,
+revisions, bundle repairs and standalone generation keep the full schema.
+
 During a feature revision, a reviewed collection page can retain its accepted
 layout and Create action while adding a result column and a selected-record
 editor. Factory checks the accepted artifact, the new public action schemas,
