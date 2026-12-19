@@ -110,6 +110,15 @@ async def test_a_dead_control_a_stuck_status_and_an_unexplained_disabled_control
     assert "Choose" not in repr(result)
 
 
+async def test_same_label_controls_are_checked_one_by_one():
+    # The first "Choose plan" answers; the second is dead and must still fail.
+    page = _Page([_control(0, "Choose plan"), _control(1, "Choose plan")], {0: "panel", 1: "dead"})
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200)
+    assert page.clicks == [0, 1]
+    assert result["status"] == "failed"
+    assert result["failures"] == [{"tab": None, "index": 1, "kind": "control", "reason": "focus stayed on the control"}]
+
+
 async def test_tabs_are_selected_and_their_controls_checked():
     page = _Page([_control(0, "Apps", "tab", selected=True), _control(1, "AI", "tab"), _control(2, "Choose Pro")],
                  {1: "tab", 2: "panel"})

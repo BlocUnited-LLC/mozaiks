@@ -6,8 +6,9 @@
  *   - Adapt declarative schema config into live primitive props
  *   - Inject live data from usePageData when api_endpoint is present
  *   - Execute declarative page actions (navigate, event, workflow, submit, delete)
- *   - Hand a submit action that targets the installed billing adapter's declared
- *     checkout or payments action to that adapter, and render its outcome
+ *   - Hand any control's submit action that targets the installed billing
+ *     adapter's declared checkout or payments action to that adapter, and
+ *     render its outcome (under the card for PricingCatalog, else the section)
  *   - Answer every failed action with a focused, on-screen ActionOutcome
  *   - Render nested schema children for container primitives
  *   - Render section.title above the primitive when present
@@ -108,6 +109,17 @@ function billingDelegate(action, actionType) {
 }
 
 const PAYMENTS_FAILED = { kind: 'error', message: 'Could not open payments. Nothing changed.' };
+const CHECKOUT_FAILED = { kind: 'error', message: 'Checkout could not start. Nothing was charged.' };
+
+// The plan a checkout control means: the card's own plan, a form's values or
+// the action's payload, merged over the selected row.
+function checkoutPlan(action, context, extraContext) {
+  const row = isRecord(context.selected_row) ? context.selected_row : {};
+  const source = action.payload != null
+    ? interpolateValue(action.payload, context)
+    : extraContext.values ?? row;
+  return isRecord(source) ? { ...row, ...source } : row;
+}
 
 function normalizeColumns(columns) {
   if (!Array.isArray(columns)) return [];
@@ -396,7 +408,8 @@ export function SectionRenderer({
     return onRefetch(refreshTargetId);
   }, [onRefetch, refreshTargetId]);
 
-  const executeAction = useCallback(async (action, extraContext = {}, { throwErrors = false } = {}) => {
+  // inline: the caller renders the returned outcome itself (PricingCatalog cards).
+  const executeAction = useCallback(async (action, extraContext = {}, { throwErrors = false, inline = false } = {}) => {
     if (!isRecord(action)) return null;
 
     const actionType = resolveActionType(action);
@@ -404,16 +417,32 @@ export function SectionRenderer({
     setActionError(null);
     setSectionOutcome(null);
 
+    // Every control kind that targets the billing adapter's checkout or
+    // payments action runs through the adapter and answers with its outcome.
     const delegate = billingDelegate(action, actionType);
-    if (delegate?.kind === 'payments') {
-      setSectionOutcome({ kind: 'notice', busy: true, message: 'Opening payments…' });
+    if (delegate) {
+      const checkout = delegate.kind === 'checkout';
+      if (!inline) {
+        setSectionOutcome({ kind: 'notice', busy: true, message: checkout ? 'Opening checkout…' : 'Opening payments…' });
+      }
       let outcome = null;
       try {
-        outcome = await delegate.billing.openPayments({ intent: 'manage', returnUrl: window.location.href });
+        if (checkout) {
+          const plan = checkoutPlan(action, context, extraContext);
+          const revision = resolvePath(effectiveData, 'revision');
+          outcome = plan.plan_id
+            ? await delegate.billing.startCheckout({
+                plan, revision: Number.isSafeInteger(revision) ? revision : undefined, scope: {},
+              })
+            : { kind: 'error', message: 'Choose a plan first. Nothing was charged.', retry: false };
+        } else {
+          outcome = await delegate.billing.openPayments({ intent: 'manage', returnUrl: window.location.href });
+        }
       } catch {
         outcome = null;
       }
-      setSectionOutcome(isOutcome(outcome) ? outcome : PAYMENTS_FAILED);
+      if (!isOutcome(outcome)) outcome = checkout ? CHECKOUT_FAILED : PAYMENTS_FAILED;
+      if (!inline) setSectionOutcome(outcome);
       return outcome;
     }
 
@@ -504,21 +533,11 @@ export function SectionRenderer({
     }
   }, [effectiveData, actionContext, modalId, onNavigate, onRefetch, section.id, startWorkflow]);
 
-  // PricingCatalog and its entry line render the outcome under the control.
+  // PricingCatalog renders the outcome under the clicked card.
   const catalogAction = useCallback(async (action, item) => {
     const actionType = resolveActionType(action);
-    const delegate = billingDelegate(action, actionType);
-    if (delegate?.kind === 'checkout') {
-      const revision = resolvePath(effectiveData, 'revision');
-      return delegate.billing.startCheckout({
-        plan: item, revision: Number.isSafeInteger(revision) ? revision : undefined, scope: {},
-      });
-    }
-    if (delegate?.kind === 'payments') {
-      const outcome = await delegate.billing.openPayments({ intent: 'manage', returnUrl: window.location.href });
-      return isOutcome(outcome) ? outcome : PAYMENTS_FAILED;
-    }
-    const result = await executeAction(action, { selectedRows: item ? [item] : [] }, { throwErrors: true });
+    const result = await executeAction(action, { selectedRows: item ? [item] : [] }, { throwErrors: true, inline: true });
+    if (isOutcome(result)) return result;
     if ((actionType === 'submit' || actionType === 'delete') && result) {
       return { kind: 'notice', message: `${action.label || 'Action'}: done.` };
     }
@@ -526,7 +545,7 @@ export function SectionRenderer({
       return { kind: 'error', message: 'This option is not available right now.', retry: false };
     }
     return null;
-  }, [effectiveData, executeAction]);
+  }, [executeAction]);
 
   const nestedChildren = getChildSections(section).map((child) => (
     <SectionRenderer
@@ -571,8 +590,6 @@ export function SectionRenderer({
     case 'PricingCatalog': {
       const planAction = isRecord(config.plan_action) ? config.plan_action : null;
       const addOnAction = isRecord(config.add_on_action) ? config.add_on_action : null;
-      const entryLine = isRecord(config.entry_line) && config.entry_line.text ? config.entry_line : null;
-      const entryAction = entryLine && isRecord(entryLine.action) ? entryLine.action : null;
       const currentPlanId = resolveConfigValue(
         config,
         effectiveData,
@@ -607,16 +624,7 @@ export function SectionRenderer({
         onPlanAction: planAction ? (plan) => catalogAction(planAction, plan) : undefined,
         onAddOnAction: addOnAction ? (addOn) => catalogAction(addOnAction, addOn) : undefined,
         onNavigate,
-        entryLine: entryLine
-          ? {
-              text: entryLine.text,
-              action: entryAction
-                ? (resolveActionType(entryAction) === 'navigate' && entryAction.href
-                  ? { label: entryAction.label, href: entryAction.href }
-                  : { label: entryAction.label, onClick: () => catalogAction(entryAction, undefined) })
-                : undefined,
-            }
-          : undefined,
+        entryLine: isRecord(config.entry_line) ? config.entry_line : undefined,
         strip: Array.isArray(config.strip) ? config.strip : undefined,
         faq: Array.isArray(config.faq) ? config.faq : undefined,
         compare: isRecord(config.compare) ? config.compare : undefined,

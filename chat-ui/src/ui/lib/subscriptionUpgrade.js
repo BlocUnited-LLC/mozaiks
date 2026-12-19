@@ -30,7 +30,7 @@ async function post(path, scope, payload, signal) {
   // Only these local validations run before the generated billing facade
   // contacts the provider. Network failures and provider errors are ambiguous.
   if (path === CHECKOUT && result?.success === false && !result.checkout_url &&
-      ['CATALOG_CHANGED', 'PLAN_UNAVAILABLE', 'INVALID_INPUT'].includes(result.error_code)) {
+      ['CATALOG_CHANGED', 'PLAN_UNAVAILABLE', 'PLAN_NOT_CHECKOUTABLE', 'INVALID_INPUT'].includes(result.error_code)) {
     throw new CheckoutNotStarted();
   }
   if (result?.success === false) throw new Error('Billing unavailable');
@@ -45,7 +45,6 @@ const PORTAL = '/api/modules/billing_portal/open_billing_portal';
 const CHECKOUT_REFUSALS = {
   CATALOG_CHANGED: 'Prices changed since this page loaded. Reload to see the current plans. Nothing was charged.',
   PLAN_UNAVAILABLE: 'This plan is not on sale right now. Nothing was charged.',
-  PLAN_NOT_CHECKOUTABLE: 'This plan does not need checkout. Nothing was charged.',
   CUSTOM_PLAN_REQUIRES_SALES: 'This plan is set up by the team, not online. Nothing was charged.',
   SUBSCRIPTION_ALREADY_EXISTS: 'You already have a plan. Change it from your billing settings. Nothing was charged.',
 };
@@ -62,7 +61,7 @@ function signInOutcome(plan) {
   const back = window.location.pathname + window.location.search;
   return {
     kind: 'panel',
-    title: plan?.label ? `Sign in to choose ${plan.label}` : 'Sign in to continue',
+    title: plan?.label || plan?.plan_id ? `Sign in to choose ${plan.label || plan.plan_id}` : 'Sign in to continue',
     message: 'Choosing a plan needs an account. Nothing has been charged.',
     actions: [{ label: 'Sign in', href: '/login?returnTo=' + encodeURIComponent(back) }],
   };
@@ -90,15 +89,6 @@ export const billingPortalUpgrade = {
   mountCheckout: redirectCheckout.mountCheckout,
   async startCheckout({ plan, revision, scope = {}, signal } = {}) {
     if (!plan?.plan_id) return { kind: 'error', message: 'Choose a plan first. Nothing was charged.', retry: false };
-    if (!plan.price) {
-      // The default plan has no price: there is nothing to check out.
-      return {
-        kind: 'panel',
-        title: `${plan.label || 'This plan'} needs no checkout`,
-        message: 'Nothing was charged. To move to it, manage your current plan in billing.',
-        actions: [{ label: 'Open billing', href: '/billing' }],
-      };
-    }
     const origin = window.location.origin;
     const payload = {
       plan_id: plan.plan_id,
@@ -127,14 +117,24 @@ export const billingPortalUpgrade = {
     if (result.success === true && result.checkout_url) {
       return {
         kind: 'checkout',
-        title: plan.label ? `Checkout: ${plan.label}` : 'Checkout',
+        title: `Checkout: ${plan.label || plan.plan_id}`,
         session: { mode: 'redirect', plan_id: plan.plan_id, checkout_url: result.checkout_url },
         adapter: billingPortalUpgrade,
       };
     }
     const code = result.error_code || result.error;
+    const name = plan.label || plan.plan_id;
     if (code === 'PLAN_UNAVAILABLE') {
-      return { kind: 'panel', title: `${plan.label || 'This plan'} is not on sale yet`, message: CHECKOUT_REFUSALS[code] };
+      return { kind: 'panel', title: `${name} is not on sale yet`, message: CHECKOUT_REFUSALS[code] };
+    }
+    if (code === 'PLAN_NOT_CHECKOUTABLE') {
+      // The default plan has no price: there is nothing to check out.
+      return {
+        kind: 'panel',
+        title: `${name} needs no checkout`,
+        message: 'Nothing was charged. To move to it, manage your current plan in billing.',
+        actions: [{ label: 'Open billing', href: '/billing' }],
+      };
     }
     return { kind: 'error', message: CHECKOUT_REFUSALS[code] || 'Checkout could not start. Nothing was charged.' };
   },

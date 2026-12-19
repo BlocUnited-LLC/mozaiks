@@ -4,7 +4,8 @@
 //
 // A control answers a click when, within the time limit, one of these holds:
 //   - the page navigates (detected by the driver, not here);
-//   - focus moved off the control into an on-screen dialog;
+//   - focus moved off the control into an on-screen dialog (a dialog holding an
+//     aria-busy element is pending, like a busy status);
 //   - focus moved off the control into an on-screen result panel (a labelled
 //     region that does not contain the control);
 //   - focus moved off the control onto an on-screen role=status or role=alert
@@ -14,7 +15,8 @@
 // "On screen" means inside the viewport and not covered by a fixed or sticky
 // element: elementFromPoint at the element's first line must hit the element.
 // A disabled control must name its reason with aria-describedby pointing at
-// visible text.
+// visible text. Controls are identified by position (data-mozaiks-control), never
+// by label, so two buttons with the same text are checked separately.
 (() => {
   if (globalThis.__mozaiksControlProbe) return;
 
@@ -98,6 +100,7 @@
         name: controlName(el),
         kind: isTab ? 'tab' : el.tagName === 'SUMMARY' || el.hasAttribute('aria-expanded') ? 'disclosure' : 'control',
         selected: isTab && el.getAttribute('aria-selected') === 'true',
+        inTabpanel: !!el.closest('[role="tabpanel"]'),
         disabled: disabled(el),
         reason: disabled(el) ? describedReason(el) : '',
       });
@@ -137,7 +140,15 @@
       return { answer: null, reason: 'focus stayed on the control' };
     }
     const dialog = focused.closest(DIALOGS);
-    if (dialog && onScreen(focused)) return { answer: 'dialog' };
+    if (dialog) {
+      if (!onScreen(focused)) return { answer: null, reason: 'the focused dialog content is off screen or covered' };
+      // A dialog still loading (any aria-busy element inside) is not an answer yet.
+      const busy = dialog.getAttribute('aria-busy') === 'true' ? dialog : dialog.querySelector('[aria-busy="true"]');
+      if (busy) {
+        return { answer: 'dialog', pending: true, text: busy.textContent.replace(/\s+/g, ' ').trim().slice(0, 200) };
+      }
+      return { answer: 'dialog' };
+    }
     const message = focused.closest('[role="status"],[role="alert"]');
     if (message) {
       if (!onScreen(focused)) return { answer: null, reason: 'the focused message is off screen or covered' };

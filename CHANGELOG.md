@@ -25,14 +25,20 @@ This project follows a practical pre-1.0 changelog format:
   checkout from each plan and marks the signed-in customer's plan; its broken
   "Manage Billing" button on `/pricing` is gone. A failed action on any schema
   page now shows a focused alert instead of an unfocused line below the
-  section. A `service` pricing tab without `plan_ids` now shows no plans (it
-  showed every plan). Hosts with a fixed header set `--mozaiks-scroll-offset`.
+  section, and any control (a card, `ActionButton`, `Form` or button) that
+  targets checkout or the payments portal goes through the billing adapter.
+  Pricing groups in `subscriptions.yaml` and page config take the same
+  optional `entry_line`, `strip`, `faq` and `compare` copy, and a new
+  `show_plans: false` marks a tab with no plan cards; an empty `plan_ids`
+  still means every plan. Hosts with a fixed header set `--mozaiks-scroll-offset`.
   [Every plan action answers visibly](docs/architecture/mozaiksai/subscription-pricing-catalog.md#every-plan-action-answers-visibly).
 - Customers see their subscription on their profile: the MozaiksPay pack's
   **Plan & billing** page at `/me?tab=billing` (replacing **Billing & usage** at
   `/me?tab=tokens`, which has no redirect) shows the plan, price, status,
   renewal or end date and included usage, with Change plan, Manage payments and
-  Cancel plan. `SubscriptionProfileTab` replaces `TokenStatusTab`.
+  Cancel plan, using the subscriber's own recorded plan name and allowances
+  even after that offer is retired. `SubscriptionProfileTab` replaces
+  `TokenStatusTab`.
   [Profile contract](docs/architecture/foundations/profile-panel-contract.md).
 - `web_shell/live-traversal/plan-journey.js` checks any subscription app:
   `assertEveryControlAnswers`, `runPlanJourney` and `planStateFixtures`. Builds

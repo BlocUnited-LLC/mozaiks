@@ -248,11 +248,11 @@
       "plan_action_label": "string",
       "add_on_action_label": "string",
       "plans": "array of {plan_id,label,description?,price_display?,cta_label?,highlights?,managed_ai?,usage_limits?,pricing?,is_default?}",
-      "groups": "array of {group_id,label,description?,kind?,plan_ids?,capability_groups?,add_on_ids?}",
+      "groups": "array of {group_id,label,description?,kind?,plan_ids?,capability_groups?,add_on_ids?,show_plans?,entry_line?,strip?,faq?,compare?}",
       "add_ons": "array of {id?,add_on_id?,label,description?,price_display?,price?,cta_label?,highlights?}",
       "plan_action": "action object — Runs on the button of a card with that plan as selected_row. A submit to the checkout action of the installed billing adapter (billing_portal.start_subscription_checkout) starts checkout and shows its result under the card.",
       "add_on_action": "action object",
-      "entry_line": "{text,action?} — One line under the cards, e.g. a free entry point, with an optional navigate link.",
+      "entry_line": "{text,action?} — One line under the cards, e.g. a free entry point, with an optional in-app link.",
       "strip": "array of string — Short, true assurances shown as one line under the cards, e.g. \"Cancel anytime\".",
       "faq": "array of {question,answer}",
       "compare": "{title?,columns?,rows} — A \"compare all features\" table; only list what plans really grant."

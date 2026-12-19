@@ -23,6 +23,13 @@ from pydantic_core import PydanticCustomError
 
 from mozaiksai.core.runtime.app.asset_manifest import asset_manifest_index, validate_asset_id
 from mozaiksai.core.runtime.app.module_loader import LoadedModule
+from mozaiksai.core.runtime.app.pricing_copy import (
+    FAQ_MAX,
+    STRIP_MAX,
+    PricingCompare,
+    PricingEntryLine,
+    PricingFaqItem,
+)
 from mozaiksai.core.workflow.ui_primitives import get_page_ui_primitive_names
 
 PAGE_SCHEMA_VERSION = "mozaiks.app_page.v1"
@@ -466,6 +473,18 @@ class AppPricingCatalogGroup(PageContractModel):
     plan_ids: list[str] | None = None
     capability_groups: list[str] | None = None
     add_on_ids: list[str] | None = None
+    # Same rule and copy fields as subscriptions.yaml PricingCatalogGroupDef.
+    show_plans: bool | None = None
+    entry_line: PricingEntryLine | None = None
+    strip: list[str] | None = Field(default=None, max_length=STRIP_MAX)
+    faq: list[PricingFaqItem] | None = Field(default=None, max_length=FAQ_MAX)
+    compare: PricingCompare | None = None
+
+    @model_validator(mode="after")
+    def _hidden_plans_list_none(self) -> AppPricingCatalogGroup:
+        if self.show_plans is False and self.plan_ids:
+            raise PageContractRule("a pricing group with show_plans: false must not list plan_ids")
+        return self
 
 
 class AppPricingCatalogAddOn(PageContractModel):
@@ -477,35 +496,6 @@ class AppPricingCatalogAddOn(PageContractModel):
     price: AppPricingCatalogPrice | None = None
     cta_label: str | None = None
     highlights: list[str] | None = None
-
-
-class AppPricingCatalogEntryLine(PageContractModel):
-    text: str
-    action: AppPageAction | None = None
-
-    @model_validator(mode="after")
-    def _entry_line_action_is_a_link(self) -> AppPricingCatalogEntryLine:
-        if self.action is not None and (self.action.action_type != "navigate" or not self.action.href):
-            raise PageContractRule("pricing entry_line action must be a navigate link with an href")
-        return self
-
-
-class AppPricingCatalogFaqItem(PageContractModel):
-    question: str
-    answer: str
-
-
-class AppPricingCatalogCompareRow(PageContractModel):
-    label: str
-    note: str | None = None
-    # plan_id -> True (included), False (not included) or short text.
-    values: dict[str, bool | str]
-
-
-class AppPricingCatalogCompare(PageContractModel):
-    title: str | None = None
-    columns: list[str] | None = None
-    rows: list[AppPricingCatalogCompareRow] = Field(min_length=1)
 
 
 class AppPricingCatalogConfig(DataBackedConfig):
@@ -526,10 +516,10 @@ class AppPricingCatalogConfig(DataBackedConfig):
     add_ons: list[AppPricingCatalogAddOn] | None = None
     plan_action: AppPageAction | None = None
     add_on_action: AppPageAction | None = None
-    entry_line: AppPricingCatalogEntryLine | None = None
-    strip: list[str] | None = Field(default=None, max_length=4)
-    faq: list[AppPricingCatalogFaqItem] | None = Field(default=None, max_length=12)
-    compare: AppPricingCatalogCompare | None = None
+    entry_line: PricingEntryLine | None = None
+    strip: list[str] | None = Field(default=None, max_length=STRIP_MAX)
+    faq: list[PricingFaqItem] | None = Field(default=None, max_length=FAQ_MAX)
+    compare: PricingCompare | None = None
 
     @model_validator(mode="after")
     def _subscriber_controls_require_billing_portal(self) -> AppPricingCatalogConfig:

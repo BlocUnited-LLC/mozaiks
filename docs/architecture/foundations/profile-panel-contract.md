@@ -17,6 +17,8 @@ an owner-only **Plan & billing** page at `/me?tab=billing`, rendered by the core
 the authenticated customer's entitlement assignment and `subscriptions.yaml`.
 The page shows the plan name, price, status (active, past due, cancels on a
 date, a scheduled change), the renewal or end date, the plan's included usage
+(the subscriber's own recorded plan name, price and allowances come first, so
+a retired offer still shows what they bought)
 with a meter when usage is known, and three actions: **Change plan** (the
 app's pricing page, which marks the current plan), **Manage payments** and
 **Cancel plan** (both through the payment portal). Each action answers with a

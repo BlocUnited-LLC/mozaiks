@@ -237,7 +237,7 @@ test('every control in the catalog answers, at desktop and phone widths', async 
     assert.equal(answers['Start free'], 'navigation', width);
     assert.equal(answers.Extras, 'tab', width);
     assert.equal(answers['View option'], 'status', width);
-    assert.deepEqual(report.skipped, [{ name: 'Current plan', why: 'disabled: This is your current plan.' }]);
+    assert.deepEqual(report.skipped.map(({ name, why }) => ({ name, why })), [{ name: 'Current plan', why: 'disabled: This is your current plan.' }]);
     await page.close();
   }
 });
@@ -424,5 +424,88 @@ test('the MozaiksPay billing page opens payments through the adapter and answers
   await mount(page);
   await page.getByRole('button', { name: 'Manage Billing' }).click();
   await page.waitForURL('https://pay.example.test/portal');
+  assert.deepEqual(errors, []);
+});
+
+test('tab copy and show_plans follow the one rule: empty plan_ids is every plan, show_plans false is none', async (t) => {
+  const browser = await openBrowser(t);
+  const { page } = await fixturePage(browser);
+  await page.evaluate((plans) => {
+    window.mount('PricingCatalog', {
+      plans: plans.slice(0, 2),
+      faq: [{ question: 'Page question?', answer: 'Page answer.' }],
+      groups: [
+        // No plan_ids: every plan, with this tab's own FAQ.
+        { group_id: 'apps', label: 'Apps', faq: [{ question: 'Apps question?', answer: 'Apps answer.' }] },
+        // A service tab that says it shows no plans, with its own copy.
+        { group_id: 'ai', label: 'AI', kind: 'service', show_plans: false,
+          entry_line: { text: 'Every plan includes AI usage.', action: { label: 'See billing', href: '/billing' } },
+          strip: ['Extra AI usage is bought at the meter'],
+          compare: { rows: [{ label: 'AI usage', values: { launch: '500K', pro: '2M' } }] } },
+      ],
+      onPlanAction: () => ({ kind: 'notice', message: 'Chosen.' }),
+    });
+  }, PLANS);
+  await expect(page.locator('article[data-plan-id]')).toHaveCount(2);
+  await expect(page.getByText('Apps question?')).toBeVisible();
+  await expect(page.getByText('Page question?')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'AI' }).click();
+  await expect(page.locator('article[data-plan-id]')).toHaveCount(0);
+  await expect(page.locator('[data-pricing-entry-line]')).toContainText('Every plan includes AI usage.');
+  await expect(page.getByRole('link', { name: 'See billing' })).toHaveAttribute('href', '/billing');
+  await expect(page.locator('[data-pricing-strip]')).toHaveText('Extra AI usage is bought at the meter');
+  await expect(page.getByText('Page question?')).toBeVisible();
+  // No plan cards on this tab means no compare columns either.
+  await expect(page.getByRole('table')).toHaveCount(0);
+});
+
+test('an ActionButton and a Form that target checkout go through the billing adapter and answer', async (t) => {
+  const browser = await openBrowser(t);
+  const requests = [];
+  let reply = { json: { success: false, error_code: 'PLAN_UNAVAILABLE' } };
+  const { page, errors } = await fixturePage(browser, {
+    api: async (route, url) => {
+      if (url.pathname !== '/api/modules/billing_portal/start_subscription_checkout') return false;
+      requests.push(route.request().postDataJSON());
+      await route.fulfill(reply);
+      return true;
+    },
+  });
+  const checkout = '/api/modules/billing_portal/start_subscription_checkout';
+  const schema = { name: 'Upgrade', title: 'Upgrade', layout: 'full-width', sections: [
+    { id: 'quick', primitive: 'ActionButton', config: { actions: [
+      { label: 'Upgrade to Pro', action_type: 'submit', href: checkout, payload: { plan_id: 'pro' } },
+    ] } },
+    { id: 'chooser', primitive: 'Form', config: {
+      fields: [{ name: 'plan_id', label: 'Plan', type: 'select', default_value: 'team', options: [
+        { value: 'team', label: 'Team' }, { value: 'pro', label: 'Pro' },
+      ] }],
+      submit_label: 'Start checkout',
+      submit_action: { label: 'Start checkout', action_type: 'submit', href: checkout },
+    } },
+  ] };
+  const mount = (target) => target.evaluate((pageSchema) => window.mount('PageRenderer', { schema: pageSchema }), schema);
+  await mount(page);
+
+  await page.getByRole('button', { name: 'Upgrade to Pro' }).click();
+  const quick = page.getByRole('region', { name: 'pro is not on sale yet' });
+  await expect(quick).toBeVisible();
+  await expect.poll(() => focusedText(page)).toBe('pro is not on sale yet');
+
+  await page.getByRole('button', { name: 'Start checkout' }).click();
+  await expect(page.getByRole('region', { name: 'team is not on sale yet' })).toBeVisible();
+  await expect.poll(() => focusedText(page)).toBe('team is not on sale yet');
+
+  // One adapter request per click, carrying the return URLs only the adapter adds.
+  assert.deepEqual(requests, ['pro', 'team'].map((planId) => ({
+    plan_id: planId, success_url: `${origin}/billing`, cancel_url: `${origin}/pricing`,
+  })));
+
+  // Every control on the page answers, and an open sale redirects through the checkout dialog.
+  await assertEveryControlAnswers(page, { root: '#root', prepare: mount });
+  reply = { json: { success: true, checkout_url: 'https://pay.example.test/session/pro' } };
+  await mount(page);
+  await page.getByRole('button', { name: 'Upgrade to Pro' }).click();
+  await page.waitForURL('https://pay.example.test/session/pro');
   assert.deepEqual(errors, []);
 });

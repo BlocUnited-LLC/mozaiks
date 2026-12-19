@@ -8,14 +8,19 @@
  * Promise shows a focused role=alert with Retry. Returning nothing keeps the
  * earlier behaviour (the caller answers on its own, e.g. by navigating).
  *
- * Optional page copy (each may also be set per group on the group object,
- * which wins for that tab):
- *   entryLine  { text, action?: { label, href?, onClick? } } — a line under the
- *              cards, e.g. a free entry point. onClick may return an outcome.
+ * Optional page copy. A group carries the same fields in snake_case
+ * (entry_line, strip, faq, compare), which win for that tab; subscriptions.yaml
+ * pricing_catalog groups declare them with these shapes:
+ *   entryLine  { text, action?: { label, href } } — a line under the cards, e.g.
+ *              a free entry point. A host may pass action.onClick instead of
+ *              href; it may return an outcome.
  *   strip      string[] — short assurances shown as one line under the cards.
  *   faq        [{ question, answer }]
- *   compare    { rows: [{ label, values: { [plan_id]: true|false|string }, note? }],
- *                columns?: plan_id[] } — defaults to the tab's visible plans.
+ *   compare    { title?, columns?: plan_id[], rows: [{ label, note?, values: { [plan_id]: true|false|string } }] }
+ *              — columns default to the tab's visible plans.
+ *
+ * Which plans a tab shows: its plan_ids; none listed means every plan, unless
+ * the group is kind: add_on or sets show_plans: false.
  */
 
 import { useMemo, useRef, useState } from 'react';
@@ -324,12 +329,15 @@ export function PricingCatalog({
   const activeGroup = normalizedGroups.find((group) => group.group_id === activeGroupId) || normalizedGroups[0];
   const planIdSet = new Set(activeGroup?.plan_ids || []);
   const addOnIdSet = new Set(activeGroup?.add_on_ids || []);
-  // A service or add-on tab without plan_ids describes offerings, not plans.
+  // The one rule shared with subscriptions.yaml and the live catalog publisher:
+  // the listed plan_ids; none listed means every plan, unless the tab is an
+  // add-on tab or sets show_plans: false.
+  const showsPlans = activeGroup?.kind !== 'add_on' && activeGroup?.show_plans !== false;
   const visiblePlans = planIdSet.size
     ? normalizedPlans.filter((plan) => planIdSet.has(plan.plan_id))
-    : activeGroup?.kind === 'add_on' || activeGroup?.kind === 'service'
-      ? []
-      : normalizedPlans;
+    : showsPlans
+      ? normalizedPlans
+      : [];
   const visibleAddOns = addOnIdSet.size
     ? normalizedAddOns.filter((addOn) => addOnIdSet.has(itemId(addOn)))
     : activeGroup?.kind === 'add_on'

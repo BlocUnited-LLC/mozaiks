@@ -39,11 +39,13 @@ async function readProbe(page, fn, ...args) {
  *
  * The page is reset before every click: `reset(page)` when given, otherwise
  * `page.goto(<url at call time>)`; `prepare(page)` then runs (sign in, open a
- * menu). Controls on every tab of the root are covered. `exclude(control)`
- * may skip controls by name, for example a sign-out link.
+ * menu). Controls on every tab of the root are covered, each identified by its
+ * tab and position, so same-label controls are checked separately.
+ * `exclude(control)` may skip a control, for example a sign-out link; it
+ * receives { index, name, kind, disabled, reason, inTabpanel }.
  *
- * Throws an Error listing every control that did not answer. Resolves to
- * { root, answered: [{ name, tab, answer }], skipped: [{ name, why }] }.
+ * Throws an Error listing every control that did not answer (error.failures).
+ * Resolves to { root, answered: [{ name, index, tab, answer }], skipped: [{ name, index, why }] }.
  */
 export async function assertEveryControlAnswers(page, {
   root = 'main',
@@ -62,68 +64,64 @@ export async function assertEveryControlAnswers(page, {
   };
 
   // Tab states: the initial view, then each tab that is not selected at start.
+  // Tabs and controls are identified by position, never by label, so two
+  // controls with the same text are checked separately.
   await restart();
   const initial = await readProbe(page, 'list', root);
-  const tabStates = [null, ...initial.filter((item) => item.kind === 'tab' && !item.selected && !item.disabled)
-    .map((item) => item.name)];
+  const tabs = initial.filter((item) => item.kind === 'tab' && !item.selected && !item.disabled);
 
   const answered = [];
   const skipped = [];
   const failures = [];
-  const seen = new Set();
+  const describe = (item, tab) => `"${item.name}" (control ${item.index}${tab ? `, tab "${tab.name}"` : ''})`;
+  const same = (a, b) => a && b && a.index === b.index && a.name === b.name && a.kind === b.kind;
 
-  const openTab = async (tabName) => {
-    if (tabName === null) return;
-    const tabs = await readProbe(page, 'list', root);
-    const tab = tabs.find((item) => item.kind === 'tab' && item.name === tabName);
-    if (!tab) throw new Error(`Tab "${tabName}" disappeared`);
-    await page.locator(`[data-mozaiks-control="${tab.index}"]`).click({ timeout: 5000 });
+  // Reset, open the tab state and return the current control list.
+  const visit = async (tab) => {
+    await restart();
+    if (tab) {
+      const current = (await readProbe(page, 'list', root)).find((item) => same(item, tab));
+      if (!current) throw new Error(`Tab "${tab.name}" changed between resets`);
+      await page.locator(`[data-mozaiks-control="${current.index}"]`).click({ timeout: 5000 });
+    }
+    return readProbe(page, 'list', root);
   };
 
-  for (const tabName of tabStates) {
-    await restart();
-    await openTab(tabName);
-    const controls = await readProbe(page, 'list', root);
+  for (const tab of [null, ...tabs]) {
+    const controls = await visit(tab);
     for (const item of controls) {
-      const key = `${item.kind}:${item.name}`;
-      if (item.kind === 'tab') continue; // Tabs are exercised by visiting each state.
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (item.kind === 'tab') continue; // Tabs answer in the loop below.
+      // Controls outside the tab panels were covered in the initial view.
+      if (tab && !item.inTabpanel) continue;
       if (exclude?.(item)) {
-        skipped.push({ name: item.name, why: 'excluded' });
+        skipped.push({ name: item.name, index: item.index, why: 'excluded' });
         continue;
       }
       if (item.disabled) {
-        if (!item.reason) failures.push(`"${item.name}" is disabled without a visible reason (aria-describedby)`);
-        else skipped.push({ name: item.name, why: `disabled: ${item.reason}` });
+        if (!item.reason) failures.push(`${describe(item, tab)} is disabled without a visible reason (aria-describedby)`);
+        else skipped.push({ name: item.name, index: item.index, why: `disabled: ${item.reason}` });
         continue;
       }
-      await restart();
-      await openTab(tabName);
-      const now = await readProbe(page, 'list', root);
-      const target = now.find((candidate) => candidate.index === item.index && candidate.name === item.name)
-        || now.find((candidate) => candidate.name === item.name && candidate.kind === item.kind);
+      const target = (await visit(tab)).find((candidate) => same(candidate, item));
       if (!target) {
-        failures.push(`"${item.name}" could not be found again after a reset`);
+        failures.push(`${describe(item, tab)} changed between resets`);
         continue;
       }
       const result = await clickAndClassify(page, target, { timeout, settle });
-      if (result.answer) answered.push({ name: item.name, tab: tabName, answer: result.answer });
-      else failures.push(`"${item.name}"${tabName ? ` (tab ${tabName})` : ''} did not answer: ${result.reason}`);
+      if (result.answer) answered.push({ name: item.name, index: item.index, tab: tab?.name ?? null, answer: result.answer });
+      else failures.push(`${describe(item, tab)} did not answer: ${result.reason}`);
     }
+  }
+
+  // Every selectable tab must answer in place too.
+  for (const tab of tabs) {
+    const target = (await visit(null)).find((item) => same(item, tab));
+    const result = target ? await clickAndClassify(page, target, { timeout, settle }) : { reason: 'tab missing' };
+    if (result.answer) answered.push({ name: tab.name, index: tab.index, tab: null, answer: result.answer });
+    else failures.push(`tab ${describe(tab, null)} did not answer: ${result.reason}`);
   }
   // Leave the page where it started.
   await restart().catch(() => {});
-
-  // Every selectable tab must answer in place too.
-  for (const tabName of tabStates.slice(1)) {
-    await restart();
-    const tabs = await readProbe(page, 'list', root);
-    const tab = tabs.find((item) => item.kind === 'tab' && item.name === tabName);
-    const result = tab ? await clickAndClassify(page, tab, { timeout, settle }) : { reason: 'tab missing' };
-    if (result.answer) answered.push({ name: tabName, tab: null, answer: result.answer });
-    else failures.push(`tab "${tabName}" did not answer: ${result.reason}`);
-  }
 
   if (failures.length) {
     const error = new Error(`Controls that did not answer visibly:\n- ${failures.join('\n- ')}`);

@@ -130,6 +130,41 @@ async def test_scheduled_changes_expiry_and_store_failures_are_honest(billing):
     assert await billing.handler.get_my_subscription(_ctx("alice")) == {"success": False, "error_code": "SUBSCRIPTION_UNAVAILABLE"}
 
 
+async def test_a_retired_offer_shows_the_subscriber_their_own_recorded_terms(billing):
+    snapshot = {
+        "plan_id": "legacy_pro", "label": "Legacy Pro", "granted_capabilities": [],
+        "token_allowances": [{"wallet_id": "ai_tokens", "amount": 750000, "cadence": "monthly", "label": "AI usage"}],
+        "usage_limits": [], "source": "mozaikspay", "captured_at": "2026-01-01T00:00:00+00:00",
+    }
+    _bind(billing, _Assignments(
+        _row("alice", "legacy_pro", plan_snapshot=snapshot),
+        # Still offered, but this subscriber's recorded name and allowance win over today's offer.
+        _row("bob", "pro", plan_snapshot={**snapshot, "plan_id": "pro", "label": "Pro (2026 terms)"}),
+    ))
+    alice = await billing.handler.get_my_subscription(_ctx("alice"))
+    assert (alice["on_free_plan"], alice["plan_id"], alice["name"], alice["price_display"]) == (
+        False, "legacy_pro", "Legacy Pro", None,
+    )
+    assert alice["allowances"] == [
+        {"wallet_id": "ai_tokens", "label": "AI usage", "unit": "tokens", "amount": 750000, "cadence": "monthly"},
+    ]
+    bob = await billing.handler.get_my_subscription(_ctx("bob"))
+    assert (bob["name"], bob["price_display"], bob["allowances"][0]["amount"]) == (
+        "Pro (2026 terms)", "USD 19.00/month", 750000,
+    )
+
+
+async def test_checkout_refuses_the_free_plan_with_its_own_code(billing):
+    ctx = _ctx("alice")
+    urls = {"success_url": "https://app.test/billing", "cancel_url": "https://app.test/pricing"}
+    assert (await billing.handler.start_subscription_checkout(ctx, plan_id="free", revision=0, **urls))["error_code"] == (
+        "PLAN_NOT_CHECKOUTABLE"
+    )
+    assert (await billing.handler.start_subscription_checkout(ctx, plan_id="gold", revision=0, **urls))["error_code"] == (
+        "PLAN_UNAVAILABLE"
+    )
+
+
 async def test_list_plans_marks_only_the_signed_in_customers_plan(billing):
     _bind(billing, _Assignments(_row("alice", "pro")))
     assert (await billing.handler.list_plans(_ctx("alice")))["current_plan_id"] == "pro"
@@ -160,7 +195,7 @@ def test_pricing_page_contract_carries_checkout_and_optional_copy():
 
     section = pricing["sections"][0]
     section["config"].update(
-        entry_line={"text": "Start free.", "action": {"label": "Start free", "action_type": "navigate", "href": "/signup"}},
+        entry_line={"text": "Start free.", "action": {"label": "Start free", "href": "/signup"}},
         strip=["Cancel anytime"],
         faq=[{"question": "Can I change plans?", "answer": "Yes."}],
         compare={"rows": [{"label": "Your own domain", "values": {"pro": True, "free": False, "starter": "Soon"}}]},
@@ -168,7 +203,7 @@ def test_pricing_page_contract_carries_checkout_and_optional_copy():
     validate_page_schema(pricing, expected_name="Pricing")
 
     for bad in (
-        {"entry_line": {"text": "x", "action": {"label": "Go", "action_type": "submit", "href": "/api/modules/a/b"}}},
+        {"entry_line": {"text": "x", "action": {"label": "Go", "href": "https://elsewhere.test/"}}},
         {"strip": ["a", "b", "c", "d", "e"]},
         {"compare": {"rows": []}},
         {"faq": [{"question": "q"}]},

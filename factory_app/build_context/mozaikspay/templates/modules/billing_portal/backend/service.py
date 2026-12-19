@@ -353,8 +353,12 @@ class BillingPortalService:
         catalog, current = await _catalog(ctx)
         if (revision or 0) != current:
             return stale
-        if not any(plan["plan_id"] == plan_id and plan.get("price") for plan in catalog.get("plans", [])):
+        plan = next((item for item in catalog.get("plans", []) if item["plan_id"] == plan_id), None)
+        if plan is None:
             return {"success": False, "error_code": "PLAN_UNAVAILABLE", "detail": "Choose a current paid plan."}
+        if not plan.get("price"):
+            # The default (free) plan is never bought through checkout.
+            return {"success": False, "error_code": "PLAN_NOT_CHECKOUTABLE", "detail": "This plan needs no checkout."}
         raw = await self._client(ctx).create_subscription_checkout_session(
             plan_id=plan_id,
             **({"revision": current} if current else {}),

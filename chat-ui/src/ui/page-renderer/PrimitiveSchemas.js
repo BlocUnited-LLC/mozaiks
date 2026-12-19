@@ -41,6 +41,59 @@ const SHARED_ACTION = {
   }],
 };
 
+/**
+ * Pricing tab copy: the same shapes on a PricingCatalog section (every tab) and on
+ * a pricing group (one tab), matching subscriptions.yaml pricing_catalog groups.
+ */
+const PRICING_ENTRY_LINE = {
+  type: 'object',
+  required: ['text'],
+  properties: {
+    text:   { type: 'string' },
+    action: {
+      type: 'object',
+      required: ['label', 'href'],
+      properties: {
+        label: { type: 'string' },
+        href:  { type: 'string', description: 'An app path starting with a single /, such as /signup.' },
+      },
+    },
+  },
+  description: 'One line under the cards, e.g. a free entry point, with an optional in-app link.',
+};
+const PRICING_STRIP = { type: 'array', maxItems: 4, items: { type: 'string' }, description: 'Short, true assurances shown as one line under the cards, e.g. "Cancel anytime".' };
+const PRICING_FAQ = {
+  type: 'array',
+  maxItems: 12,
+  items: {
+    type: 'object',
+    required: ['question', 'answer'],
+    properties: { question: { type: 'string' }, answer: { type: 'string' } },
+  },
+};
+const PRICING_COMPARE = {
+  type: 'object',
+  required: ['rows'],
+  properties: {
+    title:   { type: 'string' },
+    columns: { type: 'array', items: { type: 'string' }, description: 'plan_ids in column order; defaults to the visible plans of the tab.' },
+    rows: {
+      type: 'array',
+      minItems: 1,
+      items: {
+        type: 'object',
+        required: ['label', 'values'],
+        properties: {
+          label:  { type: 'string' },
+          note:   { type: 'string' },
+          values: { type: 'object', description: 'plan_id -> true (included), false (not included) or short text.' },
+        },
+      },
+    },
+  },
+  description: 'A "compare all features" table; only list what plans really grant.',
+};
+
 /** Shared definitions referenced by multiple primitive schemas. */
 const SHARED_DEFINITIONS = {
   action: SHARED_ACTION,
@@ -152,9 +205,14 @@ const SHARED_DEFINITIONS = {
       label:             { type: 'string' },
       description:       { type: 'string' },
       kind:              { type: 'string', enum: ['subscription', 'service', 'add_on', 'mixed'] },
-      plan_ids:          { type: 'array', items: { type: 'string' } },
+      plan_ids:          { type: 'array', items: { type: 'string' }, description: 'Plans on this tab. Empty or missing means every plan, unless kind is add_on or show_plans is false.' },
       capability_groups: { type: 'array', items: { type: 'string' } },
       add_on_ids:        { type: 'array', items: { type: 'string' } },
+      show_plans:        { type: 'boolean', default: true, description: 'false: no plan cards on this tab (only its add-ons and copy); plan_ids must then be empty.' },
+      entry_line:        PRICING_ENTRY_LINE,
+      strip:             PRICING_STRIP,
+      faq:               PRICING_FAQ,
+      compare:           PRICING_COMPARE,
     },
   },
   pricingCatalogPlan: {
@@ -171,43 +229,6 @@ const SHARED_DEFINITIONS = {
       usage_limits:  { type: 'array', items: { type: 'object' } },
       pricing:       { type: 'object' },
       is_default:    { type: 'boolean' },
-    },
-  },
-  pricingCatalogEntryLine: {
-    type: 'object',
-    required: ['text'],
-    properties: {
-      text:   { type: 'string' },
-      action: { ...SHARED_ACTION, description: 'navigate actions only: a link such as "Start free".' },
-    },
-  },
-  pricingCatalogFaqItem: {
-    type: 'object',
-    required: ['question', 'answer'],
-    properties: {
-      question: { type: 'string' },
-      answer:   { type: 'string' },
-    },
-  },
-  pricingCatalogCompare: {
-    type: 'object',
-    required: ['rows'],
-    properties: {
-      title:   { type: 'string' },
-      columns: { type: 'array', items: { type: 'string' }, description: 'plan_ids in column order; defaults to the visible plans of the tab.' },
-      rows: {
-        type: 'array',
-        minItems: 1,
-        items: {
-          type: 'object',
-          required: ['label', 'values'],
-          properties: {
-            label:  { type: 'string' },
-            note:   { type: 'string' },
-            values: { type: 'object', description: 'plan_id -> true (included), false (not included) or short text.' },
-          },
-        },
-      },
     },
   },
   pricingCatalogAddOn: {
@@ -303,10 +324,10 @@ export const PRIMITIVE_SCHEMAS = {
       add_ons:             { type: 'array', items: SHARED_DEFINITIONS.pricingCatalogAddOn },
       plan_action:         { ...SHARED_DEFINITIONS.action, description: 'Runs on the button of a card with that plan as selected_row. A submit to the checkout action of the installed billing adapter (billing_portal.start_subscription_checkout) starts checkout and shows its result under the card.' },
       add_on_action:       SHARED_DEFINITIONS.action,
-      entry_line:          { ...SHARED_DEFINITIONS.pricingCatalogEntryLine, description: 'One line under the cards, e.g. a free entry point, with an optional navigate link.' },
-      strip:               { type: 'array', maxItems: 4, items: { type: 'string' }, description: 'Short, true assurances shown as one line under the cards, e.g. "Cancel anytime".' },
-      faq:                 { type: 'array', maxItems: 12, items: SHARED_DEFINITIONS.pricingCatalogFaqItem },
-      compare:             { ...SHARED_DEFINITIONS.pricingCatalogCompare, description: 'A "compare all features" table; only list what plans really grant.' },
+      entry_line:          PRICING_ENTRY_LINE,
+      strip:               PRICING_STRIP,
+      faq:                 PRICING_FAQ,
+      compare:             PRICING_COMPARE,
     },
   },
 

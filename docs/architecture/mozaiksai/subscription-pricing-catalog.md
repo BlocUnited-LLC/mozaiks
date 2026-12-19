@@ -169,6 +169,19 @@ plans, usage allowances, and markup policy.
   the generated provider reference plus local overrides.
 - Use `pricing_catalog.groups[]` for pricing tabs or service selectors.
 - Every `group.plan_ids[]` entry must reference a declared `plans[].plan_id`.
+- Which plans a tab shows is one rule, applied by the loader, the live catalog
+  publisher and the renderer alike: the tab's `plan_ids`; when none are listed,
+  every plan, unless the tab is `kind: add_on` or sets `show_plans: false`. A
+  `show_plans: false` tab (for example an AI tab that only explains included
+  usage) shows no plan cards, must not list `plan_ids`, and never receives a
+  newly published plan.
+- A group may carry its own display copy, with the same shapes as the
+  `PricingCatalog` page section: `entry_line` (`{ text, action?: { label, href } }`,
+  `href` an app path such as `/signup`), `strip` (up to four short strings),
+  `faq` (up to twelve `{ question, answer }`) and `compare`
+  (`{ title?, columns?, rows: [{ label, note?, values: { plan_id: true | false | text } }] }`,
+  naming declared plans only). It is display text only and must promise only
+  what the plans grant. SubscriptionContractDesigner does not author it.
 - Put provider-neutral non-token add-on product metadata in root
   `add_on_products[]`, then reference those ids from
   `pricing_catalog.groups[].add_on_ids`.
@@ -296,10 +309,10 @@ and focused:
 While a Promise is pending the slot shows a focused, busy status. A rejected
 Promise becomes an error with Retry. Returning nothing keeps the older
 behaviour, so existing callers work unchanged. Optional page copy sits under
-the cards: `entry_line` (a line with one navigate link, such as a free entry
+the cards: `entry_line` (a line with one in-app link, such as a free entry
 point), `strip` (up to four short assurances), `faq` and `compare` (a
-"compare all features" table). A group object may carry its own copy for its
-tab. Copy must only promise what the plans grant.
+"compare all features" table). A pricing group carries the same fields for
+its own tab (see Rules above). Copy must only promise what the plans grant.
 
 `CheckoutPanel` is a focused dialog whose body a host adapter mounts with
 `mountCheckout(container, session)`, returning `{ destroy() }`. Close and
@@ -311,8 +324,10 @@ The billing adapter (`installSubscriptionUpgrade(adapter)`, read back with
 `loadSubscription`, `changePlanHref` and `openPayments`. A schema page submit
 whose `href` is the adapter's declared checkout action
 (`checkoutModule`/`checkoutAction`) or payments action
-(`paymentsModule`/`paymentsAction`) runs through the adapter, and the page
-shows the outcome it returns. The MozaiksPay pack's `/pricing` binds each plan
+(`paymentsModule`/`paymentsAction`) runs through the adapter, whatever the
+control (a plan card, `ActionButton`, `Button`, `Form` or header action), and
+the page shows the outcome it returns. For checkout the plan comes from the
+card, the form values or the action payload (`plan_id`). The MozaiksPay pack's `/pricing` binds each plan
 to `billing_portal.start_subscription_checkout` this way. Every failed section
 action on a schema page now shows a focused alert.
 
@@ -325,9 +340,11 @@ same way:
 
 - `assertEveryControlAnswers(page, { root, prepare, reset, exclude })` clicks
   every enabled control under `root` (on every tab) and throws a list of the
-  controls that did not answer. A result counts as on screen only when
-  `elementFromPoint` at its first line hits it, so a fixed header covering it
-  fails the check.
+  controls that did not answer. Each control is identified by its tab and
+  position, so two buttons with the same label are checked separately. A
+  result counts as on screen only when `elementFromPoint` at its first line
+  hits it, so a fixed header covering it fails the check. A busy status, or a
+  dialog that holds an `aria-busy` element, is pending until it settles.
 - `runPlanJourney({ page, plan, actor, steps: { pay, cancel, advancePastPeriodEnd, readAccess } })`
   expects access denied before paying, granted after paying and after
   cancelling, and denied after the period ends. It returns a

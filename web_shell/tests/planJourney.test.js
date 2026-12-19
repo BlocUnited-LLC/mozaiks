@@ -86,6 +86,30 @@ const PAGES = {
       };
     </script>`,
   unexplained: `<main><button disabled>Choose Business</button></main>`,
+  // Two buttons with the same label: the first answers, the second is dead.
+  duplicates: `
+    <main><button id="one">Choose plan</button><button id="two">Choose plan</button></main>
+    <script>
+      document.getElementById('one').onclick = () => {
+        const s = document.createElement('p'); s.setAttribute('role', 'status'); s.tabIndex = -1;
+        s.textContent = 'Starter is not on sale yet.'; document.querySelector('main').append(s); s.focus();
+      };
+    </script>`,
+  // Checkout dialogs: one finishes loading, one stays busy forever.
+  busydialog: `
+    <main><button id="settles">Choose Pro</button><button id="stuck">Choose Max</button></main>
+    <script>
+      function open(settle) {
+        const d = document.createElement('div');
+        d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Checkout');
+        d.style.cssText = 'position:fixed;top:40px;left:20px;right:20px;background:#fff;z-index:10;padding:16px';
+        d.innerHTML = '<p role="status" aria-busy="true" tabindex="-1">Loading checkout…</p>';
+        document.body.appendChild(d); d.querySelector('p').focus();
+        if (settle) setTimeout(() => { const p = d.querySelector('p'); p.removeAttribute('aria-busy'); p.textContent = 'Card form'; }, 300);
+      }
+      document.getElementById('settles').onclick = () => open(true);
+      document.getElementById('stuck').onclick = () => open(false);
+    </script>`,
   stuck: `
     <main><button id="b">Choose Pro</button></main>
     <script>
@@ -124,7 +148,7 @@ test('every control on a well-built plan page answers: link, dialog, status, dis
     'Extra AI usage': 'status',
     AI: 'tab',
   });
-  assert.deepEqual(report.skipped, [{ name: 'Current plan', why: 'disabled: This is your current plan.' }]);
+  assert.deepEqual(report.skipped, [{ name: 'Current plan', index: 5, why: 'disabled: This is your current plan.' }]);
   assert.equal(page.url(), `${origin}/good`);
 });
 
@@ -133,7 +157,7 @@ test('a dead plan button fails the harness', async (t) => {
   await assert.rejects(
     assertEveryControlAnswers(page, { root: 'main' }),
     (error) => {
-      assert.match(error.message, /"Choose Launch" did not answer: focus stayed on the control/);
+      assert.match(error.message, /"Choose Launch" \(control 0\) did not answer: focus stayed on the control/);
       assert.doesNotMatch(error.message, /Start free/);
       return true;
     },
@@ -142,14 +166,14 @@ test('a dead plan button fails the harness', async (t) => {
 
 test('the staging regression fails: a request form opened off screen without focus', async (t) => {
   const page = await withPage(t, 'offscreen');
-  await assert.rejects(assertEveryControlAnswers(page, { root: 'main' }), /"Contact sales" did not answer/);
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main' }), /"Contact sales" \(control 0\) did not answer/);
 });
 
 test('a focused result covered by a fixed header does not count as on screen', async (t) => {
   const page = await withPage(t, 'covered');
   await assert.rejects(
     assertEveryControlAnswers(page, { root: 'main' }),
-    /"Choose Launch" did not answer: the focused result is off screen or covered/,
+    /"Choose Launch" \(control 0\) did not answer: the focused result is off screen or covered/,
   );
 });
 
@@ -157,7 +181,7 @@ test('a disabled control must show its reason', async (t) => {
   const page = await withPage(t, 'unexplained');
   await assert.rejects(
     assertEveryControlAnswers(page, { root: 'main' }),
-    /"Choose Business" is disabled without a visible reason/,
+    /"Choose Business" \(control 0\) is disabled without a visible reason/,
   );
 });
 
@@ -166,6 +190,29 @@ test('a pending status that never settles fails after the settle limit', async (
   await assert.rejects(
     assertEveryControlAnswers(page, { root: 'main', settle: 600 }),
     /still pending after 600 ms \("Opening checkout…"\)/,
+  );
+});
+
+test('two controls with the same label are checked one by one', async (t) => {
+  const page = await withPage(t, 'duplicates');
+  await assert.rejects(
+    assertEveryControlAnswers(page, { root: 'main' }),
+    (error) => {
+      assert.deepEqual(error.failures, ['"Choose plan" (control 1) did not answer: focus stayed on the control']);
+      return true;
+    },
+  );
+});
+
+test('a dialog still busy loading is pending until it settles', async (t) => {
+  const page = await withPage(t, 'busydialog');
+  await assert.rejects(
+    assertEveryControlAnswers(page, { root: 'main', settle: 1500 }),
+    (error) => {
+      // The dialog that finished loading answered; only the stuck one fails.
+      assert.deepEqual(error.failures, ['"Choose Max" (control 1) did not answer: still pending after 1500 ms ("Loading checkout…")']);
+      return true;
+    },
   );
 });
 

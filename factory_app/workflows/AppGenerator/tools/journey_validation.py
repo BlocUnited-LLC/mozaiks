@@ -377,7 +377,9 @@ async def control_answers(
 ) -> dict[str, Any]:
     """Click every enabled control under ``root`` on ``url``; each must answer visibly.
 
-    Results name controls by position and kind only, never by their text.
+    Each control is identified by its tab and position, never by its label, so
+    same-label controls are checked separately. Results name controls by
+    position and kind only, never by their text.
     """
     probe = control_answer_probe()
     target_path = urlsplit(url).path
@@ -392,44 +394,53 @@ async def control_answers(
     async def controls() -> list[dict[str, Any]]:
         return list(await page.evaluate("r => globalThis.__mozaiksControlProbe.list(r)", root))
 
-    async def open_tab(tab: dict[str, Any] | None) -> list[dict[str, Any]]:
+    def same(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
+        # Position identifies a control; the name and kind only confirm the page did not change.
+        if a is None:
+            return False
+        return all(a[key] == b[key] for key in ("index", "name", "kind"))
+
+    async def visit(tab: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+        if not await restart():
+            return None
         listed = await controls()
         if tab is not None:
-            match = next((c for c in listed if c["kind"] == "tab" and c["name"] == tab["name"]), None)
+            match = next((c for c in listed if same(c, tab)), None)
             if match is None:
-                raise LookupError("tab missing")
+                raise LookupError("tab changed between resets")
             await page.locator(f'[data-mozaiks-control="{match["index"]}"]').click(timeout=5000)
             listed = await controls()
         return listed
 
-    if not await restart():
-        return {"status": "unavailable", "reason": "the route redirected"}
-    initial = await controls()
+    unavailable = {"status": "unavailable", "reason": "the route redirected"}
+    initial = await visit(None)
+    if initial is None:
+        return unavailable
     tabs = [c for c in initial if c["kind"] == "tab" and not c["selected"] and not c["disabled"]]
     failures: list[dict[str, Any]] = []
     answered: dict[str, int] = {}
-    seen: set[tuple[str, str]] = set()
 
     def record(control: dict[str, Any], tab: dict[str, Any] | None, reason: str) -> None:
         failures.append({"tab": tab["index"] if tab else None, "index": control["index"],
                          "kind": control["kind"], "reason": reason})
 
     for tab in (None, *tabs):
-        await restart()
-        for control in await open_tab(tab):
-            key = (control["kind"], control["name"])
-            if control["kind"] == "tab" or key in seen:
+        listed = await visit(tab)
+        if listed is None:
+            return unavailable
+        for control in listed:
+            # Tabs answer below; controls outside tab panels were covered in the first view.
+            if control["kind"] == "tab" or (tab is not None and not control.get("inTabpanel")):
                 continue
-            seen.add(key)
             if control["disabled"]:
                 if not control["reason"]:
                     record(control, tab, "disabled without a visible reason")
                 continue
-            if not await restart():
-                return {"status": "unavailable", "reason": "the route redirected"}
-            again = await open_tab(tab)
-            if not any(c["index"] == control["index"] and c["name"] == control["name"] for c in again):
-                record(control, tab, "could not be found again after a reset")
+            again = await visit(tab)
+            if again is None:
+                return unavailable
+            if not any(same(c, control) for c in again):
+                record(control, tab, "changed between resets")
                 continue
             result = await _click_and_classify(page, control["index"], timeout_ms=timeout_ms, settle_ms=settle_ms)
             if result.get("answer"):
@@ -437,8 +448,10 @@ async def control_answers(
             else:
                 record(control, tab, str(result.get("reason") or "no answer"))
     for tab in tabs:
-        await restart()
-        match = next((c for c in await controls() if c["kind"] == "tab" and c["name"] == tab["name"]), None)
+        listed = await visit(None)
+        if listed is None:
+            return unavailable
+        match = next((c for c in listed if same(c, tab)), None)
         result = await _click_and_classify(page, match["index"], timeout_ms=timeout_ms, settle_ms=settle_ms) if match else {}
         if result.get("answer"):
             answered["tab"] = answered.get("tab", 0) + 1

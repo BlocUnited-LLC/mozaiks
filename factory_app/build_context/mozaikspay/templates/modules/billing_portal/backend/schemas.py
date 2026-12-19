@@ -161,6 +161,12 @@ def _display_status(view: Any) -> str:
     return status
 
 
+def _recorded_or_offered(recorded: Any, offered: Any) -> list[Any]:
+    if recorded is not None:
+        return [dict(item) for item in recorded]
+    return list(offered or [])
+
+
 def current_plan_id(view: Any, catalog: dict[str, Any]) -> str | None:
     """The plan the pricing page marks as current for a signed-in customer."""
     _plans, default_plan_id = _catalog_plans(catalog, getattr(view, "product_id", None))
@@ -188,10 +194,14 @@ def my_subscription_response(view: Any, catalog: dict[str, Any], wallets: list[A
         "allowances": [],
     }
     plan = plans.get(response["plan_id"] or "") or {}
-    response["name"] = plan.get("label") or response["plan_id"]
     if free:
+        response["name"] = plan.get("label") or response["plan_id"]
         return response
-    price = plan.get("price") if isinstance(plan.get("price"), dict) else None
+    # The subscriber's own recorded terms come first, so a retired offer still
+    # shows what they bought; the current offer fills only what was not recorded.
+    response["name"] = getattr(view, "plan_label", None) or plan.get("label") or response["plan_id"]
+    recorded_price = getattr(view, "plan_price", None)
+    price = recorded_price or (plan.get("price") if isinstance(plan.get("price"), dict) else None)
     if price:
         display = price.get("display")
         amount, currency, interval = price.get("amount_cents"), price.get("currency"), price.get("interval")
@@ -211,7 +221,7 @@ def my_subscription_response(view: Any, catalog: dict[str, Any], wallets: list[A
             "amount": item.get("amount"),
             "cadence": item.get("cadence") or "monthly",
         }
-        for item in plan.get("token_allowances") or []
+        for item in _recorded_or_offered(getattr(view, "token_allowances", None), plan.get("token_allowances"))
         if isinstance(item, dict) and isinstance(item.get("amount"), int)
     ]
     response["current_period_end"] = view.expires_at
