@@ -24,7 +24,9 @@ import { useChatUI } from '../../context/ChatUIContext'
  *     status: 'free'|'active'|'trialing'|'pending'|'past_due'|'ended'|'unknown',
  *     current_period_end, cancel_at_period_end: true|false|null,
  *     scheduled_change: { plan_id, name, effective_at } | null,
- *     allowances: [{ wallet_id, label, unit, amount, cadence }] }
+ *     allowances: [{ wallet_id, label, unit, amount, cadence, used?, period_end? }] }
+ *   used (same unit as amount) and period_end are optional; with used, the
+ *   allowance shows a meter: "62% of this month's AI usage".
  */
 
 function getApiBase(config, api) {
@@ -131,6 +133,40 @@ function UsageRow({ wallet }) {
   )
 }
 
+// Shown only when the adapter reports usage for the period: allowances[].used.
+export function allowanceUsage(item) {
+  if (!Number.isFinite(item?.used) || !Number.isFinite(item?.amount) || item.amount <= 0) return null
+  const percent = Math.min(100, Math.max(0, Math.round((item.used / item.amount) * 100)))
+  const noun = item.label || 'usage'
+  const text = item.cadence === 'monthly' ? `${percent}% of this month's ${noun}` : `${percent}% of ${noun}`
+  return { percent, text }
+}
+
+function AllowanceMeter({ item }) {
+  const usage = allowanceUsage(item)
+  if (!usage) return null
+  const resets = formatDate(item.period_end)
+  return (
+    <div>
+      <div className="flex flex-wrap justify-between gap-2 text-xs">
+        <span className="text-foreground">{usage.text}</span>
+        {resets ? <span>Resets on {resets}</span> : null}
+      </div>
+      <div
+        role="meter"
+        aria-label={usage.text}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={usage.percent}
+        aria-valuetext={usage.text}
+        className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted"
+      >
+        <div className="h-full bg-primary" style={{ width: `${usage.percent}%` }} />
+      </div>
+    </div>
+  )
+}
+
 function PlanSection({ billing, subscription, headingRef, headingId, onNavigate }) {
   const [slot, setSlot] = useState(null)
   const run = useRef(0)
@@ -186,10 +222,13 @@ function PlanSection({ billing, subscription, headingRef, headingId, onNavigate 
           <h3 className="text-sm font-semibold text-foreground">What&apos;s included</h3>
           <ul className="mt-1 text-sm text-muted-foreground">
             {allowances.map((item) => (
-              <li key={`${item.wallet_id}-${item.cadence}`}>
-                {formatAmount(item.amount)} {item.unit || 'tokens'}
-                {item.cadence === 'monthly' ? ' a month' : ''}
-                {item.label ? ` · ${item.label}` : ''}
+              <li key={`${item.wallet_id}-${item.cadence}`} className="space-y-1">
+                <span>
+                  {formatAmount(item.amount)} {item.unit || 'tokens'}
+                  {item.cadence === 'monthly' ? ' a month' : ''}
+                  {item.label ? ` · ${item.label}` : ''}
+                </span>
+                <AllowanceMeter item={item} />
               </li>
             ))}
           </ul>

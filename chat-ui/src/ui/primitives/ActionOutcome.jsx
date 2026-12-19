@@ -22,6 +22,11 @@
  *
  * Outcome action: { label, href?, onClick?, variant? }. onClick may return
  * an outcome (or a Promise of one), which replaces this outcome.
+ *
+ * Fixed headers: a host with a fixed or sticky header sets the CSS variable
+ * --mozaiks-scroll-offset (for example `:root { --mozaiks-scroll-offset: 72px }`)
+ * once. Every outcome container uses it as scroll-margin-top, so a result
+ * scrolled into view lands below the header instead of under it.
  */
 
 import { useEffect, useId, useRef } from 'react';
@@ -29,12 +34,20 @@ import { useEffect, useId, useRef } from 'react';
 import { Button } from './Button.jsx';
 import { CheckoutPanel } from './CheckoutPanel.jsx';
 import { cn } from '../lib/cn.js';
+import { SCROLL_OFFSET_STYLE } from '../lib/scrollOffset.js';
 
 export const OUTCOME_KINDS = Object.freeze(['navigate', 'panel', 'notice', 'error', 'checkout']);
 
 export function isOutcome(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) &&
     OUTCOME_KINDS.includes(value.kind);
+}
+
+export { SCROLL_OFFSET_STYLE };
+
+function offsetPx(element) {
+  const value = parseFloat(getComputedStyle(element).scrollMarginTop);
+  return Number.isFinite(value) ? value : 0;
 }
 
 const FIELD_SELECTOR = [
@@ -108,7 +121,12 @@ export function ActionOutcome({
     if (outcome.kind === 'panel' && outcome.focus !== 'heading') {
       target = slot.querySelector(FIELD_SELECTOR) || target;
     }
-    target?.focus({ preventScroll: false });
+    // Focus without the browser's own scroll, which ignores the header offset.
+    target?.focus({ preventScroll: true });
+    const box = target?.getBoundingClientRect();
+    if (box && (box.top < offsetPx(slot) || box.bottom > window.innerHeight)) {
+      window.scrollBy({ top: box.top - offsetPx(slot) - 8 });
+    }
     if (outcome.kind !== 'navigate' || typeof outcome.href !== 'string' || !outcome.href) return undefined;
     // Let the status paint before the document unloads.
     const timer = setTimeout(() => {
@@ -144,6 +162,7 @@ export function ActionOutcome({
         role="region"
         aria-labelledby={headingId}
         data-action-outcome="panel"
+        style={SCROLL_OFFSET_STYLE}
         className={cn('rounded-lg border border-border/60 bg-card/60 p-4 text-left', className)}
       >
         <h3 id={headingId} ref={focusRef} tabIndex={-1} className="text-base font-semibold text-foreground outline-none">
@@ -165,6 +184,7 @@ export function ActionOutcome({
     <div
       ref={slotRef}
       data-action-outcome={outcome.kind}
+      style={SCROLL_OFFSET_STYLE}
       className={cn(
         'rounded-lg border p-3 text-left text-sm',
         isError ? 'border-destructive/40 bg-destructive/10 text-destructive' : 'border-border/60 bg-card/60 text-foreground',

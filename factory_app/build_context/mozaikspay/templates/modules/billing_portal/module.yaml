@@ -86,6 +86,11 @@ actions:
               unit: {type: string}
               amount: {type: integer}
               cadence: {type: string}
+              # Optional usage this period, in the allowance's unit; a host
+              # adapter may supply it. The pack's profile page reads balances
+              # from /api/me/tokens instead.
+              used: {type: number}
+              period_end: {type: string}
     permissions: [billing_portal.read]
 
   - id: review_subscription_change

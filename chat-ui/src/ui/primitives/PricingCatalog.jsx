@@ -20,7 +20,7 @@
 
 import { useMemo, useRef, useState } from 'react';
 
-import { ActionOutcome, isOutcome } from './ActionOutcome.jsx';
+import { ActionOutcome, SCROLL_OFFSET_STYLE, isOutcome } from './ActionOutcome.jsx';
 import { Button } from './Button.jsx';
 import { StatusPill } from './Surface.jsx';
 import { cn } from '../lib/cn.js';
@@ -88,7 +88,7 @@ function usageLabel(plan) {
 function OutcomeSlot({ slot, slotKey, onNavigate, onDismiss, onRetry, onOutcome }) {
   if (!slot || slot.key !== slotKey) return null;
   return (
-    <div className="mt-3">
+    <div className="mt-3" data-outcome-slot="" style={SCROLL_OFFSET_STYLE}>
       <ActionOutcome
         outcome={slot.outcome}
         onNavigate={onNavigate}

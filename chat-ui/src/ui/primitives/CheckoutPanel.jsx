@@ -21,6 +21,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from './Button.jsx';
 import { Modal } from './Modal.jsx';
+import { SCROLL_OFFSET_STYLE } from '../lib/scrollOffset.js';
 import { redirectCheckout } from '../lib/checkoutAdapter.js';
 
 export { redirectCheckout, safeCheckoutUrl } from '../lib/checkoutAdapter.js';
@@ -96,7 +97,7 @@ export function CheckoutPanel({
           <Button variant="secondary" size="sm" onClick={() => setAttempt((value) => value + 1)}>Retry</Button>
         </div>
       ) : null}
-      <div ref={setContainer} data-checkout-mount="" className="min-h-[4rem]" />
+      <div ref={setContainer} data-checkout-mount="" style={SCROLL_OFFSET_STYLE} className="min-h-[4rem]" />
     </Modal>
   );
 }
