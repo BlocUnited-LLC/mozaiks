@@ -1,0 +1,428 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { chromium, expect } from '@playwright/test';
+import postcss from 'postcss';
+import tailwindcss from '@tailwindcss/postcss';
+import YAML from 'yaml';
+
+import { assertEveryControlAnswers, planStateFixtures, PROBE_PATH } from '../live-traversal/plan-journey.js';
+
+const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = path.dirname(shell);
+const ui = (file) => JSON.stringify(path.join(root, 'chat-ui/src/ui', file));
+const templates = path.join(root, 'factory_app/build_context/mozaikspay/templates/ui/pages');
+const origin = 'https://shop.example.test';
+const probe = await fs.readFile(PROBE_PATH, 'utf8');
+
+const styles = postcss([tailwindcss()]).process(
+  (await fs.readFile(path.join(shell, 'styles.css'), 'utf8'))
+    + `\n@source "${path.join(root, 'chat-ui/src/ui').replaceAll('\\', '/')}";`,
+  { from: path.join(shell, 'styles.css') },
+).then((result) => result.css);
+
+const bundle = build({
+  stdin: {
+    contents: `
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import { MemoryRouter } from 'react-router-dom';
+      import { PricingCatalog } from ${ui('primitives/PricingCatalog.jsx')};
+      import { ActionOutcome } from ${ui('primitives/ActionOutcome.jsx')};
+      import { CheckoutPanel } from ${ui('primitives/CheckoutPanel.jsx')};
+      import { PageRenderer } from ${ui('page-renderer/index.js')};
+      const RoutedPage = (props) => React.createElement(MemoryRouter, null, React.createElement(PageRenderer, props));
+      const views = { PricingCatalog, ActionOutcome, CheckoutPanel, PageRenderer: RoutedPage };
+      let current;
+      window.h = React.createElement;
+      window.mount = (name, props) => {
+        current?.unmount();
+        current = createRoot(document.getElementById('root'));
+        current.render(React.createElement(views[name], props));
+      };
+    `,
+    resolveDir: shell,
+    loader: 'jsx',
+  },
+  bundle: true,
+  write: false,
+  format: 'esm',
+  jsx: 'automatic',
+  loader: { '.js': 'jsx', '.png': 'dataurl', '.svg': 'dataurl' },
+  nodePaths: [path.join(shell, 'node_modules')],
+  alias: { react: path.join(shell, 'node_modules/react'), 'react-dom': path.join(shell, 'node_modules/react-dom') },
+  define: { 'process.env.NODE_ENV': '"test"', 'import.meta.env': '{}' },
+  plugins: [{
+    name: 'test-boundaries',
+    setup(builder) {
+      builder.onResolve({ filter: /(?:adapters\/api\.js|hooks\/useWorkflowStart\.js)$/ }, (args) => ({ path: args.path, namespace: 'boundary' }));
+      builder.onLoad({ filter: /.*/, namespace: 'boundary' }, (args) => ({
+        contents: args.path.includes('useWorkflowStart')
+          ? 'export const useWorkflowStart = () => ({ startWorkflow: async () => {}, error: null });'
+          : 'export const authFetch = (url, options = {}) => fetch(url, options);',
+      }));
+    },
+  }],
+}).then((result) => result.outputFiles[0].text);
+
+const html = (head = '') => `<!doctype html><html><head><meta charset="utf-8">
+  <link rel="stylesheet" href="/fixture.css">${head}</head>
+  <body><main id="root"></main><script type="module" src="/fixture.js"></script></body></html>`;
+
+async function openBrowser(t) {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  return browser;
+}
+
+// Serves the fixture shell; `api(route, url)` answers /api/* and returns true when handled.
+async function fixturePage(browser, { width = 1280, height = 900, head = '', api } = {}) {
+  const page = await browser.newPage({ viewport: { width, height } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.route(`${origin}/**`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/fixture.js') return route.fulfill({ contentType: 'text/javascript', body: await bundle });
+    if (url.pathname === '/fixture.css') return route.fulfill({ contentType: 'text/css', body: await styles });
+    if (url.pathname.startsWith('/api/') && api && await api(route, url)) return undefined;
+    return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html(head) });
+  });
+  await page.route('https://pay.example.test/**', (route) => route.fulfill({ contentType: 'text/html', body: '<h1>Provider page</h1>' }));
+  await page.goto(`${origin}/pricing`);
+  await page.waitForFunction(() => typeof window.mount === 'function');
+  return { page, errors };
+}
+
+const PLANS = [
+  { plan_id: 'launch', label: 'Launch', price_display: '$29', highlights: ['Hosting'] },
+  { plan_id: 'pro', label: 'Pro', price_display: '$79', highlights: ['More AI usage'] },
+  { plan_id: 'team', label: 'Team', price_display: '$149' },
+  { plan_id: 'scale', label: 'Scale', price_display: '$299' },
+  { plan_id: 'current', label: 'Starter', price_display: '$9' },
+];
+
+// Every scenario runs in the page so React receives real functions.
+async function mountCatalog(page) {
+  await page.evaluate((plans) => {
+    window.calls = [];
+    window.destroyed = 0;
+    window.mounted = [];
+    const later = (value, ms = 300) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+    let scaleAttempts = 0;
+    const checkout = {
+      mountCheckout(container, session) {
+        window.mounted.push(session.id);
+        container.textContent = 'Card form for ' + session.id;
+        return { destroy() { window.destroyed += 1; } };
+      },
+    };
+    window.mount('PricingCatalog', {
+      id: 'catalog',
+      plans,
+      add_ons: [{ add_on_id: 'boost', label: 'Listing boost', price_display: '$99' }],
+      groups: [
+        { group_id: 'apps', label: 'Apps', kind: 'subscription', plan_ids: plans.map((plan) => plan.plan_id) },
+        { group_id: 'extras', label: 'Extras', kind: 'add_on', add_on_ids: ['boost'], faq: [{ question: 'Who can buy a boost?', answer: 'Any paid plan.' }] },
+      ],
+      current_plan_id: 'current',
+      pendingLabel: 'Opening…',
+      entryLine: { text: 'Start free: explore first.', action: { label: 'Start free', href: '/signup' } },
+      strip: ['Cancel anytime', 'Your plan runs to the end of the month you paid for'],
+      faq: [{ question: 'Can I change plans?', answer: 'Yes, from billing.' }],
+      compare: { rows: [
+        { label: 'Your own domain', values: { launch: true, pro: true, team: true, scale: true } },
+        { label: 'Team workspace', note: 'Up to 10 seats', values: { scale: 'Included', launch: false } },
+      ] },
+      onPlanAction(plan) {
+        window.calls.push(plan.plan_id);
+        if (plan.plan_id === 'launch') {
+          return later({ kind: 'panel', title: 'Launch is not on sale yet', message: 'Nothing has been charged.',
+            actions: [{ label: 'Sign in to ask about Launch', href: '/login' }] });
+        }
+        if (plan.plan_id === 'pro') return { kind: 'checkout', title: 'Checkout: Pro', session: { id: 'cs_pro' }, adapter: checkout };
+        if (plan.plan_id === 'team') {
+          return { kind: 'panel', title: 'Ask about Team',
+            content: window.h('label', null, 'Message', window.h('textarea', { name: 'message' })) };
+        }
+        scaleAttempts += 1;
+        return scaleAttempts === 1 ? Promise.reject(new Error('boom')) : later({ kind: 'notice', message: 'Scale is ready.' }, 50);
+      },
+      onAddOnAction: () => ({ kind: 'notice', message: 'Boosts are bought from your listing.' }),
+    });
+  }, PLANS);
+}
+
+const focusedText = (page) => page.evaluate(() => document.activeElement?.textContent?.trim() || '');
+const focusedRole = (page) => page.evaluate(() => document.activeElement?.getAttribute('role') || document.activeElement?.tagName);
+
+test('a plan action answers under the clicked card, focused, for every outcome kind', async (t) => {
+  const browser = await openBrowser(t);
+  const { page, errors } = await fixturePage(browser);
+  await mountCatalog(page);
+  const card = (id) => page.locator(`article[data-plan-id="${id}"]`);
+
+  // Pending: a focused, busy status under the card, and a busy button.
+  await card('launch').getByRole('button', { name: 'Choose Launch' }).click();
+  await expect(card('launch').getByRole('status')).toHaveText('Opening…');
+  assert.equal(await card('launch').getByRole('button', { name: 'Choose Launch' }).getAttribute('aria-busy'), 'true');
+  assert.equal(await focusedRole(page), 'status');
+  // Settled: the panel replaces it inside the same card, heading focused and on screen.
+  const panel = card('launch').getByRole('region', { name: 'Launch is not on sale yet' });
+  await expect(panel).toBeVisible();
+  await expect.poll(() => focusedText(page)).toBe('Launch is not on sale yet');
+  await expect(panel.getByRole('link', { name: 'Sign in to ask about Launch' })).toHaveAttribute('href', '/login');
+  await page.evaluate(probe);
+  assert.equal(await page.evaluate(() => window.__mozaiksControlProbe.onScreen(document.activeElement)), true);
+
+  // A panel with a form field focuses the field.
+  await card('team').getByRole('button', { name: 'Choose Team' }).click();
+  await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe('TEXTAREA');
+  await expect(panel).toHaveCount(0); // One result at a time.
+
+  // A rejection becomes a focused alert with Retry.
+  await card('scale').getByRole('button', { name: 'Choose Scale' }).click();
+  await expect(card('scale').getByRole('alert')).toHaveText('Something went wrong. Try again.');
+  assert.equal(await focusedRole(page), 'alert');
+  await card('scale').getByRole('button', { name: 'Retry' }).click();
+  await expect(card('scale').getByRole('status')).toHaveText('Scale is ready.');
+  assert.deepEqual(await page.evaluate(() => window.calls), ['launch', 'team', 'scale', 'scale']);
+
+  // Checkout: a dialog whose heading takes focus; the adapter mounts it; Escape destroys it once.
+  await card('pro').getByRole('button', { name: 'Choose Pro' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Checkout: Pro' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Card form for cs_pro');
+  await expect.poll(() => focusedText(page)).toBe('Checkout: Pro');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  assert.deepEqual(await page.evaluate(() => [window.mounted, window.destroyed]), [['cs_pro'], 1]);
+  await expect.poll(() => focusedText(page)).toBe('Choose Pro');
+
+  // A disabled card names its reason.
+  const current = card('current').getByRole('button', { name: 'Current plan' });
+  await expect(current).toBeDisabled();
+  await expect(current).toHaveAccessibleDescription('This is your current plan.');
+
+  // Page copy under the cards.
+  await expect(page.locator('[data-pricing-entry-line]')).toContainText('Start free: explore first.');
+  await expect(page.locator('[data-pricing-strip]')).toHaveText('Cancel anytime · Your plan runs to the end of the month you paid for');
+  const table = page.getByRole('table', { name: 'Compare all features' });
+  await expect(table.getByRole('row', { name: /Your own domain/ })).toContainText('Included');
+  await expect(table.getByRole('rowheader', { name: /Team workspace/ })).toContainText('Up to 10 seats');
+  await expect(page.getByText('Can I change plans?')).toBeVisible();
+
+  // Tabs are real tabs; a group's own FAQ replaces the page FAQ on that tab.
+  await page.getByRole('tab', { name: 'Extras' }).click();
+  await expect(page.getByRole('tab', { name: 'Extras' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('Who can buy a boost?')).toBeVisible();
+  await expect(page.getByText('Can I change plans?')).toHaveCount(0);
+  await page.getByRole('button', { name: 'View option' }).click();
+  await expect(page.getByRole('status')).toHaveText('Boosts are bought from your listing.');
+  assert.deepEqual(errors, []);
+});
+
+test('every control in the catalog answers, at desktop and phone widths', async (t) => {
+  const browser = await openBrowser(t);
+  for (const width of [1280, 375]) {
+    const { page } = await fixturePage(browser, { width, height: 760 });
+    const report = await assertEveryControlAnswers(page, { root: '#root', prepare: mountCatalog });
+    const answers = Object.fromEntries(report.answered.map((item) => [item.name, item.answer]));
+    assert.equal(answers['Choose Launch'], 'panel', width);
+    assert.equal(answers['Choose Pro'], 'dialog', width);
+    assert.equal(answers['Choose Team'], 'panel', width);
+    assert.equal(answers['Choose Scale'], 'alert', width);
+    assert.equal(answers['Start free'], 'navigation', width);
+    assert.equal(answers.Extras, 'tab', width);
+    assert.equal(answers['View option'], 'status', width);
+    assert.deepEqual(report.skipped, [{ name: 'Current plan', why: 'disabled: This is your current plan.' }]);
+    await page.close();
+  }
+});
+
+test('existing callers keep working: a plain handler gets the plan and no slot appears', async (t) => {
+  const browser = await openBrowser(t);
+  const { page } = await fixturePage(browser);
+  await page.evaluate((plans) => {
+    window.chosen = [];
+    window.mount('PricingCatalog', { plans: plans.slice(0, 2), onPlanAction: (plan) => { window.chosen.push(plan.label); } });
+  }, PLANS);
+  await page.getByRole('button', { name: 'Choose Pro' }).click();
+  assert.deepEqual(await page.evaluate(() => window.chosen), ['Pro']);
+  await expect(page.locator('[data-outcome-slot]')).toHaveCount(0);
+  await expect(page.getByRole('tab')).toHaveCount(0);
+});
+
+test('CheckoutPanel shows a focused alert when the adapter fails, and the default adapter redirects', async (t) => {
+  const browser = await openBrowser(t);
+  const { page } = await fixturePage(browser);
+  await page.evaluate(() => {
+    window.attempts = 0;
+    window.mount('CheckoutPanel', {
+      session: { id: 'cs_1' },
+      adapter: { mountCheckout(container) {
+        window.attempts += 1;
+        if (window.attempts === 1) throw new Error('provider script blocked');
+        container.textContent = 'Mounted on retry';
+        return { destroy() {} };
+      } },
+      onClose() {},
+    });
+  });
+  await expect(page.getByRole('alert')).toHaveText('Checkout could not open. Nothing was charged.');
+  await expect.poll(() => focusedRole(page)).toBe('alert');
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Mounted on retry');
+
+  await page.evaluate(() => window.mount('CheckoutPanel', { session: { checkout_url: 'https://pay.example.test/session/1' }, onClose() {} }));
+  await page.waitForURL('https://pay.example.test/session/1');
+});
+
+test('a result scrolled into view clears a fixed header when --mozaiks-scroll-offset is set', async (t) => {
+  const browser = await openBrowser(t);
+  const header = `<style>
+    header.fixed-bar { position: fixed; top: 0; left: 0; right: 0; height: 65px; background: #fff; z-index: 40; }
+    #spacer-top { height: 200px } #spacer-bottom { height: 3000px }
+  </style>`;
+  for (const [offset, visible] of [['72px', true], [null, false]]) {
+    const { page } = await fixturePage(browser, { height: 600, head: header + (offset ? `<style>:root{--mozaiks-scroll-offset:${offset}}</style>` : '') });
+    await page.evaluate(() => {
+      const bar = document.createElement('header');
+      bar.className = 'fixed-bar';
+      bar.textContent = 'Shop header';
+      document.body.prepend(bar);
+      const rootNode = document.getElementById('root');
+      rootNode.insertAdjacentHTML('beforebegin', '<div id="spacer-top"></div>');
+      rootNode.insertAdjacentHTML('afterend', '<div id="spacer-bottom"></div>');
+      window.scrollTo(0, 1500);
+      window.mount('ActionOutcome', { outcome: { kind: 'panel', title: 'Launch is not on sale yet', message: 'Nothing has been charged.' } });
+    });
+    const heading = page.getByRole('heading', { name: 'Launch is not on sale yet' });
+    await expect.poll(() => focusedText(page)).toBe('Launch is not on sale yet');
+    await page.evaluate(probe);
+    const box = await heading.boundingBox();
+    const shown = await page.evaluate(() => window.__mozaiksControlProbe.onScreen(document.activeElement));
+    assert.equal(shown, visible, `offset ${offset}: heading top at ${box.y}`);
+    if (visible) assert.ok(box.y >= 65, `heading starts below the 65 px header (top ${box.y})`);
+    await page.close();
+  }
+});
+
+async function templatePage(name) {
+  return YAML.parse(await fs.readFile(path.join(templates, `${name}.yaml`), 'utf8'));
+}
+
+const CATALOG = {
+  success: true,
+  revision: 3,
+  default_plan_id: 'free',
+  plans: [
+    { plan_id: 'free', label: 'Free', description: 'Explore the app.' },
+    { plan_id: 'pro', label: 'Pro', price_display: 'USD 19.00/month', price: { amount_cents: 1900, currency: 'usd', interval: 'month' } },
+  ],
+  pricing_catalog: {},
+};
+
+const CHECKOUT_RESPONSES = {
+  sign_in: { status: 401, json: { detail: 'Sign in' } },
+  closed: { status: 200, json: { success: false, error_code: 'PLAN_UNAVAILABLE' } },
+  opened: { status: 200, json: { success: true, checkout_url: 'https://pay.example.test/session/pro' } },
+  error: { status: 503, json: { detail: 'unavailable' } },
+};
+
+test('the MozaiksPay pricing page starts checkout through the billing adapter in every sale state', async (t) => {
+  const browser = await openBrowser(t);
+  const schema = await templatePage('pricing');
+  const fixtures = planStateFixtures(CATALOG).filter((fixture) => fixture.checkout.result !== 'dry_run');
+  for (const fixture of fixtures) {
+    const requests = [];
+    const { page, errors } = await fixturePage(browser, {
+      api: async (route, url) => {
+        if (url.pathname === '/api/modules/billing_portal/list_plans') {
+          await route.fulfill({ json: fixture.signed_in ? { ...CATALOG, current_plan_id: 'free' } : CATALOG });
+          return true;
+        }
+        if (url.pathname === '/api/modules/billing_portal/start_subscription_checkout') {
+          requests.push(route.request().postDataJSON());
+          const reply = CHECKOUT_RESPONSES[fixture.checkout.result];
+          await route.fulfill({ status: reply.status, json: reply.json });
+          return true;
+        }
+        return false;
+      },
+    });
+    const mount = (target) => target.evaluate((pageSchema) => window.mount('PageRenderer', { schema: pageSchema }), schema);
+    await mount(page);
+    const pro = page.locator('article[data-plan-id="pro"]');
+    await pro.getByRole('button', { name: 'Choose Pro' }).click();
+    if (fixture.id === 'sales_open') {
+      await page.waitForURL('https://pay.example.test/session/pro');
+    } else {
+      const expected = {
+        signed_out: ['region', 'Sign in to choose Pro'],
+        sales_closed: ['region', 'Pro is not on sale yet'],
+        error: ['alert', 'Checkout could not start. Nothing was charged.'],
+      }[fixture.id];
+      assert.equal(fixture.expect.role, expected[0], fixture.id);
+      const answer = expected[0] === 'region'
+        ? pro.getByRole('region', { name: expected[1] })
+        : pro.getByRole('alert');
+      await expect(answer).toBeVisible();
+      await expect(answer).toContainText(expected[1]);
+      assert.equal(await page.evaluate(() => !!document.activeElement.closest('[data-action-outcome]')), true, fixture.id);
+      // Every control on the pricing page answers in this state.
+      await assertEveryControlAnswers(page, { root: '#root', prepare: mount });
+    }
+    assert.deepEqual(requests[0], {
+      plan_id: 'pro', revision: 3,
+      success_url: `${origin}/billing`, cancel_url: `${origin}/pricing`,
+    }, fixture.id);
+    if (fixture.signed_in && fixture.id !== 'sales_open') {
+      await expect(page.locator('article[data-plan-id="free"]').getByRole('button')).toHaveAccessibleDescription('This is your current plan.');
+    }
+    assert.deepEqual(errors, [], fixture.id);
+    await page.close();
+  }
+});
+
+test('the MozaiksPay billing page opens payments through the adapter and answers a failure', async (t) => {
+  const browser = await openBrowser(t);
+  const schema = await templatePage('billing');
+  let portalUp = false;
+  const portalRequests = [];
+  const { page, errors } = await fixturePage(browser, {
+    api: async (route, url) => {
+      const action = url.pathname.replace('/api/modules/billing_portal/', '');
+      if (action === 'get_subscription_status') {
+        await route.fulfill({ json: { success: true, plan_name: 'Pro', status: 'active' } });
+      } else if (action === 'list_plans') {
+        await route.fulfill({ json: CATALOG });
+      } else if (action === 'review_subscription_change') {
+        await route.fulfill({ json: { success: true, reviews: [] } });
+      } else if (action === 'open_billing_portal') {
+        portalRequests.push(route.request().postDataJSON());
+        await route.fulfill(portalUp
+          ? { json: { success: true, portal_url: 'https://pay.example.test/portal' } }
+          : { status: 500, json: { detail: 'down' } });
+      } else {
+        return false;
+      }
+      return true;
+    },
+  });
+  const mount = (target) => target.evaluate((pageSchema) => window.mount('PageRenderer', { schema: pageSchema }), schema);
+  await mount(page);
+  await page.getByRole('button', { name: 'Manage Billing' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Could not open payments. Nothing changed.');
+  assert.equal(await focusedRole(page), 'alert');
+  await assertEveryControlAnswers(page, { root: '#root', prepare: mount });
+  assert.deepEqual(portalRequests.at(-1), { return_url: `${origin}/pricing` });
+
+  portalUp = true;
+  await mount(page);
+  await page.getByRole('button', { name: 'Manage Billing' }).click();
+  await page.waitForURL('https://pay.example.test/portal');
+  assert.deepEqual(errors, []);
+});
