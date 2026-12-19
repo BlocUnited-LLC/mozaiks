@@ -242,19 +242,29 @@ async def test_unverified_preview_is_not_scored_as_a_successful_prediction(host)
 
 
 @pytest.mark.asyncio
-async def test_uncovered_backend_change_keeps_full_suite_and_shows_direct_imports(host):
-    repo = "modules/task_registry/backend/repo.py"
-    service = "modules/task_registry/backend/service.py"
+@pytest.mark.parametrize("module", ["task_registry", "unrelated"])
+async def test_backend_change_keeps_full_suite_and_distinguishes_page_calls_from_fallback(host, module):
+    repo = f"modules/{module}/backend/repo.py"
+    service = f"modules/{module}/backend/service.py"
     original = {**FILES, repo: "def load(): return 1", service: "from .repo import load"}
     host.source.return_value = (host.record, original)
     result = await _validate(_context({**original, repo: "def load(): return 2"}))
-    assert result["selection"]["reason"] == "graph_incomplete"
     assert result["selection"]["journey_ids"] == result["passed"] == IDS
     impact = result["impact"]
-    assert "uncovered_change" in impact["warnings"]
+    if module == "task_registry":
+        assert result["selection"]["reason"] == "impact"
+        assert impact["comparison"] == "measured" and impact["warnings"] == []
+        assert impact["missed_failures"] == []
+        for row in impact["journeys"]:
+            assert row["matches"] == [{
+                "changed_path": repo, "matched_node_id": NODE, "relationships": ["contains", "calls"],
+            }]
+    else:
+        assert result["selection"]["reason"] == "graph_incomplete"
+        assert "uncovered_change" in impact["warnings"]
+        assert impact["comparison"] == "inconclusive" and "missed_failures" not in impact
     assert impact["imports"] == [{"source": service, "target": repo}]
     assert impact["changed_files"] == [{"path": repo}]
-    assert impact["comparison"] == "inconclusive" and "missed_failures" not in impact
     assert "def load" not in json.dumps(impact)
 
 
