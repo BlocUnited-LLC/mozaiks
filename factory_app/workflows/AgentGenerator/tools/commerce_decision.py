@@ -15,7 +15,7 @@ def decision_workflows(workflows: list[dict], surface_map: dict) -> dict[str, st
         row["surface_id"] for row in surface_map.get("surfaces", [])
         if row.get("surface_kind") == "workflow" and "commerce" in (row.get("source_capability_packs") or [])
         and ("domain.commerce.fulfillment_request.v1" in (row.get("events_emitted") or [])
-             or "commerce_workflows.order.review" in (row.get("workflow_triggers") or []))
+             or {"commerce.order.review", "commerce_workflows.order.review"}.intersection(row.get("workflow_triggers") or []))
     }
     if not surfaces:
         return {}
@@ -23,8 +23,17 @@ def decision_workflows(workflows: list[dict], surface_map: dict) -> dict[str, st
         binding["workflow"] for item in workflows for binding in item.get("inputs") or []
         if binding["source"]["kind"] == "context" and binding["source"]["context_key"] == "fulfillment_request"
     }
-    return {w["name"]: w["design_surface_id"] for w in workflows
-            if w.get("design_surface_id") in surfaces and w["name"] in producers}
+    decisions = {w["name"]: w["design_surface_id"] for w in workflows
+                 if w.get("design_surface_id") in surfaces and w["name"] in producers}
+    if set(decisions) != producers or any(
+        sum(w.get("design_surface_id") == surface for w in workflows) != 1
+        for surface in decisions.values()
+    ):
+        raise ValueError(
+            "Bind each fulfillment_request producer to its own reviewed Commerce order-review "
+            "design_surface_id before approving the workflow plan."
+        )
+    return decisions
 
 
 async def verify_decision_review(context: Any, binding: Any, workflows: list[dict]) -> None:

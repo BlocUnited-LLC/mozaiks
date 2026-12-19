@@ -53,6 +53,53 @@ def _gate(entries, ctx):
     return run_workflow_bundle_quality_gate(bundle_entries=entries, context_variables=ctx)
 
 
+@pytest.mark.parametrize("trigger", ["commerce.order.review", "commerce_workflows.order.review"])
+def test_both_reviewed_triggers_require_the_writer(trigger):
+    entries, producer, ctx = _case()
+    surface = next(s for s in ctx["design_surface_map"]["surfaces"] if s["surface_id"] == "paid_order_review")
+    surface["workflow_triggers"] = [trigger]
+    assert _gate(entries, ctx)["passed"]
+    tool = _file(producer, "tools/operations.py")
+    line = '    context_variables.set("fulfillment_request", request)\n'
+    assert line in tool["content"]
+    tool["content"] = tool["content"].replace(line, "")
+    gate = _gate(entries, ctx)
+    assert not gate["passed"]
+    assert any("Commerce decision writer" in e for e in gate["errors"])
+
+
+@pytest.mark.parametrize("defect", ["missing", "wrong", "ambiguous"])
+def test_commerce_handoff_requires_exact_producer_before_review_and_on_replay(defect):
+    from factory_app.workflows.AgentGenerator.tools.pack_metadata import record_pack_metadata
+
+    entries, _, ctx = _case()
+    for workflows in (ctx["PatternSelection"]["workflows"], ctx["workflows_spec"]):
+        if defect == "ambiguous":
+            workflows[0]["design_surface_id"] = "paid_order_review"
+        else:
+            workflows[1]["design_surface_id"] = None if defect == "missing" else "listing_review"
+    fresh = _Context(design_surface_map=ctx["design_surface_map"])
+    result = pattern_selection(PatternSelection=ctx["PatternSelection"], context_variables=fresh)
+    assert result["outcome"] == "invalid" and "design_surface_id" in result["error"]
+    assert not fresh.get("PatternSelection")
+
+    # A saved plan may predate the selection check. A matching fingerprint alone is insufficient.
+    ctx["workflow_plan_review"]["selection_hash"] = selection_fingerprint(ctx["PatternSelection"])
+    gate = _gate(entries, ctx)
+    assert not gate["passed"] and any("design_surface_id" in e for e in gate["errors"])
+    assert record_pack_metadata(context_variables=ctx)["outcome"] == "blocked"
+    assert not ctx.get("workflow_registry")
+
+
+def test_other_packs_can_use_the_same_context_key_without_a_commerce_writer():
+    from factory_app.workflows.AgentGenerator.tools.commerce_decision import decision_workflows
+
+    _, _, ctx = _case()
+    for surface in ctx["design_surface_map"]["surfaces"]:
+        surface["source_capability_packs"] = ["custom"]
+    assert decision_workflows(ctx["workflows_spec"], ctx["design_surface_map"]) == {}
+
+
 def test_only_reviewed_commerce_writer_is_supplied_once():
     entries, producer, ctx = _case()
     assert [w["name"] for w in ctx["workflows_spec"] if DECISION_BRIEF in w["initial_message"]] == ["PaidOrderReview"]
@@ -70,7 +117,8 @@ def test_only_reviewed_commerce_writer_is_supplied_once():
     ctx["workflow_plan_review"]["status"] = "approved"
     ctx["workflows_spec"][1]["design_surface_id"] = "listing_review"
     assert not _gate(entries, ctx)["passed"]
-    assert not any(f["filename"] == "tools/operations.py" for f in _compile(entries, ctx)[1]["files"])
+    with pytest.raises(ValueError, match="design_surface_id"):
+        _compile(entries, ctx)
 
 
 @pytest.mark.parametrize("defect", ["missing", "noop", "manual", "schema", "writer", "failure", "limit", "untyped"])

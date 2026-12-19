@@ -969,13 +969,21 @@ def run_workflow_bundle_quality_gate(
 ) -> dict[str, Any]:
     expected = expected_workflows or expected_workflows_from_context(context_variables)
     surface_map = _context_get(context_variables, "design_surface_map") or {}
-    decisions = decision_workflows(expected, surface_map)
+    selection = _context_get(context_variables, "PatternSelection") or {}
+    errors: list[str] = []
+    try:
+        decisions = decision_workflows(expected, surface_map)
+        if decisions != decision_workflows(selection.get("workflows", []), surface_map):
+            errors.append("Commerce decision writers require the reviewed producer surface.")
+    except ValueError as error:
+        decisions = {}
+        errors.append(str(error))
     structure = validate_workflow_bundle_structure(
         bundle_entries=bundle_entries,
         expected_workflows=expected,
         decisions=frozenset(decisions),
     )
-    if structure.get("valid"):
+    if not errors and structure.get("valid"):
         bundle_entries = materialize_bundle_entries(bundle_entries, expected, context_variables=context_variables)
         _validate_journey_input_contracts(
             bundle_entries=bundle_entries, expected_workflows=expected, structure=structure,
@@ -985,9 +993,9 @@ def run_workflow_bundle_quality_gate(
         expected_workflows=expected,
         context_variables=context_variables,
     )
-    errors = list(structure.get("errors") or []) + list(semantic_drift.get("errors") or [])
+    errors.extend(structure.get("errors") or [])
+    errors.extend(semantic_drift.get("errors") or [])
     if context_variables is not None:
-        selection = _context_get(context_variables, "PatternSelection") or {}
         reviewed = {item["name"]: item["result_write_plans"] for item in selection.get("workflows", [])
                     if item.get("result_write_plans")}
         requested = {item["name"]: item["result_write_plans"] for item in expected if item.get("result_write_plans")}
@@ -996,8 +1004,6 @@ def run_workflow_bundle_quality_gate(
                  for item in expected if item.get("page_input")}
         approved_inputs = _journey_bindings(selection.get("workflows", []))
         current_inputs = _journey_bindings(expected)
-        if decisions != decision_workflows(selection.get("workflows", []), surface_map):
-            errors.append("Commerce decision writers require the reviewed producer surface.")
         other_bindings = reviewed or requested or pages or receipt.get("page_requests")
         if other_bindings or approved_inputs or current_inputs:
             approved = receipt.get("status") == "approved" and receipt.get("selection_hash") == selection_fingerprint(selection)

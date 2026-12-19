@@ -125,6 +125,7 @@ def validate_selection(raw_selection: Any, context_variables: Any) -> dict[str, 
         if bool(workflows) != has_workflows:
             expected = "at least one declared AI workflow" if has_workflows else "workflows: [] (no AI workflows)"
             raise ValueError(f"The canonical design surface map requires {expected}")
+        decision_workflows(workflows, {"surfaces": surfaces})
         _reject_taken_result_actions(workflows, surfaces)
         page_requests(workflows, context_variables)
     validate_pricing_workflow_features(context_variables)
