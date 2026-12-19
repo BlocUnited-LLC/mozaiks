@@ -116,6 +116,16 @@ async def test_studio_cold_collects_then_reuses_only_the_exact_accepted_baseline
     assert result["baseline"]["source"] == "collected"
     assert result["selection"]["journey_ids"] == ["alpha"]
     assert result["passed"] == IDS
+    impact = result["impact"]
+    assert impact["comparison"] == "measured" and impact["missed_failures"] == []
+    assert impact["changed_files"] == [{"path": TASKS}]
+    create, edit = impact["journeys"]
+    assert create["matches"] == [{
+        "changed_path": TASKS, "matched_node_id": "action:task_registry_create_task",
+        "relationships": ["generated_from", "calls"],
+    }]
+    assert create["outcome"] == edit["outcome"] == "passed"
+    assert edit["reason"] == "no_match" and edit["matches"] == []
     assert len(host.sessions) == 4
     assert "Private task text" not in json.dumps(result)
     coverage = JourneyActionCoverage.model_validate(result["coverage"])
@@ -150,6 +160,10 @@ async def test_export_scaffolding_does_not_hide_or_fabricate_app_changes(host, c
     assert result["passed"] == IDS and "VITE_APP_ID" not in json.dumps(result)
     if changed in {"requirements.txt", ".env.example", "brand/logo.png"}:
         assert result["baseline"]["source"] == "support_changed" and len(host.sessions) == 2
+        assert result["impact"]["comparison"] == "inconclusive"
+        assert "outside_selection_ms" not in result["impact"]
+    if changed == "ui/extra.txt":
+        assert "incomplete_source_scan" in result["impact"]["warnings"]
 
 
 @pytest.mark.asyncio
@@ -157,6 +171,7 @@ async def test_export_scaffolding_does_not_hide_or_fabricate_app_changes(host, c
 async def test_genesis_receipt_requires_fresh_owner_verified_source_and_same_identity(host, change):
     first = await _validate(_context(FILES, build="original"))
     assert first["selection"]["journey_ids"] == IDS
+    assert first["impact"]["comparison"] == "baseline" and "missed_failures" not in first["impact"]
     host.source.assert_not_awaited()
     first["coverage"]["action_paths_by_journey"].clear()
     if change == "build":
@@ -188,18 +203,59 @@ async def test_unusable_accepted_evidence_keeps_all_journeys_and_runs_entire_can
     result = await _validate(_context(EDIT))
     assert result["baseline"]["source"] in {"incomplete", "unavailable"}
     assert result["selection"]["journey_ids"] == IDS and result["passed"] == IDS
+    assert result["impact"]["comparison"] == "inconclusive" and "missed_failures" not in result["impact"]
     assert "secret" not in json.dumps(result)
 
 
 @pytest.mark.asyncio
-async def test_failed_candidate_does_not_become_baseline_or_hide_unselected_failure(host):
+async def test_failed_candidate_does_not_become_baseline_or_hide_unselected_failure(host, monkeypatch):
+    # A cold baseline is separate from the two candidate previews.
+    times = iter([0, 100, 110, 310, 310, 341, 342, 395])
+    monkeypatch.setattr(validation, "monotonic_ns", lambda: next(times) * 1_000_000)
     host.runner.side_effect = [((CREATE,), ("new-task",)), ((UPDATE,), ("update",)),
                                ((CREATE,), ("new-task",)), AssertionError("secret")]
     result = await _validate(_context(EDIT))
     assert result["selection"]["journey_ids"] == ["alpha"]
     assert result["failed"] == ["beta"] and result["status"] == "failed"
+    impact = result["impact"]
+    assert impact["comparison"] == "measured" and impact["missed_failures"] == ["beta"]
+    assert impact["candidate_ms"] == 84 and impact["outside_selection_ms"] == 53
+    assert impact["journeys"][1] == {
+        "journey_id": "beta", "reason": "no_match", "matches": [], "outcome": "failed", "elapsed_ms": 53,
+    }
     assert "coverage" not in result and "secret" not in json.dumps(result)
     assert len(validation._observed) == 1
+
+
+@pytest.mark.asyncio
+async def test_unverified_preview_is_not_scored_as_a_successful_prediction(host):
+    host.runner.side_effect = [((CREATE,), ("new-task",)), ((UPDATE,), ("update",)),
+                               AssertionError("unexpected payload"), TimeoutError("private details")]
+    result = await _validate(_context(EDIT))
+    assert result["selection"]["journey_ids"] == ["alpha"]
+    assert result["failed"] == ["alpha"] and result["unverified"] == ["beta"]
+    assert result["impact"]["comparison"] == "inconclusive"
+    assert result["impact"]["journeys"][1]["outcome"] == "unverified"
+    assert "missed_failures" not in result["impact"]
+    assert "outside_selection_ms" not in result["impact"] and "coverage" not in result
+    assert "private details" not in json.dumps(result) and "unexpected payload" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+async def test_uncovered_backend_change_keeps_full_suite_and_shows_direct_imports(host):
+    repo = "modules/task_registry/backend/repo.py"
+    service = "modules/task_registry/backend/service.py"
+    original = {**FILES, repo: "def load(): return 1", service: "from .repo import load"}
+    host.source.return_value = (host.record, original)
+    result = await _validate(_context({**original, repo: "def load(): return 2"}))
+    assert result["selection"]["reason"] == "graph_incomplete"
+    assert result["selection"]["journey_ids"] == result["passed"] == IDS
+    impact = result["impact"]
+    assert "uncovered_change" in impact["warnings"]
+    assert impact["imports"] == [{"source": service, "target": repo}]
+    assert impact["changed_files"] == [{"path": repo}]
+    assert impact["comparison"] == "inconclusive" and "missed_failures" not in impact
+    assert "def load" not in json.dumps(impact)
 
 
 @pytest.mark.asyncio

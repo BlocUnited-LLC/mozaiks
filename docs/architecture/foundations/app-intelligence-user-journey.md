@@ -381,6 +381,40 @@ worker restart or cache eviction, Factory exercises the verified baseline
 again before comparing it to the candidate. It never loads observations
 from a bundle or a caller-provided validation result.
 
+#### Comparing predictions with actual results
+
+For each observed candidate, read `impact` beside `selection` in the
+journey result. If automatic checks supplement an unavailable custom suite,
+use the report inside `journeys.generated`. The graph selects journeys
+before Playwright runs the full catalog. A selection means a change could
+affect that journey. A selected journey can pass.
+
+- `comparison: measured` means an accepted baseline supported an impact
+  prediction and every candidate check produced an outcome.
+  `missed_failures` lists failed checks outside the selection. Even one
+  such failure means a narrower run would have hidden a defect.
+- `comparison: baseline` identifies a first run or unchanged source.
+  `inconclusive` identifies incomplete evidence or a conservative fallback.
+  Check `baseline.source`, `selection.reason`, `warnings` and `unverified`
+  before interpreting failures. For example, `uncovered_change` keeps
+  every check when the graph cannot connect a changed file to a journey.
+- `changed_files` contains indexed paths. Factory includes a task ID and
+  agent only for a unique owner verified against the completed build plan.
+  Ownership alone cannot identify the cause of a failed check.
+  `imports` shows direct file imports touching those paths in the candidate,
+  from importing source to imported target. Each journey records its reason,
+  matched nodes and relationships, outcome and elapsed time.
+- `candidate_ms` sums the candidate previews, including startup and teardown.
+  `outside_selection_ms` measures time spent on checks outside a complete
+  prediction. Both exclude baseline collection. No time is saved during this
+  measurement. The browser run cannot attribute generation tokens or model
+  charges to an individual check.
+
+A report keeps at most 16 changed files and 16 direct imports. It drops
+detail on dense graphs to stay within 16 KiB and sets `details_truncated`.
+The complete selection and outcomes remain available. Reports never change
+promotion, task recovery or which tests run.
+
 The observer supports these bundles without separately mounted workflow
 artifacts. Limits are 16 journeys, 90 seconds inside each preview, 15
 minutes overall and 16 KiB per coverage record. A missing or ambiguous
