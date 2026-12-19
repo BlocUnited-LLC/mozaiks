@@ -921,6 +921,19 @@ It must not silently create a different application model.
 
 # 18. Managed Capabilities
 
+> Superseded in part by
+> [ADR 0029](../adr/0029-deterministic-subscriptions.md) (see the
+> [ADR 0001 amendment](../adr/0001-public-architecture-and-oss-strategy-boundary.md#amendment-2026-12-15-mozaikspay-for-apps-that-take-money)
+> and the
+> [ADR 0004 amendment](../adr/0004-mozaikspay-first-commercialization-boundary.md#amendment-2026-12-15-mozaikspay-only)):
+> for payments, MozaiksPay is the only provider for apps that take money, so
+> "Default does not mean mandatory" and the default/recommended selection in
+> this section and section 19 no longer apply to payments. The
+> generated-bundle check already refuses any other payment provider (#1298);
+> the self-managed path is
+> retired by ADR 0029's WP3C, and until then, do not extend it. Other managed
+> capabilities are unchanged.
+
 Mozaiks OSS should support managed capabilities through provider-compatible contracts.
 
 Examples:
@@ -963,16 +976,18 @@ Public OSS may contain:
 * entitlement/fulfillment contract;
 * default/recommended selection.
 
-OSS should not require:
+OSS does not contain:
 
-* BlocUnited Stripe implementation;
+* the payment-processor integration inside hosted MozaiksPay;
 * wallet implementation;
 * payouts;
 * settlement;
 * proprietary billing persistence;
 * hosted marketplace economics.
 
-The generated app targets a provider contract.
+The generated app targets a provider contract. An app that takes money
+depends on the hosted MozaiksPay service that implements it (see the ADR 0001
+amendment); an app that takes no money does not.
 
 App Zero may be the default provider implementation for hosted users.
 

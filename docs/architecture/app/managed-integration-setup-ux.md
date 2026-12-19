@@ -39,7 +39,7 @@ Research is ready through managed web research.
 Avoid:
 
 ```text
-Paste STRIPE_SECRET_KEY.
+Paste PAYMENTS_SECRET_KEY.
 Paste SENDGRID_API_KEY.
 Paste DDG_API_KEY.
 ```
@@ -54,7 +54,7 @@ Every integration requirement resolves through one of these lanes.
 | Lane | User action | Secret owner | Best for |
 | --- | --- | --- | --- |
 | Managed by Mozaiks | Click "Use managed service" | Mozaiks App or operator service | Payments, hosted auth, web research, email, deployment, domains |
-| Connect account | OAuth or provider login | Connected user/workspace account | Google, GitHub, Microsoft, Slack, Stripe-owned accounts |
+| Connect account | OAuth or provider login | Connected user/workspace account | Google, GitHub, Microsoft, Slack accounts |
 | Bring your own key | Paste/write secret once | Workspace or app operator | Self-hosting, enterprise-owned providers, unsupported services |
 | Not required | No setup | None | Optional features or no-op local defaults |
 
@@ -119,7 +119,10 @@ OSS framework must not depend on proprietary hosted logic.
 | UI extension | Studio setup slots and safe status rendering | Managed-service onboarding flows and hosted-account UI |
 
 MozaiksPay is the recommended managed payment option. It must remain a selected
-managed adapter, not a hardcoded OSS payment runtime.
+managed adapter, not a hardcoded OSS payment runtime. It is the only payment
+provider generated apps may contain: the generated-bundle check refuses any
+other. From ADR 0029's WP3C it is also selected by code from the money flows
+the owner approved ([ADR 0029](../../adr/0029-deterministic-subscriptions.md)).
 
 ## UI Model
 
@@ -215,7 +218,7 @@ Use this policy whenever a generated app needs an external capability:
 
 Acceptance:
 
-- A build can declare `payments.checkout` without naming Stripe.
+- A build can declare `payments.checkout` without naming a payment processor.
 - Generated artifacts contain safe env names and facade/client code only.
 - Tests fail if a managed integration emits raw provider SDK imports, webhook
   handlers, or raw secrets.
@@ -250,7 +253,7 @@ Acceptance:
 - A user can activate MozaiksPay without opening a payment-provider dashboard.
 - A generated app receives only `MOZAIKSPAY_API_BASE` and a secret handle or
   managed credential reference.
-- Stripe or other provider mechanics remain outside OSS and generated bundles.
+- Payment-processor and other provider mechanics remain outside OSS and generated bundles.
 
 ### Phase 4: Workflow Resume
 

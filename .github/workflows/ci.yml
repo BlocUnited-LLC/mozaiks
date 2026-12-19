@@ -326,12 +326,40 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # The subscription trust split diffs HEAD against its first parent.
+          fetch-depth: 2
 
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
           python-version: '3.11'
           cache: 'pip'
+
+      - name: Subscription trust split
+        # Refuses a change that edits the subscription protected set (the
+        # policy table, the conformance oracle and scenarios, the goldens and
+        # this check) together with code under mozaiksai/, factory_app/ or
+        # mozaiks_cli/ (ADR 0029, "Trust split"). On pull_request the checkout
+        # is GitHub's merge commit, so HEAD^1 is the base branch tip and the
+        # diff is exactly what the pull request adds to main. On push HEAD^1 is
+        # the commit before the pushed head (the previous main commit for a
+        # squash or merge commit). The check that runs is the base commit's
+        # copy, so a pull request that edits the check is judged by the copy
+        # already on main; the head copy runs only while the base has no check
+        # yet. This step runs before any step that runs repository code, so
+        # nothing the change brings can tamper with the checkout or the
+        # environment first. ADR 0029 lists the edits to this file that would
+        # still defeat the check; tests/test_subscription_trust_split.py
+        # refuses them.
+        run: |
+          check=scripts/check_subscription_trust_split.py
+          runner="$RUNNER_TEMP/check_subscription_trust_split.py"
+          if git cat-file -e "HEAD^1:$check" 2>/dev/null; then
+            git show "HEAD^1:$check" > "$runner"
+          else
+            cp "$check" "$runner"
+          fi
+          python -I "$runner" --base HEAD^1
 
       - name: Install dev dependencies
         run: |

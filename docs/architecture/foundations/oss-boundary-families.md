@@ -78,7 +78,7 @@ approving publication:
 | Learned strategy and weights | Learned ranking tables, correction-derived prompt variants | Derived from operating many applications |
 | Cross-app operational patterns | Patterns extracted from multiple customer apps | Multi-app learned intelligence |
 | Customer priors and usage data | Customer-specific context, usage frequency data | Private by definition |
-| Hosted-product provider adapters | Stripe adapter, DNS provider code, deployment platform mechanics | `mozaiks-app` only |
+| Hosted-product provider adapters | Payment-processor adapter, DNS provider code, deployment platform mechanics | `mozaiks-app` only |
 | Commercial policy and billing logic | Specific plan tiers, payout rules, revenue split | `mozaiks-app` only |
 
 ---
