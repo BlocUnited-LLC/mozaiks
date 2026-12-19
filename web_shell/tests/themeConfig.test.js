@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { fontImports } from '../../chat-ui/src/ui/theme/fonts.js';
+import { generateThemeTokens } from '../../chat-ui/src/ui/theme/tokens.js';
 import { buildSync } from 'esbuild';
 import validateAllConfigs from '../../chat-ui/src/config/validateConfig.js';
 import { applyTheme, clearThemeCache, getCachedTheme, getTheme, getThemeMetadata } from '../../chat-ui/src/styles/themeProvider.js';
@@ -255,4 +258,181 @@ test('PageHeader refuses the removed titleFont alias instead of silently followi
   assert.throws(() => PageHeader({ title: 'Billing', titleFont: 'body' }), /no longer accepts titleFont/);
   assert.ok(PageHeader({ title: 'Billing', title_font: 'body' }));
   assert.ok(PageHeader({ title: 'Billing' }));
+});
+
+async function fontApplicationFixture(t, configure = () => {}, missingSources = []) {
+  const config = JSON.parse(readFileSync(new URL('../../factory_app/app/brand/theme_config.json', import.meta.url), 'utf8'));
+  configure(config);
+  const previous = { fetch: globalThis.fetch, document: globalThis.document,
+    window: globalThis.window, console: globalThis.console };
+  const nodes = [], properties = new Map();
+  let errors = 0, warnings = 0, unexpectedReads = 0;
+  const root = { style: {
+    setProperty: (key, value) => properties.set(key, value),
+    removeProperty: key => properties.delete(key),
+    getPropertyValue: key => properties.get(key) || '',
+  }, classList: { toggle() {} } };
+  globalThis.document = {
+    documentElement: root, body: { style: root.style }, title: '',
+    fonts: { check: () => true, ready: Promise.resolve() },
+    createElement: tag => ({ tagName: tag.toUpperCase() }),
+    getElementById: id => nodes.find(node => node.id === id) || null,
+    querySelector: selector => {
+      const match = /^link\[href="(.*)"\]$/.exec(selector);
+      if (match) return nodes.find(node => node.tagName === 'LINK' && node.href === match[1]) || null;
+      if (selector === "link[rel~='icon']") return nodes.find(node => node.rel === 'icon') || null;
+      return null;
+    },
+    head: { appendChild: node => { nodes.push(node); return node; } },
+  };
+  globalThis.window = { matchMedia: () => ({ matches: false }),
+    getComputedStyle: () => ({ fontFamily: 'system-ui', getPropertyValue: key => properties.get(key) || '' }) };
+  globalThis.console = { ...previous.console, warn: () => { warnings++; },
+    error: () => { errors++; }, log() {}, info() {}, debug() {} };
+  const localSources = new Set(['/fonts/BungeeInline-Regular.ttf', '/fonts/Oxanium-VariableFont_wght.ttf',
+    '/fonts/ShareTech-Regular.ttf', ...Object.values(config.fonts).filter(font => font.localFont).map(font => font.src)]);
+  globalThis.fetch = async (input, options = {}) => {
+    if (input === '/api/theme-config' || input === '/api/themes/font-contract') {
+      return { ok: true, status: 200, json: async () => structuredClone(config) };
+    }
+    if (localSources.has(input) && ['GET', 'HEAD'].includes(options.method || 'GET')) {
+      return { ok: !missingSources.includes(input), status: missingSources.includes(input) ? 404 : 200 };
+    }
+    unexpectedReads++;
+    throw Error('unexpected_font_fixture_read');
+  };
+  clearThemeCache();
+  t.after(() => {
+    Object.assign(globalThis, previous);
+    clearThemeCache();
+    assert.equal(errors, 0, 'theme application must not throw');
+    assert.equal(warnings, 0, 'theme application must not fall back');
+    assert.equal(unexpectedReads, 0, 'no real fetch or unowned fixture read');
+  });
+  const theme = await getTheme('font-contract');
+  assert.deepEqual(theme._appThemeConfig, config.theme);
+  return {
+    theme, config, properties,
+    async apply() {
+      applyTheme(theme);
+      await new Promise(resolve => setImmediate(resolve));
+      const expected = generateThemeTokens(config.theme);
+      assert.equal(properties.get('--mz-font-sans'), expected['--mz-font-sans']);
+      assert.equal(properties.get('--mz-font-heading'), expected['--mz-font-heading']);
+      assert.deepEqual(theme._appThemeConfig, config.theme, 'font import filtering must not mutate tokens');
+    },
+    hosted: () => nodes.filter(node => node.rel === 'stylesheet' && /^https?:\/\//.test(node.href || '')),
+    local: () => nodes.filter(node => node.tagName === 'STYLE' && String(node.textContent).includes('@font-face')),
+  };
+}
+
+test('app-owned local heading does not insert a hosted stylesheet', async t => {
+  const h = await fontApplicationFixture(t);
+  assert.equal(h.theme.fonts.heading.localFont, true);
+  await h.apply();
+  assert.ok(h.local().length > 0, 'declared local font must be registered');
+  assert.equal(h.hosted().length, 0);
+  await h.apply();
+  assert.equal(h.hosted().length, 0);
+});
+
+test('explicit hosted heading remains enabled and deduplicates reapplication', async t => {
+  const h = await fontApplicationFixture(t, config => {
+    config.theme.font_heading = 'inter';
+    config.fonts.heading = { family: 'Inter', googleFont: fontImports.inter, localFont: false };
+  });
+  await h.apply();
+  assert.deepEqual(h.hosted().map(node => node.href), [fontImports.inter]);
+  await h.apply();
+  assert.equal(h.hosted().length, 1);
+});
+
+test('system fonts do not insert a hosted stylesheet', async t => {
+  const h = await fontApplicationFixture(t, config => {
+    config.theme.font = config.theme.font_heading = config.theme.font_logo = 'system';
+    config.fonts = Object.fromEntries(['body', 'heading', 'logo'].map(role => [role, { family: 'system-ui' }]));
+  });
+  await h.apply();
+  assert.equal(h.hosted().length, 0);
+});
+
+test('a local body selection cannot erase the same font explicitly hosted by the heading', async t => {
+  const h = await fontApplicationFixture(t, config => {
+    config.theme.font = config.theme.font_heading = 'inter';
+    config.fonts.body = { family: 'Inter', localFont: true, src: '/fonts/body-inter.ttf' };
+    config.fonts.heading = { family: 'Inter', localFont: false, googleFont: fontImports.inter };
+  });
+  await h.apply();
+  assert.ok(h.local().some(node => node.textContent.includes('/fonts/body-inter.ttf')));
+  assert.deepEqual(h.hosted().map(node => node.href), [fontImports.inter]);
+});
+
+test('matching local body and heading selections both avoid the hosted import', async t => {
+  const h = await fontApplicationFixture(t, config => {
+    config.theme.font = config.theme.font_heading = 'inter';
+    config.fonts.body = { family: 'Inter', localFont: true, src: '/fonts/dual-inter.ttf' };
+    config.fonts.heading = { ...config.fonts.body };
+  });
+  await h.apply();
+  assert.equal(h.hosted().length, 0);
+});
+
+test('local multiword family matching handles paired quotes and case', async t => {
+  const h = await fontApplicationFixture(t, config => {
+    config.theme.font_heading = 'opensans';
+    config.fonts.heading = { family: '  "oPeN sAnS"  ', localFont: true, src: '/fonts/owned-open-sans.ttf' };
+  });
+  await h.apply();
+  assert.equal(h.hosted().length, 0);
+});
+
+test('a different local family or fallback mention does not suppress a selected hosted preset', async t => {
+  const h = await fontApplicationFixture(t, config => {
+    config.theme.font_heading = 'inter';
+    config.fonts.heading = { family: 'Inter Custom', fallbacks: 'Inter, sans-serif',
+      localFont: true, src: '/fonts/inter-custom.ttf' };
+  });
+  await h.apply();
+  assert.deepEqual(h.hosted().map(node => node.href), [fontImports.inter]);
+});
+
+test('a missing declared local asset does not silently enable a hosted fallback', async t => {
+  const source = '/fonts/missing-owned-oxanium.ttf';
+  const h = await fontApplicationFixture(t, config => {
+    config.fonts.heading = { family: 'Oxanium', localFont: true, src: source };
+  }, [source]);
+  await h.apply();
+  assert.equal(h.local().some(node => node.textContent.includes(source)), false);
+  assert.equal(h.hosted().length, 0);
+});
+
+test('a local flag without a usable source does not hide an explicit named hosted selection', async t => {
+  const h = await fontApplicationFixture(t, config => {
+    config.theme.font_heading = 'inter';
+    config.fonts.heading = { family: 'Inter', localFont: true, src: '  ' };
+  });
+  await h.apply();
+  assert.deepEqual(h.hosted().map(node => node.href), [fontImports.inter]);
+});
+
+
+test('two roles explicitly hosting the same font still share one stylesheet', async t => {
+  const h = await fontApplicationFixture(t, config => {
+    config.theme.font = config.theme.font_heading = 'inter';
+    config.fonts.body = { family: 'Inter', localFont: false, googleFont: fontImports.inter };
+    config.fonts.heading = { ...config.fonts.body };
+  });
+  await h.apply();
+  assert.deepEqual(h.hosted().map(node => node.href), [fontImports.inter]);
+});
+
+
+test('null resolved fonts retain the existing fallback and named hosted import', async t => {
+  const h = await fontApplicationFixture(t, config => {
+    config.theme.font_heading = 'inter';
+    config.fonts.heading = { family: 'Inter', localFont: false, googleFont: fontImports.inter };
+  });
+  h.theme.fonts = null;
+  await h.apply();
+  assert.ok(h.hosted().some(node => node.href === fontImports.inter));
 });
