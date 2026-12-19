@@ -224,7 +224,9 @@ Current:
   descriptions, prices in the plan's currency and the placement of editable
   features, add plans and retire a plan for a replacement; `_proposed` refuses
   changes to other features, usage limits, token allowances, currency, free
-  versus paid, and the Free plan and its price. Fulfillment pins each
+  versus paid, and the Free plan's identity and price. The Free plan's
+  editable features can move like any plan's, so an edit can make a free
+  action paid. Fulfillment pins each
   subscriber's features, limits and allowances on the assignment record
   (`_plan_snapshot` in `mozaiksai/core/billing/fulfillment.py`), entitlement
   checks prefer that snapshot (`ConfiguredEntitlementAdapter._capabilities_for_record`
@@ -320,6 +322,17 @@ time, with the few typed fields code will read. It names no processor.
   3.5% of the full amount (`compute_marketplace_fee_fields`); and a generated
   app customer's AI token purchase is not recorded as the owner's earning
   (`WalletService.on_checkout_payment_succeeded` skips `token_top_up`).
+- A token pack grants the catalog amount and a mismatching message is
+  refused (`grants.token_pack`). That is an owner decision: it conflicts with
+  BlocUnited-LLC/mozaiks-app#722, which credits the amount a checkout
+  recorded, so a checkout that recorded 100 tokens is credited 100 there and
+  refused here once the catalog says 200. Current: the runtime credits the
+  `token_amount` the message carries (`BillingFulfillmentService._apply_wallet_credit`)
+  and does not compare it with the catalog.
+- Safety refunds of pack tokens count what is left of each pack, never the
+  balance, so tokens granted later never make a spent pack refundable
+  (`lifecycle.safety_suspension_refunds`). This is a target: the token wallet
+  keeps one balance (`TokenWalletLedger`), not what is left of each pack.
 - Granted tokens are taken back only by a refund or a chargeback
   (`grants.taken_back_only_on_refund`). Current: a `refund_applied` or
   `chargeback_applied` fulfillment command debits its `token_amount` once

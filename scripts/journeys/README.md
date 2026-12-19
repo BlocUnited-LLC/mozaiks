@@ -50,12 +50,16 @@ Without `MOZAIKS_TRAVERSAL_SCENARIO` the traversal uses
 The three reference ideas say "no payments", so they take no money.
 
 - Current: a passing row ends at a validated artifact. The pricing designer
-  still takes one model turn on every build that reaches it, even when the app
-  sells nothing.
+  takes no model turn on these builds: `subscription_entry_outcome` (WP3E,
+  #1302) records the no-subscription result from code and ends the designer's
+  run as `not_monetized` before any agent turn, when neither
+  `MONETIZATION_ENABLED` nor **Build with monetization** is on, the run
+  carries no change request, no saved subscription is being revised and no
+  selected app's saved contract sells. A designer model turn on such a build
+  is a defect.
 - Planned ([ADR 0029](../../docs/adr/0029-deterministic-subscriptions.md)):
-  once the designer's entry outcome lands (WP3E) and `money_flows` replaces the
-  environment switch (WP3C), these rows record `money_flows: []` and no pricing
-  designer model turn.
+  once `money_flows` replaces those switches (WP3C), these rows also record
+  `money_flows: []`.
 
 ## The subscriptions prompt
 

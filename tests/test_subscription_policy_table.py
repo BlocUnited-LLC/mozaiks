@@ -327,7 +327,10 @@ def test_lifecycle_rows(table: dict[str, Any]) -> None:
     assert "unused days" in refunds["rule"] and "not yet used" in refunds["rule"]
     # Tokens a subscription included are covered by the time refund only.
     assert "never refunded a second time" in refunds["rule"]
-    assert "min(sum of tokens bought in packs, balance)" in refunds["formula"]
+    # Unused pack tokens are what is left of each pack, never derived from the
+    # balance (test_unused_pack_tokens_follow_each_pack checks the arithmetic).
+    assert "balance)" not in refunds["formula"]
+    assert "remaining_p" in refunds["formula"]
     costs = _row(table, "lifecycle", "lifecycle.safety_suspension_costs")
     # The one-business-day commitment is to open the refund, not to send money.
     assert "Within one business day of the suspension, MozaiksPay opens a refund" in costs["rule"]
@@ -397,6 +400,7 @@ def test_owner_decision_rows(table: dict[str, Any]) -> None:
         "owner_share.available_after_settlement",
         "owner_share.refund_or_dispute_reverses",
         "payouts.owner_payouts_off_until_approved",
+        "grants.token_pack",
     }
     for row in _rows(table):
         if "owner_decision" in row:
@@ -461,6 +465,102 @@ def test_owner_payouts_row_names_the_real_control(table: dict[str, Any]) -> None
     assert "stops no sale" in row["rule"]
     codes = {entry["code"] for entry in table["codes"]}
     assert "PAYOUT_ONBOARDING_REQUIRED_TO_SELL" not in codes
+
+
+def _unused_pack_tokens(events: list[tuple[str, int]]) -> list[int]:
+    """Each pack's unused tokens under lifecycle.safety_suspension_refunds.
+
+    Events in order: ("grant", n) for plan or granted tokens, ("pack", n) for a
+    pack bought, ("use", n) for tokens spent. A use is charged when it happens,
+    to granted tokens first and then the oldest pack.
+    """
+    granted = 0
+    packs: list[int] = []
+    for kind, amount in events:
+        if kind == "grant":
+            granted += amount
+        elif kind == "pack":
+            packs.append(amount)
+        elif kind == "use":
+            take = min(granted, amount)
+            granted -= take
+            amount -= take
+            for index, left in enumerate(packs):
+                take = min(left, amount)
+                packs[index] -= take
+                amount -= take
+        else:
+            raise AssertionError(kind)
+    return packs
+
+
+@pytest.mark.parametrize(
+    ("events", "unused"),
+    [
+        # The review case: spent pack tokens stay spent when free tokens arrive.
+        ([("pack", 100), ("use", 100), ("grant", 100)], [0]),
+        # Plan tokens are used before pack tokens.
+        ([("grant", 300), ("pack", 100), ("use", 350)], [50]),
+        # Older packs are used before newer ones.
+        ([("pack", 100), ("pack", 100), ("use", 150)], [0, 50]),
+        # A grant after a pack is used first by later uses.
+        ([("pack", 100), ("grant", 50), ("use", 50)], [100]),
+    ],
+)
+def test_unused_pack_tokens_follow_each_pack(
+    table: dict[str, Any], events: list[tuple[str, int]], unused: list[int]
+) -> None:
+    refunds = _row(table, "lifecycle", "lifecycle.safety_suspension_refunds")
+    assert "buy 100, spend 100, receive 100 free" in " ".join(refunds["rule"].split())
+    assert _unused_pack_tokens(events) == unused
+    # The balance cannot give the answer: in the review case it is 100, and
+    # min(tokens bought in packs, balance) would wrongly refund 100.
+    if events == [("pack", 100), ("use", 100), ("grant", 100)]:
+        balance = sum(n for k, n in events if k != "use") - sum(n for k, n in events if k == "use")
+        assert balance == 100 and sum(_unused_pack_tokens(events)) == 0
+
+
+def test_customer_plans_protect_the_free_plan_identity_and_price_only() -> None:
+    # catalog.subscribers_keep_pinned_terms says the Free plan's identity and
+    # price are protected and its editable features can move. Exercise the
+    # editor's own check, not the wording.
+    from mozaiksai.core.runtime.app.live_catalog import _proposed
+    from mozaiksai.core.runtime.app.subscriptions_loader import PlanDef, SubscriptionsConfig
+
+    feature = "feature.module.reports.export_report"
+    previous = SubscriptionsConfig.model_validate({
+        "schema_version": "mozaiks.subscriptions.v1", "label": "Reports", "default_plan_id": "free",
+        "plans": [
+            {"plan_id": "free", "label": "Free", "capabilities": [feature]},
+            {"plan_id": "team", "label": "Team", "price": {"amount_cents": 900}, "capabilities": [feature]},
+        ],
+    }).model_dump(mode="json")
+
+    def plans(free: dict[str, Any], team: dict[str, Any]) -> list[PlanDef]:
+        return [PlanDef.model_validate(free), PlanDef.model_validate(team)]
+
+    team = {"plan_id": "team", "label": "Team", "price": {"amount_cents": 900}, "capabilities": [feature]}
+    # Moving the feature off Free is accepted: the action becomes paid.
+    moved = _proposed(previous, plans({"plan_id": "free", "label": "Free", "capabilities": []}, team))
+    assert [plan["capabilities"] for plan in moved["plans"]] == [[], [feature]]
+    # Dropping the Free plan or pricing it is refused.
+    with pytest.raises(ValueError, match="Keep the default plan and its price"):
+        _proposed(previous, [PlanDef.model_validate(team)])
+    with pytest.raises(ValueError, match="Keep the default plan and its price"):
+        _proposed(previous, plans(
+            {"plan_id": "free", "label": "Free", "price": {"amount_cents": 100}, "capabilities": [feature]}, team,
+        ))
+    row = _row(_load(TABLE_PATH.read_text(encoding="utf-8")), "catalog_rules",
+               "catalog.subscribers_keep_pinned_terms")
+    assert "the Free plan's identity or price" in " ".join(row["rule"].split())
+    assert "an action that was free a paid one" in " ".join(row["rule"].split())
+
+
+def test_token_pack_mismatch_names_the_conflict_with_722(table: dict[str, Any]) -> None:
+    row = _row(table, "grants", "grants.token_pack")
+    decision = " ".join(row["owner_decision"].split())
+    assert "BlocUnited-LLC/mozaiks-app#722" in decision
+    assert "#722 credits 100, this row refuses the grant" in decision
 
 
 def test_unproven_items_are_named(table: dict[str, Any]) -> None:

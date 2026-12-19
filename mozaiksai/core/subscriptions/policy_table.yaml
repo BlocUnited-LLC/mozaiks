@@ -308,6 +308,14 @@ grants:
       A token pack adds the catalog's token amount for that pack once per
       purchase, looked up by the pack's product id. A message whose amount
       differs from the catalog is refused.
+    owner_decision: >-
+      Refusing a catalog mismatch is a default the owner confirms before live
+      sales, and it conflicts with BlocUnited-LLC/mozaiks-app#722 (not merged),
+      which credits the token amount a checkout recorded so that a purchase in
+      flight survives a catalog change. Example: a checkout records 100 tokens
+      and the catalog later says 200; #722 credits 100, this row refuses the
+      grant. The owner chooses one. Today the runtime credits the token_amount
+      the MozaiksPay message carries and does not compare it with the catalog.
   - id: grants.prepaid_balance_persists
     flows: [subscriptions, token_purchases]
     rule: >-
@@ -382,8 +390,10 @@ catalog_rules:
       plans, and retiring a plan in favour of a replacement. A new
       subscription takes the offer current when it is bought. An edit cannot
       change a plan's other features, usage limits or token allowances, its
-      currency, whether it is free or paid, the Free plan or its price, or
-      token packs; those need a new reviewed build. A retired plan id is
+      currency, whether it is free or paid, the Free plan's identity or price,
+      or token packs; those need a new reviewed build. The Free plan's
+      editable features can be moved like any plan's, so an edit can make an
+      action that was free a paid one. A retired plan id is
       never reused. Existing subscribers move onto a newer offer only at
       renewal, only through MozaiksPay, and only after the owner separately
       confirms it (ADR 0030).
@@ -469,20 +479,24 @@ lifecycle:
       method they paid with. Subscriptions: the unused days of the current
       paid period, in proportion to the amount paid, rounded down to the cent.
       This covers the tokens the subscription included; they are never
-      refunded a second time. Token packs bought separately: only pack tokens
-      not yet used. For this count, tokens that came with a plan or as a grant
-      are used before purchased ones, and older packs before newer ones, so
-      the unused pack tokens are the smaller of the tokens bought in packs and
-      the current balance; they are refunded at each pack's own price per
-      token, newest pack first, rounded down to the cent. Orders and
-      marketplace sales not yet fulfilled: in full. Fulfilled orders are not
-      refunded automatically.
+      refunded a second time. Token packs bought separately: only each pack's
+      tokens not yet used. Every use is charged at that moment to the tokens
+      then held, plan and granted tokens first and then the oldest pack, and a
+      refund or chargeback of a pack removes that pack's remaining tokens; a
+      pack's unused tokens are what is left of it after that. Tokens granted
+      later never make a spent pack unused again: buy 100, spend 100, receive
+      100 free, and no pack token is refundable. Each pack's unused tokens are
+      refunded at that pack's own price per token, rounded down to the cent.
+      Orders and marketplace sales not yet fulfilled: in full. Fulfilled
+      orders are not refunded automatically. Target: the token wallet keeps
+      one balance today, not what is left of each pack, so it cannot compute
+      this refund yet.
     formula: >-
       subscription_refund = floor(amount_paid * unused_days / period_days);
-      unused_pack_tokens = min(sum of tokens bought in packs, balance);
-      pack_refund = sum over packs newest first of
-      floor(price_p * taken_p / tokens_p), taking up to tokens_p each until
-      unused_pack_tokens is used up
+      remaining_p = tokens_p - used_p - reversed_p, where used_p counts each use
+      charged to pack p at the time of use (plan and granted tokens first, then
+      packs oldest first);
+      pack_refund = sum over packs of floor(price_p * remaining_p / tokens_p)
     owner_decision: >-
       Refunds of unused paid time, unused pack tokens and unfulfilled orders
       are defaults the owner and counsel confirm before live sales.
