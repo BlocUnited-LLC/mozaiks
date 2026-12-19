@@ -127,6 +127,31 @@ def test_candidate_auth_cannot_supply_missing_reviewed_grant(inputs):
         _code_owned_task_output(task, context, workflow_name="AppGenerator")
 
 
+def test_design_checks_setup_permissions_on_a_single_actor_without_inventing_grants(monkeypatch):
+    from mozaiksai.core.workflow.generator_support import module_smoke_fixtures as smoke
+
+    recipe = {
+        "owner": "generator", "path": FIXTURE,
+        "smoke_fixtures": {
+            "schema_version": smoke.SCHEMA_VERSION,
+            "fixtures": [{
+                "action": "read_entry", "roles": [], "params": [],
+                "setup": [{"id": "seed", "module": "content", "action": "create_entry", "roles": [], "params": []}],
+            }],
+        },
+    }
+    monkeypatch.setattr(smoke, "_pack_smoke_recipes", lambda _: [("content", recipe)])
+    before = deepcopy(recipe)
+    actions = {"content": {"read_entry": (), "create_entry": ("write", "publish")}}
+    owners = {"content": "content"}
+    grants = {"writer": {"write"}, "publisher": {"publish"}}
+    with pytest.raises(smoke.MissingPackSmokeRole, match="content.create_entry"):
+        smoke.validate_pack_smoke_roles({}, module_packs=owners, actions=actions, grants=grants)
+    grants["editor"] = {"write", "publish"}
+    smoke.validate_pack_smoke_roles({}, module_packs=owners, actions=actions, grants=grants)
+    assert recipe == before
+
+
 def test_stale_reviewed_pack_pin_cannot_supply_a_recipe(inputs):
     task, context = inputs
     summary = context["design_docs_artifact"]["commit_metadata"]["metadata"]["summary_payload"]

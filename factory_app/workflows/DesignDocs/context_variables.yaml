@@ -119,7 +119,7 @@ definitions:
     description: >
       Why the last save was refused, written by the save tool so the retry turn
       can read it and the user can inspect it if the run fails. Set whenever the
-      outcome is `revise`, `review_changes`, or `blocked`. Never save
+      outcome is `revise`, `reselect`, `review_changes`, or `blocked`. Never save
       authority: a rejection reaching the agent does not make the agent's next
       bundle valid.
     source: {type: state, default: ""}
@@ -501,6 +501,7 @@ agents:
     - pack_selection
     - pack_selection_feedback
     - design_docs_save_feedback
+    - design_docs_owner_feedback
     - concept_overview
     - concept_blueprint
     - monetization_enabled

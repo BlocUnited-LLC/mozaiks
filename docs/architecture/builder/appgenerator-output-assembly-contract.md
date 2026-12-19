@@ -76,6 +76,18 @@ the complete records. Scheduling and file ownership are unchanged.
 
 ## Runtime Smoke Fixture Ownership
 
+For a new design, select packs for requested capabilities and their required
+dependencies. Match data packs to the records and operations the user needs.
+Before requesting approval, DesignDocs checks the proposed roles against each
+mandatory pack fixture and its setup actions. Each protected action needs one
+role with every required permission. A mismatch returns `reselect` to
+DesignPackSelectionAgent and consumes a structural attempt. Owner-requested
+changes keep their separate review path. Never create grants to make a test pass.
+
+AppGenerator repeats the permission check against the approved design when
+rendering a stock recipe. Refinements can keep an app-authored fixture and
+continue to validate the actual emitted files.
+
 `ModuleContractBundle.fixtures_yaml` is the optional typed source for
 `modules/{module}/contracts/fixtures.yaml`. The module contract task reserves
 that companion path when domain prerequisites need explicit inputs; ordinary

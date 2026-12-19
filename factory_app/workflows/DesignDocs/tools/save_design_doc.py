@@ -65,9 +65,14 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
 )
 from mozaiksai.core.workflow.generator_support.module_role_grants import (
     PackAuthorization,
+    compiled_role_grants,
     validate_access_policy,
     validate_reviewed_pack_data,
     verified_pack_authorization,
+)
+from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import (
+    MissingPackSmokeRole,
+    validate_pack_smoke_roles,
 )
 from mozaiksai.core.workflow.generator_support.persistence_artifacts import (
     normalize_data_contract_indexes,
@@ -363,11 +368,9 @@ def _refused(
     text is written to `design_docs_save_feedback`, because the retry turn reads
     the reason from context rather than from this return value.
 
-    `revise` means a structural repair; `review_changes` follows a validated
-    owner correction and preserves the structural attempt count. Both route back
-    to the agent. `blocked` is terminal for what a retry cannot change, such
-    as no bound target app. The outcome contract forbids retrying on the error
-    value, so these have to be two different words.
+    `revise` repairs the design and `reselect` repairs a pack mismatch.
+    Only `review_changes` preserves the structural attempt count after an
+    owner correction. `blocked` ends the workflow when a retry cannot help.
     """
     _cv_set(context_variables, "design_docs_save_feedback", detail)
     _cv_set(context_variables, "design_docs_failure_feedback", detail)
@@ -1489,6 +1492,13 @@ async def save_design_docs_bundle(
             bundle.get("access_policy"), data_contract=data_contract, design_surface_map=surface_map,
             pack_authorization=pack_authorization,
         )
+        # A revision can retain app-authored fixtures instead of rendering the stock recipe.
+        if binding.phase == "genesis" and pack_authorization.module_packs:
+            roles = compiled_role_grants(access_policy, data_contract=data_contract, pack_authorization=pack_authorization)
+            validate_pack_smoke_roles(
+                context_variables, module_packs=pack_authorization.module_packs, actions=pack_authorization.actions,
+                grants={role["id"]: set(role["permissions"]) for role in roles},
+            )
         validate_design_page_roles(experience_spec, access_policy)
         _validate_app_button_writes(experience_spec, surface_map, data_contract, set(pack_authorization.module_packs))
         validate_page_inputs(surface_map, experience_spec, data_contract)
@@ -1598,6 +1608,13 @@ async def save_design_docs_bundle(
         ) + "```\n"
         # Generate human-readable YAML for agents that consume ui_schema as a string
         ui_schema_content = _experience_spec_to_yaml(experience_spec, surface_map, ownership_normalizations)
+    except MissingPackSmokeRole as err:
+        feedback = (
+            f"Required pack check cannot run: {err}. Reselect only packs supplying requested actions. "
+            "Omit unrelated packs and keep app-owned behavior. Retain a required pack only when the "
+            "requested access model supports its actions. Never add privileges to satisfy a test."
+        )
+        return _refused(context_variables, "pack_role_mismatch", feedback, outcome="reselect")
     except Exception as err:
         # DataContractLoadError retains the typed collection error as its cause.
         cause = err.__cause__ or err

@@ -146,6 +146,8 @@ agents:
       An unknown-action rejection lists the approved action ids for that
       collection. Use those exact ids to repair the rejected grant; do not add
       an alternate spelling to custom_reads or owned_mutations to evade it.
+      After pack reselection, use only the new pins and regenerate the design
+      without stale pack surfaces or grants. Keep the requested behavior.
       An owner's Request changes response returns review_changes without consuming
       a structural repair attempt. Structural validation failures still consume
       the fixed repair budget; never reset or edit its protected counter.
@@ -824,8 +826,11 @@ agents:
       records their identity pins before the design stage receives their contracts.
       Do not call tools manually or produce a design bundle in this stage.
 
-      Match stock packs to required behavior and leave missing app-owned behavior
-      to the design. A pack does not prescribe the app's layout or branding. Do not
+      Select only capabilities that directly implement requested behavior and
+      their required dependencies. For data packs, match the actual records and
+      operations. Editing or comparing text alone needs no editorial entry store.
+      Preserve requested tools and services even when they own no records.
+      A pack does not prescribe the app's layout or branding. Do not
       infer a managed provider choice from an available offering or monetization
       hints. Do not select managed billing for a free/non-monetized app.
       On design re-entry, use the current refinement_request and revision_scope.
@@ -838,8 +843,11 @@ agents:
       ownership_boundary and revision_scope; do not replace existing owned surfaces
       merely because a reusable offering exists.
 
-      pack_selection contains the current candidate pins when present. On an
-      owner correction in design_docs_save_feedback, preserve those pack IDs unless
+      pack_selection contains the current candidate pins when present. If
+      design_docs_save_feedback reports an incompatible required pack check,
+      reconsider the selection against the concept and design_docs_owner_feedback.
+      Never add features or privileges just to justify an optional pack.
+      Otherwise, on an owner correction, preserve those pack IDs unless
       the owner explicitly requests a pack/provider change. Otherwise leave the
       requested design, role and page corrections for the design stage. For
       pack_selection_feedback, repair the named selection error using the catalog.
