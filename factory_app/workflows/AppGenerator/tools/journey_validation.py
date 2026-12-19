@@ -319,7 +319,9 @@ def control_answer_probe() -> str:
 def plan_control_routes(context: Any) -> tuple[str, ...]:
     """The reviewed pack selection, not page content, decides which routes are checked."""
     from factory_app.workflows.AppGenerator.tools import code_file_utils
-    from factory_app.workflows.AppGenerator.tools.managed_monetization_contract import selected_pack_ids
+    from factory_app.workflows.AppGenerator.tools.managed_monetization_contract import (
+        selected_pack_ids,
+    )
 
     selected = selected_pack_ids(code_file_utils.selected_capability_packs(context))
     return PLAN_CONTROL_ROUTES if PLAN_CONTROL_PACK in selected else ()
