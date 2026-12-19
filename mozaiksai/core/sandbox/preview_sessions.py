@@ -88,7 +88,9 @@ class _QualifiedPreviewAuth(Protocol):
     def qualified_preview_auth(self, session_id: str, settings: dict[str, str]) -> dict[str, str]: ...
 
 
-def _sealed_archive_files(data: bytes, digest: str, target_app_id: str) -> dict[str, bytes]:
+def _sealed_archive_files(
+    data: bytes, digest: str, target_app_id: str, *, require_auth: bool = False,
+) -> dict[str, bytes]:
     """Bound and verify a canonical app archive before allocating a provider."""
     if not isinstance(data, bytes) or len(data) > _SEALED_ARCHIVE_MAX_BYTES:
         raise ValueError("Sealed preview archive exceeds its byte limit")
@@ -132,6 +134,13 @@ def _sealed_archive_files(data: bytes, digest: str, target_app_id: str) -> dict[
         raise ValueError("Sealed preview requires a canonical app.json") from exc
     if not isinstance(app_manifest, dict) or app_manifest.get("appId") != target_app_id:
         raise ValueError("Sealed preview appId does not match the owned target")
+    if require_auth:
+        if app_manifest.get("authRequired") is not True:
+            raise ValueError("Sealed validation identities require an authenticated app")
+        try:
+            validate_app_auth_contract(yaml.safe_load(files[app_bundle_workspace_path(APP_AUTH_CONFIG_PATH)]))
+        except (KeyError, UnicodeError, ValueError, yaml.YAMLError):
+            raise ValueError("Sealed validation identities require a valid authentication contract") from None
     return files
 
 
@@ -438,13 +447,20 @@ class ArtifactPreviewSessionManager:
     async def create_sealed_candidate(
         self, artifact_id: str, *, app_id: str, user_id: str, target_app_id: str,
         build_registry_id: str, archive_bytes: bytes, archive_sha256: str, image_id: str,
+        validation_key: str | None = None,
     ) -> PreviewSessionState:
         """Internal, offline candidate boot. The caller has authenticated this owner/build."""
         if not all(is_valid_artifact_id(value) for value in (artifact_id, app_id, target_app_id, build_registry_id)) or not user_id:
             raise ValueError("Invalid preview identity")
         if not isinstance(image_id, str) or not _SHA256_RE.fullmatch(image_id):
             raise ValueError("Sealed preview requires a trusted image ID")
-        files = _sealed_archive_files(archive_bytes, archive_sha256, target_app_id)
+        if validation_key is not None:
+            from mozaiksai.core.sandbox.preview_identity import validate_key
+
+            validate_key(validation_key)
+        files = _sealed_archive_files(
+            archive_bytes, archive_sha256, target_app_id, require_auth=validation_key is not None,
+        )
         provider, adapter = self._selected_provider()
         if provider != "docker" or not isinstance(adapter, _SealedCandidateStager):
             raise RuntimeError("Sealed preview requires the local Docker sandbox adapter")
@@ -453,11 +469,11 @@ class ArtifactPreviewSessionManager:
             target_app_id=target_app_id, build_registry_id=build_registry_id, provider=provider,
             sealed_archive_sha256=archive_sha256, sealed_image_id=image_id,
         )
-        return await self._create(identity, cast(SandboxPort, adapter), sealed_files=files)
+        return await self._create(identity, cast(SandboxPort, adapter), sealed_files=files, validation_key=validation_key)
 
     async def _create(
         self, identity: dict[str, str], adapter: SandboxPort, *,
-        sealed_files: dict[str, bytes] | None = None,
+        sealed_files: dict[str, bytes] | None = None, validation_key: str | None = None,
     ) -> PreviewSessionState:
         await self.cleanup()
         keycloak_cleanup_grace = (
@@ -480,7 +496,10 @@ class ArtifactPreviewSessionManager:
                     state = PreviewSessionState.from_record(record)
                     if state.status == "error" or self._is_expired(state):
                         await self.stop(sandbox_id)
-                        return await self._create(identity, adapter, sealed_files=sealed_files)
+                        return await self._create(identity, adapter, sealed_files=sealed_files, validation_key=validation_key)
+                    if validation_key is not None:
+                        # Test keys are per-run and never enter the persisted preview identity.
+                        raise ValueError("Authenticated validation requires a fresh sealed preview")
                     if state.journey_instance or (journey_preview.enabled() and sealed_files is None):
                         return await self._ensure_alive(sandbox_id)
                     return state
@@ -496,7 +515,7 @@ class ArtifactPreviewSessionManager:
                         raise PreviewCapacityError("Preview queue expired; try again") from exc
                 if allocation is not None:
                     return await self._allocate(
-                        allocation, adapter, sealed_files=sealed_files,
+                        allocation, adapter, sealed_files=sealed_files, validation_key=validation_key,
                         provider_ttl=provider_ttl, keycloak_cleanup_grace=keycloak_cleanup_grace,
                     )
                 if time.monotonic() >= wait_deadline:
@@ -510,7 +529,7 @@ class ArtifactPreviewSessionManager:
 
     async def _allocate(
         self, allocation: dict[str, Any], adapter: SandboxPort, *,
-        sealed_files: dict[str, bytes] | None, provider_ttl: int, keycloak_cleanup_grace: bool,
+        sealed_files: dict[str, bytes] | None, validation_key: str | None, provider_ttl: int, keycloak_cleanup_grace: bool,
     ) -> PreviewSessionState:
         sandbox_id = allocation["sandbox_id"]
         if sealed_files is not None and not isinstance(adapter, _SealedCandidateStager):
@@ -556,10 +575,12 @@ class ArtifactPreviewSessionManager:
             if sealed_files is not None:
                 assert isinstance(adapter, _SealedCandidateStager)
                 await adapter.stage_sealed_files(session_id=info.session_id, files=sealed_files)
+                start = f"{_RUNTIME} start --app-root /workspace/app --preview-url http://127.0.0.1:3000"
+                if validation_key is not None:
+                    start = f"python -I -m mozaiksai.core.sandbox.preview_identity {shlex.quote(validation_key)}"
                 result = await adapter.run_command(
                     session_id=info.session_id, background=True, timeout_seconds=15,
-                    command=(f"{_RUNTIME} start --app-root /workspace/app "
-                             "--preview-url http://127.0.0.1:3000 > /tmp/mozaiks-sealed-start.log 2>&1"),
+                    command=f"{start} > /tmp/mozaiks-sealed-start.log 2>&1",
                 )
                 if not result.success:
                     raise RuntimeError("Sealed preview runtime failed to start")

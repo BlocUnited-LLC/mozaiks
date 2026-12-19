@@ -80,15 +80,7 @@ def _checks(catalog: AppJourneyCatalog) -> Mapping[str, _Check]:
 async def _run_check(
     browser_instance: Any, check: _Check, archive_sha256: str, fields: frozenset[tuple[str, str]],
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    context = await browser_instance.new_context(service_workers="block", accept_downloads=False)
-    try:
-        async def restrict(route):
-            if route.request.url.startswith(browser._ORIGIN + "/") and route.request.method in ("GET", "POST"):
-                await route.continue_()
-            else:
-                await route.abort()
-
-        await context.route("**/*", restrict)
+    async with browser.journey_context(browser_instance) as context:
         probe = JourneyProbe(await context.new_page(), await context.new_page(), archive_sha256, fields)
         pending: dict[Any, bool | None] = {}
         cancelled_reads: set[Any] = set()
@@ -144,8 +136,6 @@ async def _run_check(
         if invalid or pending or not paths:
             raise ValueError("Incomplete UI action evidence")
         return tuple(sorted(paths)), tuple(sorted(probe._sections))
-    finally:
-        await context.close()
 
 
 @dataclass(frozen=True)
@@ -190,8 +180,9 @@ def _snapshot(
     record_id: str | None = None,
 ) -> _Snapshot:
     manifest = json.loads(files["app.json"])
-    if (not build_id or manifest.get("authRequired") is not False or manifest.get("appId") != app_id
-            or (catalog and AppJourneyCatalog.from_document(files[APP_JOURNEY_CATALOG_PATH]) != catalog)):
+    if (not build_id or type(manifest.get("authRequired")) is not bool or manifest.get("appId") != app_id
+            or (catalog and (manifest["authRequired"]
+                             or AppJourneyCatalog.from_document(files[APP_JOURNEY_CATALOG_PATH]) != catalog))):
         raise ValueError("Ineligible journey source")
     data = browser.preview_archive(files)
     # Graph health applies to app source. Compare deployment scaffolding,
@@ -218,7 +209,15 @@ async def _collect(
     for row in catalog.journeys:
         key = row.journey_id
         try:
-            async with browser.sealed_preview(snapshot.data, image, context) as session:
+            options = {}
+            if snapshot.generated and snapshot.generated.private:
+                from .private_browser import PrivateCheck
+
+                check = checks[key]
+                if not isinstance(check, PrivateCheck):
+                    raise ValueError("Private preview requires a generated permission check")
+                options["validation_key"] = await asyncio.to_thread(check.prepare)
+            async with browser.sealed_preview(snapshot.data, image, context, **options) as session:
                 async with asyncio.timeout(90), browser.preview_browser(session) as instance:
                     paths, sections = await _run_check(instance, checks[key], version, snapshot.fields)
             actions[key], forms[key] = paths, sections
@@ -311,8 +310,10 @@ async def observe_journeys(
     workflow = (acceptance.get("workflow_integration") or {}).get("metadata") or {}
     if context.get("workflow_bundle_artifact_version_id") or workflow.get("source_artifact_version_id"):
         return fallback
-    checks = _checks(catalog) if catalog else {}
     files = browser.bind_preview_target(files, binding.target_app_id)
+    # Never even load installed callbacks for an authenticated bundle.
+    public = json.loads(files["app.json"]).get("authRequired") is False
+    checks = _checks(catalog) if catalog and public else {}
     candidate = _snapshot(files, binding.target_app_id, binding.build_id, catalog if checks else None)
     if not checks:
         if not candidate.generated:
@@ -344,7 +345,7 @@ async def observe_journeys(
     if coverage:
         result["coverage"] = coverage.model_dump(mode="json")
     if candidate.generated:
-        result["check_source"] = "generated"
+        result["check_source"] = "generated_private" if candidate.generated.private else "generated"
         # Mechanical checks never certify the author's custom goals.
         if authored:
             return {**fallback, "generated": result}
