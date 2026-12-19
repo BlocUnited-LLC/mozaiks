@@ -2,3 +2,8 @@ prompt_middleware:
   - agent: ContractDesignerAgent
     filename: ../_shared/subscription_contract_context.py
     function: inject_subscription_action_inventory
+  # A workspace build context that applies to this workflow can put its
+  # catalogs in front of the designer, in the build journey and in the
+  # Customer plans chat alike: for example a hosted product's commerce terms.
+  - agent: ContractDesignerAgent
+    function: mozaiksai.core.workflow.context.projection.inject_build_context_projections

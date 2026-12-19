@@ -36,6 +36,14 @@ impact before the owner confirms publication. Restoring an earlier revision
 also produces a draft. Stale requests require a reload. Use app refinement for
 new features, usage limits, protected grants, and multi-product contracts.
 
+Each plan shows its own description beside its price. A workspace that hosts
+apps can give the designer its own context, for example the terms its payment
+provider applies to every sale: a `build_context/{name}/context.yaml` that lists
+`SubscriptionContractDesigner` in `applies_to_workflows` and declares a
+`catalog` asset with a projection to `ContractDesignerAgent` reaches the
+designer in the build journey and in this chat alike. See
+[build context packs](../workflows/build-context-packs.md).
+
 The accepted configuration seeds `CustomerPlanCatalogs` in the app data database.
 A single compare-and-swap update makes the approved revision visible to pricing,
 checkout and module authorization. Owner, workspace, accepted build, and seller

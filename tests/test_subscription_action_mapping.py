@@ -431,6 +431,10 @@ def test_designer_declares_inventory_hook_and_no_model_authored_gates() -> None:
     assert middleware["prompt_middleware"] == [{
         "agent": "ContractDesignerAgent", "filename": "../_shared/subscription_contract_context.py",
         "function": "inject_subscription_action_inventory",
+    }, {
+        # Workspace build-context catalogs only add prompt text; they author no gate.
+        "agent": "ContractDesignerAgent",
+        "function": "mozaiksai.core.workflow.context.projection.inject_build_context_projections",
     }]
     schema = yaml.safe_load((root / "structured_outputs.yaml").read_text(encoding="utf-8"))
     models = schema["models"]
