@@ -13,7 +13,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import yaml
 
@@ -387,6 +387,11 @@ def _expected_by_name(
     return expected
 
 
+class _WorkflowReport(TypedDict):
+    workflow_name: str
+    errors: list[str]
+
+
 def validate_workflow_bundle_structure(
     *,
     bundle_entries: list[dict[str, Any]],
@@ -413,7 +418,7 @@ def validate_workflow_bundle_structure(
     from mozaiksai.core.workflow.task_batches import parse_task_batches_config
 
     expected = _expected_by_name(bundle_entries=bundle_entries, expected_workflows=expected_workflows)
-    reports = {name: {"workflow_name": name, "errors": []} for name in expected}
+    reports = {name: _WorkflowReport(workflow_name=name, errors=[]) for name in expected}
     entries_by_name = {
         str(entry.get("workflow_name") or "").strip(): entry
         for entry in bundle_entries

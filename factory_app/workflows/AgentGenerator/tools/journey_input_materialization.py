@@ -36,9 +36,10 @@ def _source_type(binding: WorkflowInputBinding, producers: dict[str, dict[str, A
     except (KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
         raise ProducerContractError(binding) from exc
     source = document.get("definitions", {}).get(binding.source.context_key, {})
-    if not source.get("type"):
+    source_type = source.get("type")
+    if not isinstance(source_type, str) or not source_type:
         raise ProducerContractError(binding)
-    return source["type"]
+    return source_type
 
 
 def _context_document(entry: dict[str, Any]) -> dict[str, Any]:
@@ -46,6 +47,8 @@ def _context_document(entry: dict[str, Any]) -> dict[str, Any]:
     if len(files) != 1 or not isinstance(files[0].get("content"), str):
         raise ValueError(f"{entry['workflow_name']} requires one context_variables.yaml")
     document = yaml.safe_load(files[0]["content"])
+    if not isinstance(document, dict):
+        raise ValueError(f"{entry['workflow_name']} requires a mapping in context_variables.yaml")
     parse_context_variables_config(document)
     return document
 
