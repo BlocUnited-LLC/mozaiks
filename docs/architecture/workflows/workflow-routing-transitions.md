@@ -84,10 +84,12 @@ session or receiving nonfailed metadata clears the fallback. This projection
 does not write session state or insert synthetic messages into model history.
 
 A genesis retry starts with fresh execution state and preserves the saved
-`coding_participation` choice (`autonomous` or `guided`) through the existing
-launch-context authority check. Missing choices retain the workflow default;
-invalid persisted values fail before launch. Other failed-run state is not
-copied. Approved concept, design, theme and subscription inputs continue to
+`coding_participation` choice (`autonomous` or `guided`) and `builder_options`
+(a JSON object) from the owner's failed chat through the existing launch-context
+authority check. The retry request cannot replace those choices. Missing choices
+retain the workflow default and invalid stored values fail before launch.
+The operator's monetization setting is resolved afresh. Other failed-run state
+is not copied. Approved concept, design, theme and subscription inputs continue to
 resolve through the workflow's existing artifact references.
 
 ThemeCapture's existing `before_chat` preloader also restores a missing concept
