@@ -176,3 +176,34 @@ def test_shared_lookup_name_cannot_select_between_two_collections():
     files["modules/desk/contracts/fixtures.yaml"] = yaml.safe_dump({"schema_version": SCHEMA_VERSION, "fixtures": [fixture]})
     with pytest.raises(ValueError, match="ambiguous record version target"):
         load_module_smoke_fixtures(files)
+
+
+@pytest.mark.asyncio
+async def test_observer_uses_the_actual_mongo_id_as_returned_by_the_page(tmp_path):
+    from types import SimpleNamespace
+
+    from bson import ObjectId
+
+    from factory_app.workflows.AppGenerator.tools import app_runtime_smoke as smoke
+    from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import (
+        parse_module_smoke_fixtures,
+    )
+
+    schema = {"type": "object", "required": ["_id"], "properties": {"_id": {"type": "string"}}}
+    module = SimpleNamespace(name="desk", action_schemas_map={"edit": {"input": schema}})
+    run = smoke._SmokeRun(tmp_path, None, "unused", lambda *_args, **_kwargs: None)
+    run.load = SimpleNamespace(modules=[module])
+    run.fixtures = {("desk", "edit"): parse_module_smoke_fixtures({
+        "schema_version": SCHEMA_VERSION,
+        "fixtures": [{"action": "edit", "roles": [], "setup": [],
+                      "params": [{"source": "record", "field": "_id", "record_field": "_id"}]}],
+    }).fixtures[0]}
+    record = {"_id": ObjectId()}
+    actor = run.principal("A")
+    expected = {"_id": str(record["_id"])}
+    result = await smoke._prepare_action_inputs(run, module, "edit", actor, {}, record=record, identity=expected)
+    assert result and result[1] == expected
+    assert isinstance(record["_id"], ObjectId)
+    wrong = {"_id": str(ObjectId())}
+    assert await smoke._prepare_action_inputs(run, module, "edit", actor, {}, record=record, identity=wrong) is None
+    assert not run.outcomes[-1].passed
