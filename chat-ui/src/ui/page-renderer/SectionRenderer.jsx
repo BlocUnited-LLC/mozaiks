@@ -497,11 +497,13 @@ export function SectionRenderer({
         const workflowContext = isRecord(action.context_variables)
           ? interpolateValue(action.context_variables, context)
           : {};
-        return await startWorkflow(workflowId, workflowContext, {
+        const started = await startWorkflow(workflowId, workflowContext, {
           trigger_source: 'page',
           action_id: action.id ?? null,
           journey_id: action.journey_id ?? null,
         });
+        // A stale result returns nothing, so it cannot close a dialog.
+        return isCurrent() ? started : null;
       }
 
       if ((actionType === 'submit' || actionType === 'delete') && action.href) {
@@ -525,9 +527,14 @@ export function SectionRenderer({
         const href = window.location.href;
         const trigger = document.activeElement;
         const response = await authFetch(target, request);
+        // Every result passes the dispatch check before any side effect: a stale
+        // one never refetches, opens the upgrade prompt, closes a dialog (which
+        // would abort the newer action) or shows an outcome.
+        if (!isCurrent()) return null;
         if (!response.ok) {
           if (response.status === 402 && href === window.location.href) {
             const body = await response.json().catch(() => null);
+            if (!isCurrent()) return null;
             const denial = body?.detail ?? body;
             if (denial?.error_code === 'ENTITLEMENT_REQUIRED' && denial.capability_id && denial.scope_key &&
                 target === '/api/modules/' + denial.module + '/' + denial.action) {
@@ -542,6 +549,7 @@ export function SectionRenderer({
         }
 
         await onRefetch?.();
+        if (!isCurrent()) return null;
         if (action.closes_modal && modalId) {
           emitAppEvent('ui.modal.close', { modal_id: modalId });
         }
@@ -550,10 +558,11 @@ export function SectionRenderer({
 
       return null;
     } catch (error) {
+      // A stale failure does nothing: it never replaces the answer to a newer action.
+      if (!isCurrent()) return null;
       console.error(`❌ Failed to execute page action for section '${section.id}'`, error);
       if (throwErrors) throw error;
-      // A stale failure never replaces the answer to a newer action.
-      if (isCurrent()) setActionError(error.message || 'The action could not be completed. Please try again.');
+      setActionError(error.message || 'The action could not be completed. Please try again.');
       return null;
     }
   }, [effectiveData, actionContext, modalId, onNavigate, onRefetch, section.id, startWorkflow, invalidateDispatch]);

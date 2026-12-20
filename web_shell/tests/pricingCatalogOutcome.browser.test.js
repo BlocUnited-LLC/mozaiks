@@ -650,3 +650,117 @@ test('a stale result never replaces a newer one: two rapid clicks, the first res
   await expect.poll(() => focusedText(page)).toBe('team is not on sale yet');
   assert.deepEqual(errors, []);
 });
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+// A modal with an ordinary Save beside Buy Pro; an optional data-bound section first.
+function saveAndBuySchema(extraSections = []) {
+  return { name: 'Plans', title: 'Plans', layout: 'full-width', sections: [
+    ...extraSections,
+    { id: 'header', primitive: 'PageHeader', config: { title: 'Plans', actions: [
+      { id: 'open', label: 'Upgrade', action_type: 'event', event_type: 'ui.modal.open', payload: { modal_id: 'buy' } },
+    ] } },
+    { id: 'buy', primitive: 'Modal', config: { title: 'Upgrade to Pro', actions: [
+      { id: 'save', label: 'Save', action_type: 'submit', href: '/api/modules/records/save', payload: { note: 'kept' } },
+      { id: 'buy-pro', label: 'Buy Pro', action_type: 'submit', href: CHECKOUT_PATH, payload: { plan_id: 'pro' } },
+    ] } },
+  ] };
+}
+
+test('a stale Save success does not close the modal or abort the newer checkout', async (t) => {
+  const browser = await openBrowser(t);
+  const save = deferred();
+  const saveStarted = deferred();
+  const checkout = deferred();
+  const checkoutStarted = deferred();
+  let checkoutAnswered = false;
+  const { page, errors } = await fixturePage(browser, {
+    api: async (route, url) => {
+      if (url.pathname === '/api/modules/records/save') {
+        saveStarted.resolve();
+        await save.promise;
+        await route.fulfill({ json: { success: true } });
+        return true;
+      }
+      if (url.pathname === CHECKOUT_PATH) {
+        checkoutStarted.resolve();
+        await route.fulfill(await checkout.promise);
+        checkoutAnswered = true;
+        return true;
+      }
+      return false;
+    },
+  });
+  await page.evaluate((pageSchema) => window.mount('PageRenderer', { schema: pageSchema }), saveAndBuySchema());
+  const dialog = page.getByRole('dialog', { name: 'Upgrade to Pro' });
+  await page.getByRole('button', { name: 'Upgrade' }).click();
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await saveStarted.promise;
+  await dialog.getByRole('button', { name: 'Buy Pro' }).click();
+  await checkoutStarted.promise;
+
+  // The older Save succeeds first: it must not close the dialog or abort checkout.
+  save.resolve();
+  await page.waitForTimeout(600);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('status')).toHaveText('Opening checkout…');
+
+  checkout.resolve({ json: { success: false, error_code: 'PLAN_UNAVAILABLE' } });
+  await expect(dialog.getByRole('region', { name: 'pro is not on sale yet' })).toBeVisible();
+  await expect.poll(() => focusedText(page)).toBe('pro is not on sale yet');
+  assert.equal(checkoutAnswered, true, 'the newer checkout request was answered, not aborted');
+  assert.deepEqual(errors, []);
+});
+
+test('a Save that finishes its refetch after a newer action does not close the modal', async (t) => {
+  const browser = await openBrowser(t);
+  let summaryCalls = 0;
+  const refetch = deferred();
+  const refetchStarted = deferred();
+  const { page, errors } = await fixturePage(browser, {
+    api: async (route, url) => {
+      if (url.pathname === '/api/modules/records/summary') {
+        summaryCalls += 1;
+        if (summaryCalls > 1) {
+          refetchStarted.resolve();
+          await refetch.promise;
+        }
+        await route.fulfill({ json: { total: summaryCalls } });
+        return true;
+      }
+      if (url.pathname === '/api/modules/records/save') {
+        await route.fulfill({ json: { success: true } });
+        return true;
+      }
+      if (url.pathname === CHECKOUT_PATH) {
+        await route.fulfill({ json: { success: false, error_code: 'PLAN_UNAVAILABLE' } });
+        return true;
+      }
+      return false;
+    },
+  });
+  const summary = { id: 'summary', primitive: 'SummaryStrip', config: {
+    api_endpoint: '/api/modules/records/summary', items: [{ label: 'Records', value_key: 'total' }],
+  } };
+  await page.evaluate((pageSchema) => window.mount('PageRenderer', { schema: pageSchema }), saveAndBuySchema([summary]));
+  await expect(page.getByText('1', { exact: true })).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: 'Upgrade to Pro' });
+  await page.getByRole('button', { name: 'Upgrade' }).click();
+
+  // Save succeeds and starts its refetch; Buy Pro answers while that refetch is pending.
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await refetchStarted.promise;
+  await dialog.getByRole('button', { name: 'Buy Pro' }).click();
+  await expect(dialog.getByRole('region', { name: 'pro is not on sale yet' })).toBeVisible();
+
+  refetch.resolve();
+  await expect(page.getByText('2', { exact: true })).toBeVisible();
+  await page.waitForTimeout(600);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('region', { name: 'pro is not on sale yet' })).toBeVisible();
+  assert.deepEqual(errors, []);
+});

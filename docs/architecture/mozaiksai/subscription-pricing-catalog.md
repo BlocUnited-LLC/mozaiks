@@ -341,7 +341,8 @@ refusal, or the checkout panel over the dialog). Only the latest action of a
 section can answer: a newer click, closing or reopening the modal, or leaving
 the page aborts the pending adapter call through its `signal` and drops its
 late result, so an old click never replaces a newer answer or opens checkout
-on its own. The MozaiksPay pack's `/pricing` binds each plan
+on its own. That covers ordinary actions too: a stale success never refetches,
+closes its modal (which would cancel the newer action) or shows anything. The MozaiksPay pack's `/pricing` binds each plan
 to `billing_portal.start_subscription_checkout` this way. Every failed section
 action on a schema page now shows a focused alert.
 
