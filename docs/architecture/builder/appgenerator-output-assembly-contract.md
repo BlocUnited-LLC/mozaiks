@@ -10,6 +10,15 @@ saved row, literal field names and workflow name. The literal `recordKeyField`
 names the collection's canonical record key. It distinguishes two records
 with identical content and stays out of the workflow inputs.
 
+When the page owns selection, import `useRecordSelection` from
+`@mozaiks/chat-ui` in place of local selection state. Supply the complete
+saved rows returned by the current authorized list read, the same literal
+key and the qualified collection. For example, a notes page can use
+`const [row, selectRow] = useRecordSelection(rows, "sample_id", "notes.samples")`.
+The hook matches a digest scoped to the app, user, path, collection and
+key field against those rows. It restores only a unique match. Keep a
+route-controlled selection if it already restores the authorized row.
+
 Every projected field must be available for the action. An optional or
 nullable business field can make the action conditional. If a value is
 absent or null, the button names the missing fields in a visible, accessible
@@ -17,12 +26,13 @@ hint and starts no request. Zero and false are valid. Use required, non-null
 business fields for actions that must work on every saved record.
 
 The primary button starts a fresh conversation and sends only the projected
-fields. After a completed visual answer, **View last answer** can reopen
-the reply after a refresh in the same tab. Changing the selection closes the
-old conversation. This feature requires Web Crypto and session storage. The
-tab keeps an opaque chat ID and an answer digest under a hash of the app,
-user, workflow, record key, saved timestamp when present and projected inputs.
-It stores no record text or answer body.
+fields. Refreshing the same tab can restore the open completed answer for
+the matching record. **View last answer** reopens a dismissed answer.
+Changing the selection closes the old conversation. Restoration requires
+Web Crypto and session storage. The tab keeps an opaque chat ID and an
+answer digest under a hash of the app, user, workflow, record key, saved
+timestamp when present and projected inputs. It stores no raw record key,
+record text or answer body.
 For this lookup, UTC timestamps with equivalent millisecond and zero-padded
 microsecond values refer to the same version. A different microsecond value
 still invalidates the reference. The write token always remains unchanged.
@@ -1099,6 +1109,15 @@ Workers report conflicting contracts or missing prerequisite ownership instead
 of silently weakening the request. This adds no context field, decision ledger,
 runtime routing policy, or alternate validator.
 
+For an initial business-services task, ServiceAgent uses the module type from
+the same admitted `module.yaml` as its read and write ownership checks. A single
+direct dependency must match the reviewed module-contract owner. The prompt
+keeps that archetype and its matching optional behavior patterns, including
+storage and notification guidance for standard modules. Explicit task hints
+retain precedence. Missing or ambiguous evidence, repairs and revisions keep
+the existing guidance. This selection changes no file ownership, record keys,
+action signatures or workspace code.
+
 The existing module-contract persistence guidance supplies ServiceAgent with
 the supported offset-pagination path: an ownership-filtered aggregate with
 stable ordering and a unique tie-breaker, offset, bounded limit, and a matching
@@ -1343,6 +1362,14 @@ It does **not** emit shell content such as header actions, profile menu items, n
 assembly validate those schemas without replacing their sections, forms, or
 bindings with planner hints. Invalid schemas receive bounded task feedback.
 Missing worker pages fail instead of being synthesized from incomplete hints.
+
+When an initial task owns just one declarative page and matches its reviewed
+plan, the worker schema requires explicit nulls for `manifest`, `journeys` and
+`custom_route_bundle`. The page primitives, action bindings, theme, shell and
+asset contracts stay available. The live worker and its correction turn use
+the same projection. The runner validates the original response again against
+`AppSchemaOutput` before file admission. Mixed ownership, custom React pages,
+revisions, bundle repairs and standalone generation keep the full schema.
 
 During a feature revision, a reviewed collection page can retain its accepted
 layout and Create action while adding a result column and a selected-record

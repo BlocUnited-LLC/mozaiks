@@ -845,7 +845,7 @@ agents:
       - Page `event_type` values are for `ui.*` primitive reactions only.
       - Paged module responses require `DataTable` with `pagination_mode: server`, `pagination: true`, explicit `page_size` (1-100), `data_key`, and `total_key`. The accepted action must declare integer `page`/`page_size` and string `search`, accept the initial and next-page query and, unless the table sets `search: false`, a typed search (the search box is on by default), and return required typed rows plus an integer total. Client mode and ResourceTable operate only on fully loaded rows; they cannot expose later pages of a bounded endpoint. Missing query fields require owning-contract repair, never input aliases or silently dropping rows. When a DataTable's bound action declares `page`/`page_size`/`search` and returns required `items` and `total`, so that only server paging is valid, code writes and logs its paging: `pagination_mode: server`, `pagination: true`, `total_key: total` and, when omitted, `page_size: 20`. An explicit `page_size` that the action or the 1-100 bound rejects still fails.
       - `ui.datatable.refresh` only reloads a bound table's existing query. Its payload contains only `component_id`, the exact same-page table section id; form values, category/status filters, and sort fields are not supported query bindings. If the approved interaction needs custom query state or input names outside the fixed DataTable server contract, preserve it through the existing approved `custom_react_page` realization. A declarative approval needs design/plan repair before switching surfaces; do not remove required filters or invent refresh semantics.
-      - `DataTable`: sortable, filterable, paginated table. Config: `columns` (strings or column objects), optional `data_source`, optional `data`, `selection` (none|single|multi), `pagination`, `page_size`, `search`, `actions`, `empty`.
+      - `DataTable`: sortable, filterable, paginated table. Use column objects with `key`, `label`, `sortable`, `type` and `width`. Bind a reviewed `data_source` and use `data_key` for nested rows.
       - `data_source` is the typed `{module_id, action_id}` pair selected from the closed module-action inventory in accepted prerequisite module.yaml files (`dependency_task_outputs`, or `generated_files` for repairs). Code renders the endpoint. Never emit api_endpoint or HTTP endpoint href strings. Unknown modules/actions fail materialization; do not guess ownership from a URL, page name, or similar action name. Put limits in `page_size` and selected row values in payload/form state.
         - `Form`: declarative form. Config: `fields` [{name, label, type (text|email|password|number|textarea|select|checkbox), required, placeholder, options}], optional `initial_values_key: selected_row` for modal edit forms, `layout`, `columns`, `submit_label`, `submit_action`, `cancel_action`, `disabled`. Use ui.modal.open with payload modal_id. Selected table records are passed into the modal and its children as selected_row. Update/delete action payloads must bind the identifier from {selected_row.<id_field>}; never ask users to enter IDs. Explicit submit payloads also include editable values as {form.<field>}. Null submit payload sends all form values.
       - `SummaryStrip`: compact page summary. Config: `items` with 1-4 `{label, value?, value_key?, detail?, detail_key?, trend_key?, format?, trend_format?, trend_label?}` entries. Use `value_key` when the section has a `data_source`; use `trend_key` only when the module action output represents a real historical comparison. Do not hard-code live metrics or fake percentage changes.
@@ -1095,10 +1095,13 @@ agents:
     heading: '[OUTPUT FORMAT]'
     content: |-
       Output MUST be a valid JSON object matching AppSchemaOutput. No additional text.
-
-      ```json
+      When assigned only a declarative page, set manifest, journeys and custom_route_bundle to null.
+  - id: app_schema__example
+    heading: '[OUTPUT EXAMPLE]'
+    content: |-
       {
-        "agent_message": "Generated manifest and 3 page schemas using PageHeader, ResourceTable, and Form primitives.",
+        "agent_message": "Generated the app manifest and Activity page.",
+        "journeys": null,
         "manifest": {
           "app_name": "My App",
           "description": "My App helps operators monitor account activity, route follow-up work, and keep customer records current from one workspace.",
@@ -1107,37 +1110,36 @@ agents:
           "version": "1.0.0",
           "auth_strategy": "role-based",
           "roles": ["admin", "user"],
-          "default_route": "/dashboard",
-          "pages": ["Dashboard", "Tasks", "TaskDetail"],
+          "default_route": "/activity",
+          "pages": ["Activity"],
           "custom_routes": []
         },
         "pages": [
           {
-            "name": "Dashboard",
-            "route": "/dashboard",
-            "title": "Dashboard",
-            "page_type": "analytics_dashboard",
-            "layout": "grid",
+            "schema_version": "mozaiks.app_page.v1",
+            "name": "Activity",
+            "route": "/activity",
+            "title": "Activity",
+            "page_type": "record_list",
+            "layout": "full-width",
             "shell_mode": "workspace",
             "roles": null,
-            "navigation": { "id": "dashboard", "label": "Dashboard", "scope": "global", "order": 10, "visible": true, "placement": null },
+            "navigation": { "id": "activity", "label": "Activity", "icon": null, "scope": "global", "order": 10, "visible": true, "placement": null },
+            "meta": null,
             "sections": [
-              {
-                "id": "kpi-row",
-                "primitive": "Grid",
-                "title": null,
-                "config": { "columns": 3, "gap": "md", "children": [
-                  { "primitive": "Metric", "config": { "label": "Open Tasks", "value": 128, "detail": "Awaiting follow-up" } },
-                  { "primitive": "Metric", "config": { "label": "Revenue", "value": "$182.3k", "detail": "Monthly revenue" } }
-                ]},
-                "event_triggers": [],
-                "roles": null
-              },
               {
                 "id": "recent-activity",
                 "primitive": "DataTable",
                 "title": "Recent Activity",
-                "config": { "columns": ["id", "action", "user", "created_at"], "data_source": {"module_id": "activity", "action_id": "list_recent_activity"}, "selection": "none", "actions": [] },
+                "config": {
+                  "columns": [
+                    {"key":"action","label":"Change","sortable":false,"type":null,"width":null},
+                    {"key":"created_at","label":"When","sortable":true,"type":null,"width":null}
+                  ],
+                  "data_source": {"module_id":"activity","action_id":"list_recent_activity"},
+                  "data_key": "items", "selection": "none", "pagination": true, "pagination_mode": "client",
+                  "total_key": null, "page_size": 10, "search": false, "search_keys": null, "actions": [], "empty": null
+                },
                 "event_triggers": ["ui.datatable.refresh"],
                 "roles": null
               }
@@ -1149,9 +1151,6 @@ agents:
         "shell_config": null,
         "asset_manifest": null
       }
-      ```
-
-      **CRITICAL**: Output ONLY the raw JSON object.
   max_consecutive_auto_reply: 6
   structured_outputs_required: true
   prompted_schema_providers: [google]
@@ -1639,7 +1638,7 @@ agents:
       - Code derives module action gates from approved subscription plan features
         on every write, including repair. Omit `entitlement_gate` from model
         output. Do not make new gating decisions or copy capability values here.
-      - For a custom edit or decision on a saved row require its declared string record key. On collections with a required managed updated_at, Factory adds expected_updated_at to single-record mutations. Bind fixture IDs from the setup response item so Factory can bind its version too. Never declare the version as editable data.
+      - For a custom edit or decision on a saved row require its declared string record key. On collections with a required managed updated_at, Factory adds expected_updated_at to single-record mutations. Bind fixture IDs from the setup response item so Factory can bind its version too. Use the reviewed record key verbatim. Do not add a second updated_at input alongside expected_updated_at or declare the version as editable data.
       - Declare DesignDocs `owned_mutations` and `custom_reads` exactly. Code constructs
         canonical `create_<entity>`, `update_<entity>` and `delete_<entity>` actions for
         every collection whose lifecycle.write_mode is module_action, and canonical

@@ -1717,10 +1717,16 @@ async def _prepare_action_inputs(
     fixture = getattr(run, "fixtures", {}).get((module.name, action))
     if fixture is None:
         return principal, defaults
+    from bson import ObjectId
+
     from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import (
         resolve_fixture_params,
     )
 
+    # The observer reads Mongo directly. Bind exactly the string identity
+    # returned to callers by generated record serializers, including in setup.
+    if record is not None and isinstance(record.get("_id"), ObjectId):
+        record = {**record, "_id": str(record["_id"])}
     responses: dict[str, Any] = {}
     now = datetime.now(UTC)
     modules = {item.name: item for item in run.load.modules}

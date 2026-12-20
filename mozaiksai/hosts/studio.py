@@ -233,6 +233,7 @@ from mozaiksai.hosts.source_path_policy import (
     authorize_http_workflow_source_paths,
     require_http_local_source_mode,
 )
+from mozaiksai.hosts.studio_branding import captured_brand, preview_images
 from mozaiksai.hosts.studio_documents import (
     ProjectDocumentDescriptor,
     ProjectDocumentInput,
@@ -3091,12 +3092,19 @@ async def get_dashboard_app_branding(
     version, resume = await _settings_build_context(record, kind="branding", dashboard_app_id=dashboard_app_id)
     result = {"dashboard_app_id": dashboard_app_id, "app_name": record.get("name") or record["app_id"], **({"resume": resume} if resume else {})}
     if version is None:
+        if not resume and (record.get("current_build_run") or {}).get("phase") == "genesis":
+            captured = await captured_brand(record, get_artifact_store())
+            if captured:
+                return {**result, "status": "no_build", "theme": captured,
+                        "preview_images": await to_thread(preview_images, captured)}
         return {**result, "status": "edit_" + resume["status"] if resume else "no_build"}
     if version.validation_status != ArtifactValidationStatus.PASSED or version.app_validation_status != "passed":
         return {**result, "status": "validation_required"}
+    archive = await _verified_app_bundle(version)
+    theme = _theme_from_archive(archive)
     return {
         **result, "status": "configured", "artifact_version_id": version.id,
-        "theme": await _saved_parent_theme(version),
+        "theme": theme, "preview_images": await to_thread(preview_images, theme, partial(_app_bundle_entries, archive)),
         **await _settings_refinement_projection(record, version, kind="branding", dashboard_app_id=dashboard_app_id),
     }
 
@@ -3485,7 +3493,11 @@ def _app_bundle_entries(zip_source: bytes, paths: set[str]) -> dict[str, bytes]:
 
 async def _saved_parent_theme(version) -> dict[str, Any]:
     """Get visual context from the same verified app archive the owner selected."""
-    entries = _app_bundle_entries(await _verified_app_bundle(version), {APP_THEME_PATH})
+    return _theme_from_archive(await _verified_app_bundle(version))
+
+
+def _theme_from_archive(archive: bytes) -> dict[str, Any]:
+    entries = _app_bundle_entries(archive, {APP_THEME_PATH})
     if APP_THEME_PATH not in entries:
         return {}
     try:
@@ -4740,6 +4752,8 @@ async def _app_contract_revision_inputs(source: BuildRecord, *, user_id: str, bu
 async def _failed_workflow_retry_contribution(
     body: WorkflowTriggerRequest, *, principal: UserPrincipal, app_id: str, user_id: str,
 ) -> TriggerRoutingContribution:
+    from pydantic import JsonValue
+
     from mozaiksai.core.multitenant import build_app_scope_filter
     from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER, validate_context_for_workflow
 
@@ -4753,7 +4767,7 @@ async def _failed_workflow_retry_contribution(
         {"_id": body.source_chat_id, "user_id": user_id, "workflow_name": body.workflow_id,
          **build_app_scope_filter(app_id)},
         {"status": 1, "run_build_binding": 1, "saved_genesis_review": 1, "trigger_meta": 1, "change_request_id": 1,
-         "revision_id": 1, "coding_participation": 1, "workflow_name": 1, "created_at": 1,
+         "revision_id": 1, "coding_participation": 1, "builder_options": 1, "workflow_name": 1, "created_at": 1,
          "session_router_session_id": 1, "journey_position": 1, "journey_key": 1,
          "journey_instance_id": 1, "journey_total_steps": 1, "journey_parent_chat_id": 1, "artifact_version_id": 1,
          "refinement_request_meta": 1, "revision_source_artifact_version_id": 1, "workflow_bundle_artifact_version_id": 1,
@@ -4780,6 +4794,10 @@ async def _failed_workflow_retry_contribution(
             seed["coding_participation"] = TypeAdapter(Literal["guided", "autonomous"]).validate_python(
                 source["coding_participation"],
             )
+        if source.get("builder_options") is not None:
+            seed["builder_options"] = TypeAdapter(
+                dict[str, JsonValue], config=ConfigDict(strict=True, allow_inf_nan=False, hide_input_in_errors=True),
+            ).validate_python(source["builder_options"])
         return TriggerRoutingContribution(
             workflow_id=body.workflow_id, journey_id=trigger_meta.get("journey_id"),
             context_seed=validate_context_for_workflow(body.workflow_id, seed),

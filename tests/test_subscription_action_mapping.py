@@ -505,7 +505,10 @@ async def test_included_usage_preserves_reviewed_terms_in_the_same_session(side_
     }]
     context = _context(original, agentic=True)
     review.return_value = {"action": "request_changes", "approved": False, "customer_ai_usage_choice": "included"}
-    assert (await module.save_subscription_contract(context))["review_status"] == "changes_requested"
+    result = await module.save_subscription_contract(context)
+    assert result["review_status"] == "review_changes"
+    assert "error" not in result
+    assert not context.get("subscription_contract_files")
     reviewed = yaml.safe_load(review.await_args.args[1]["yaml_preview"])
     persist.assert_not_awaited()
 
@@ -536,7 +539,9 @@ async def test_included_usage_preserves_reviewed_terms_in_the_same_session(side_
         review.return_value = {
             "action": "request_changes", "approved": False, "requested_changes": "Change Pro to $23.",
         }
-        assert (await submit(included))["review_status"] == "changes_requested"
+        result = await submit(included)
+        assert result["review_status"] == "review_changes"
+        assert "error" not in result
         persist.assert_not_awaited()
         review.return_value = {"action": "confirm", "approved": True}
         assert (await submit(changed))["success"]

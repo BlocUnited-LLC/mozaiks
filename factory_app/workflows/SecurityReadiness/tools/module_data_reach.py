@@ -181,7 +181,8 @@ class _ContractCollections:
             if literal:
                 literals.setdefault(str(literal), []).append(state)
         self.bindings = {
-            key: join(rows.get((key[0], name), [UNSCOPED])) for key, name in collection_bindings(contract).items()
+            key: join(rows.get((key[0], binding.name), [UNSCOPED]))
+            for key, binding in collection_bindings(contract).items()
         }
         self.literals = {name: join(states) for name, states in literals.items()}
 

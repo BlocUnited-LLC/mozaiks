@@ -94,6 +94,63 @@ def record_id_field(collection: Mapping[str, Any], names: list[str]) -> str:
     return "_id"
 
 
+def search_by_is_unique(collection: Mapping[str, Any], search_by: str) -> bool:
+    """A unique index keys search_by alone within the scope every read already carries.
+
+    Runtime persistence filters every read by the context app_id, and an owned
+    collection's reads by its owner field unless a read grant widens them (an
+    owned unique key is also compounded with the owner field before it is
+    created). Those keys scope the index; once they are removed, search_by must
+    be the only key left. The owner field counts as search_by only when an index
+    keeps it to one record per owner, as the account split's per-user
+    collections declare.
+    """
+    owner = collection.get("owner_field")
+    scope = {"app_id"} | ({owner} if owner and owner != search_by and not collection.get("read_grant") else set())
+    for index in collection.get("indexes") or []:
+        if not isinstance(index, Mapping) or index.get("unique") is not True:
+            continue
+        keys = [key.get("field") for key in index.get("keys") or [] if isinstance(key, Mapping)]
+        if [key for key in keys if key not in scope] == [search_by]:
+            return True
+    return False
+
+
+def generated_lookup_id(collection: Mapping[str, Any]) -> str | None:
+    """An immutable, uniquely indexed lookup ID backed by the Mongo record ID.
+
+    Only a declared empty generated ID is assigned. Natural keys, caller
+    inputs, relationships and collections with their own ID stay untouched.
+    """
+    key = collection.get("search_by")
+    if (not isinstance(key, str) or not key.endswith("_id") or key in SCOPE_FIELDS
+            or key in {"_id", collection.get("owner_field")} or not collection.get("entity")):
+        return None
+    # Only an abbreviated entity ID, never e.g. external_id on an invoice.
+    entity = collection["entity"]
+    if not isinstance(entity, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", entity):
+        return None
+    if not (entity_identifier(entity) + "_id").endswith("_" + key):
+        return None
+    lifecycle = collection.get("lifecycle") or {}
+    writes = lifecycle.get("module_writes") or []
+    if (lifecycle.get("write_mode") != "module_action" or not any(w.get("operation") == "create" for w in writes)
+            or any(key in w.get("fields", ()) for w in writes)):
+        return None
+    fields = {f["name"]: f for f in collection.get("fields") or []}
+    field = fields.get(key, {})
+    if (field.get("type") != "string" or field.get("required") is not True or field.get("nullable")
+            or field.get("default") != "" or field.get("enum") or record_id_field(collection, list(fields)) != "_id"
+            or not search_by_is_unique(collection, key)):
+        return None
+    return key
+
+
+def version_identity(collection: Mapping[str, Any]) -> str:
+    """The declared string identifier usable in reviewed write requests."""
+    return generated_lookup_id(collection) or record_id_field(collection, [f["name"] for f in collection.get("fields") or []])
+
+
 def next_record_timestamp(previous: datetime) -> datetime:
     """Advance a stored UTC version even for two writes in one BSON millisecond."""
     if previous.utcoffset() is None:
@@ -115,7 +172,7 @@ def versioned_record_target(
         if not collection.get("entity"):
             continue
         fields = {field["name"]: field for field in collection.get("fields") or []}
-        key = record_id_field(collection, list(fields))
+        key = version_identity(collection)
         if key not in required or key == "_id" or fields[key].get("type") != "string":
             continue
         stamp = fields.get("updated_at", {})

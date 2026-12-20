@@ -79,7 +79,9 @@ def test_optional_interview_projection_is_scoped_and_replaces_prior_guidance(tmp
     agent = SimpleNamespace(name="ValueInterviewAgent", _system_message="Original instructions. " + placeholder,
                             context_variables={"workflow_name": "ValueEngine"})
     inject_build_context_projections(agent, [])
-    assert agent._system_message == "Original instructions. " + placeholder
+    assert agent._system_message.startswith("Original instructions. " + placeholder)
+    assert agent._system_message.count("[VALUE ENGINE INTAKE]") == 1
+    assert "[STUDY GUIDANCE]" not in agent._system_message
     (directory / "context.yaml").write_text(yaml.safe_dump({
         "context_id": "ExtraGuidance", "applies_to_workflows": ["ValueEngine"],
         "assets": [{"path": "catalog.yaml", "kind": "catalog", "projections": [{
@@ -92,6 +94,7 @@ def test_optional_interview_projection_is_scoped_and_replaces_prior_guidance(tmp
         inject_buildable_menu_context(agent, [])
         inject_build_context_projections(agent, [])
         assert rule in agent._system_message
+        assert agent._system_message.count("[VALUE ENGINE INTAKE]") == 1
         assert agent._system_message.count("[STUDY GUIDANCE]") == 1
         assert agent._system_message.count("[BUILDABLE MENU]") == 1
         assert "Original instructions." in agent._system_message

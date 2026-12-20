@@ -81,7 +81,7 @@ def _changed_submit(before: str, after: str, name: str) -> tuple[str, str, set[s
     return section, new[section]["href"], set(new)
 
 
-def _resolved_calls(index: AppContextIndex, path: str) -> dict[str, tuple[str, tuple[str, ...]]]:
+def resolved_page_calls(index: AppContextIndex, path: str) -> dict[str, tuple[str, tuple[str, ...]]]:
     """Join page dispatch to file-level manifest resolution. A page can name an undeclared action."""
     graph = index.app_context_graph
     root = "app/" if path.startswith("app/") else ""
@@ -129,8 +129,8 @@ def form_impact(
     if not change:
         return None
     section, location, forms = change
-    calls = _resolved_calls(candidate, path)
-    if not calls or calls != _resolved_calls(baseline, path):
+    calls = resolved_page_calls(candidate, path)
+    if not calls or calls != resolved_page_calls(baseline, path):
         return None
     for endpoint, (node_id, slots) in calls.items():
         if slots == (location,):

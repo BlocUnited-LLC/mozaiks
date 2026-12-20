@@ -142,7 +142,7 @@ async def test_relayed_participation_controls_both_empty_decision_reviews(
         subscription_save.assert_awaited_once()
         workflow_save.assert_awaited_once()
     else:
-        assert subscription_result["review_status"] == "changes_requested"
+        assert subscription_result["review_status"] == "review_changes"
         assert workflow_result["outcome"] == "cancelled"
         subscription_save.assert_not_awaited()
         workflow_save.assert_not_awaited()

@@ -52,7 +52,8 @@ def inject_pack_selection_context(agent: Any, messages: list[dict[str, Any]]) ->
     context = getattr(agent, "context_variables", None)
     if context is None:
         return
-    available = available_pack_rows(context)
+    assignment_enabled = context.get("monetization_enabled") is True
+    available = available_pack_rows(context, exclude_assignment_writers=not assignment_enabled)
     catalog: dict[str, dict[str, Any]] = {pack_id: {
         "pack_id": pack_id, "capability_source": row.get("capability_source"),
         "description": row.get("description") or "",
@@ -93,6 +94,11 @@ def inject_pack_selection_context(agent: Any, messages: list[dict[str, Any]]) ->
         selection_rule = (
             "Reason from the approved concept_blueprint, concept_overview and monetization_enabled. "
             "Use app_recipes when their stated behavior matches the approved requirements. "
+        )
+    if not assignment_enabled:
+        selection_rule += (
+            "Subscription assignment is disabled for this build. Even if the concept requests paid plans, "
+            "select only packs for other features. The owner can review plans separately. "
         )
     update_agent_section(
         agent, "[AVAILABLE PACK CATALOG]",
