@@ -614,6 +614,14 @@ text, a `subscription_patch` or `subscription_revision` sequence, or a
 `subscription_contract` request), for a subscription revision, and for a
 selected app whose saved contract sells or cannot be verified.
 
+In the designer, an explicit owner edit returns `review_changes` and
+preserves the automatic repair count. Invalid contracts and incomplete
+decisions return `changes_requested` and consume the three-attempt budget.
+Both return to the designer within the six-turn limit. Neither authorizes
+generation. Repairs retain the latest owner instruction, and a failed repair
+shows a category-specific message without copying the owner's text into
+the failure display.
+
 DesignDocs defaults `coding_participation` to `guided`. Brownfield and refinement
 sequences that do not visit the participation selector therefore keep these
 reviews; an explicit upstream `autonomous` choice is preserved by context relay.

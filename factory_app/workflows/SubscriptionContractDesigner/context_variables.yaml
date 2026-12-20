@@ -392,6 +392,15 @@ definitions:
     writer_ids: [deterministic_tool]
     persisted: true
     source: {type: state, default: 0}
+  subscription_contract_failure_feedback:
+    type: string
+    authority_class: derived_information
+    authorization: false
+    writer_ids: [deterministic_tool]
+    persisted: true
+    model_visible: false
+    description: Safe failure summary for chat. Excludes owner text and model output.
+    source: {type: state, default: ""}
   subscription_contract_included_usage_baseline:
     type: object
     description: Reviewed contract terms pinned while revising a proposed AI wallet to included usage.

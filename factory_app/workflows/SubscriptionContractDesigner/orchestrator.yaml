@@ -1,6 +1,7 @@
 schema_version: mozaiks.orchestrator.v1
 workflow_name: SubscriptionContractDesigner
 max_turns: 6
+failure_message_key: subscription_contract_failure_feedback
 human_in_the_loop: true
 workflow_startup_mode: AgentDriven
 orchestration_pattern: ag2_network

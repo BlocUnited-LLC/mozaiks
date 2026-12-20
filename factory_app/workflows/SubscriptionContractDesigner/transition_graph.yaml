@@ -7,6 +7,13 @@ transition_rules:
   condition_value: changes_requested
   transition_target: AgentTarget
 - source_agent: ContractDesignerAgent
+  target_agent: ContractDesignerAgent
+  transition_type: condition
+  condition_type: context_equals
+  condition_key: subscription_contract_review_status
+  condition_value: review_changes
+  transition_target: AgentTarget
+- source_agent: ContractDesignerAgent
   target_agent: terminate
   transition_type: condition
   condition_type: context_equals
