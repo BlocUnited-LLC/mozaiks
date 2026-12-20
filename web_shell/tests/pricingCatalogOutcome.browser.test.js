@@ -551,3 +551,102 @@ test('a Modal footer checkout keeps the dialog open and shows the refusal or ope
   assert.deepEqual(requests, [{ plan_id: 'pro', revision: 7, ...urls }, { plan_id: 'pro', revision: 7, ...urls }]);
   assert.deepEqual(errors, []);
 });
+
+const CHECKOUT_PATH = '/api/modules/billing_portal/start_subscription_checkout';
+
+// Holds each checkout request until the test releases it, per plan.
+function heldCheckouts() {
+  const held = {};
+  const hold = (planId) => {
+    let release;
+    let arrived;
+    held[planId] = {
+      released: new Promise((resolve) => { release = resolve; }),
+      started: new Promise((resolve) => { arrived = resolve; }),
+    };
+    Object.assign(held[planId], { release: (reply) => release(reply), arrived: () => arrived() });
+    return held[planId];
+  };
+  const api = async (route, url) => {
+    if (url.pathname !== CHECKOUT_PATH) return false;
+    const planId = route.request().postDataJSON().plan_id;
+    const entry = held[planId];
+    let reply = { json: { success: false, error_code: 'PLAN_UNAVAILABLE' } };
+    if (entry) {
+      entry.arrived();
+      reply = await entry.released;
+    }
+    try {
+      await route.fulfill(reply);
+    } catch {
+      // The page aborted this request; nothing is left to answer.
+    }
+    return true;
+  };
+  return { hold, api };
+}
+
+test('closing and reopening a modal drops a checkout that resolves late', async (t) => {
+  const browser = await openBrowser(t);
+  const checkouts = heldCheckouts();
+  const pro = checkouts.hold('pro');
+  const { page, errors } = await fixturePage(browser, { api: checkouts.api });
+  const schema = { name: 'Plans', title: 'Plans', layout: 'full-width', sections: [
+    { id: 'header', primitive: 'PageHeader', config: { title: 'Plans', actions: [
+      { id: 'open', label: 'Upgrade', action_type: 'event', event_type: 'ui.modal.open', payload: { modal_id: 'buy' } },
+    ] } },
+    { id: 'buy', primitive: 'Modal', config: { title: 'Upgrade to Pro', actions: [
+      { id: 'buy-pro', label: 'Buy Pro', action_type: 'submit', href: CHECKOUT_PATH, payload: { plan_id: 'pro' } },
+    ] } },
+  ] };
+  await page.evaluate((pageSchema) => window.mount('PageRenderer', { schema: pageSchema }), schema);
+  const dialog = page.getByRole('dialog', { name: 'Upgrade to Pro' });
+
+  await page.getByRole('button', { name: 'Upgrade' }).click();
+  const aborted = page.waitForEvent('requestfailed', (request) => request.url().endsWith(CHECKOUT_PATH));
+  await dialog.getByRole('button', { name: 'Buy Pro' }).click();
+  await pro.started;
+  await expect(dialog.getByRole('status')).toHaveText('Opening checkout…');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await aborted; // Closing the modal aborted the adapter call.
+  await page.getByRole('button', { name: 'Upgrade' }).click();
+  await expect(dialog).toBeVisible();
+
+  // The original request now "succeeds": nothing may reach the reopened modal.
+  pro.release({ json: { success: true, checkout_url: 'https://pay.example.test/session/late' } });
+  await page.waitForTimeout(800);
+  assert.equal(page.url(), `${origin}/pricing`);
+  await expect(page.getByRole('dialog', { name: /Checkout/ })).toHaveCount(0);
+  await expect(dialog.getByRole('status')).toHaveCount(0);
+  await expect(dialog.getByRole('region')).toHaveCount(0);
+  assert.deepEqual(errors, []);
+});
+
+test('a stale result never replaces a newer one: two rapid clicks, the first resolves last', async (t) => {
+  const browser = await openBrowser(t);
+  const checkouts = heldCheckouts();
+  const pro = checkouts.hold('pro');
+  const { page, errors } = await fixturePage(browser, { api: checkouts.api });
+  const schema = { name: 'Upgrade', title: 'Upgrade', layout: 'full-width', sections: [
+    { id: 'quick', primitive: 'ActionButton', config: { actions: [
+      { label: 'Upgrade to Pro', action_type: 'submit', href: CHECKOUT_PATH, payload: { plan_id: 'pro' } },
+      { label: 'Upgrade to Team', action_type: 'submit', href: CHECKOUT_PATH, payload: { plan_id: 'team' } },
+    ] } },
+  ] };
+  await page.evaluate((pageSchema) => window.mount('PageRenderer', { schema: pageSchema }), schema);
+
+  const aborted = page.waitForEvent('requestfailed', (request) => request.url().endsWith(CHECKOUT_PATH));
+  await page.getByRole('button', { name: 'Upgrade to Pro' }).click();
+  await pro.started;
+  await page.getByRole('button', { name: 'Upgrade to Team' }).click();
+  await expect(page.getByRole('region', { name: 'team is not on sale yet' })).toBeVisible();
+  await aborted; // The newer click aborted the older adapter call.
+
+  pro.release({ json: { success: false, error_code: 'PLAN_UNAVAILABLE' } });
+  await page.waitForTimeout(800);
+  await expect(page.getByRole('region', { name: 'team is not on sale yet' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'pro is not on sale yet' })).toHaveCount(0);
+  await expect.poll(() => focusedText(page)).toBe('team is not on sale yet');
+  assert.deepEqual(errors, []);
+});

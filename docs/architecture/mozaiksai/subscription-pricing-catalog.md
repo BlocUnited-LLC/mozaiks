@@ -337,7 +337,11 @@ the page shows the outcome it returns. For checkout the plan comes from the
 card, the form values or the action payload (`plan_id`), and a `revision` the
 control supplies wins over the section's data. A Modal footer action that
 answers this way keeps the dialog open and shows the outcome inside it (a
-refusal, or the checkout panel over the dialog). The MozaiksPay pack's `/pricing` binds each plan
+refusal, or the checkout panel over the dialog). Only the latest action of a
+section can answer: a newer click, closing or reopening the modal, or leaving
+the page aborts the pending adapter call through its `signal` and drops its
+late result, so an old click never replaces a newer answer or opens checkout
+on its own. The MozaiksPay pack's `/pricing` binds each plan
 to `billing_portal.start_subscription_checkout` this way. Every failed section
 action on a schema page now shows a focused alert.
 

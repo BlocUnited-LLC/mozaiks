@@ -15,7 +15,7 @@
  *   - Render an Unknown fallback when the primitive type is not registered
  */
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getPrimitive, getPrimitiveSchema } from './PrimitiveRegistry.js';
 import { getChildSections, resolvePath } from './schemaUtils.js';
 import { emitAppEvent, useAppEvent } from '../hooks/useAppEventBus.js';
@@ -349,7 +349,19 @@ export function SectionRenderer({
     () => (visibleActionError ? { kind: 'error', message: visibleActionError, retry: false } : null),
     [visibleActionError],
   );
+  // One dispatch token per section. A new action, opening or closing this
+  // modal, or leaving the page invalidates the pending one: its adapter call is
+  // aborted through the signal and its late result is ignored, so an old click
+  // can never replace a newer answer or open checkout on its own.
+  const dispatch = useRef({ epoch: 0, controller: null });
+  const invalidateDispatch = useCallback(() => {
+    dispatch.current.epoch += 1;
+    dispatch.current.controller?.abort();
+    dispatch.current.controller = null;
+  }, []);
+  useEffect(() => invalidateDispatch, [invalidateDispatch]);
   useAppEvent('ui.modal.open', section.id, (payload) => {
+    invalidateDispatch();
     setModalContext({ selectedRows: payload.selected_rows ?? [] });
     setActionError(null);
     setSectionOutcome(null);
@@ -415,6 +427,11 @@ export function SectionRenderer({
 
     const actionType = resolveActionType(action);
     const context = buildActionContext(effectiveData, { ...actionContext, ...extraContext });
+    invalidateDispatch();
+    const controller = new AbortController();
+    dispatch.current.controller = controller;
+    const epoch = dispatch.current.epoch;
+    const isCurrent = () => dispatch.current.epoch === epoch;
     setActionError(null);
     setSectionOutcome(null);
 
@@ -435,14 +452,19 @@ export function SectionRenderer({
           outcome = plan.plan_id
             ? await delegate.billing.startCheckout({
                 plan, revision: Number.isSafeInteger(revision) ? revision : undefined, scope: {},
+                signal: controller.signal,
               })
             : { kind: 'error', message: 'Choose a plan first. Nothing was charged.', retry: false };
         } else {
-          outcome = await delegate.billing.openPayments({ intent: 'manage', returnUrl: window.location.href });
+          outcome = await delegate.billing.openPayments({
+            intent: 'manage', returnUrl: window.location.href, signal: controller.signal,
+          });
         }
       } catch {
         outcome = null;
       }
+      // A newer action, a closed or reopened modal, or leaving the page made this stale.
+      if (!isCurrent()) return null;
       if (!isOutcome(outcome)) outcome = checkout ? CHECKOUT_FAILED : PAYMENTS_FAILED;
       if (!inline) setSectionOutcome(outcome);
       return outcome;
@@ -530,10 +552,11 @@ export function SectionRenderer({
     } catch (error) {
       console.error(`❌ Failed to execute page action for section '${section.id}'`, error);
       if (throwErrors) throw error;
-      setActionError(error.message || 'The action could not be completed. Please try again.');
+      // A stale failure never replaces the answer to a newer action.
+      if (isCurrent()) setActionError(error.message || 'The action could not be completed. Please try again.');
       return null;
     }
-  }, [effectiveData, actionContext, modalId, onNavigate, onRefetch, section.id, startWorkflow]);
+  }, [effectiveData, actionContext, modalId, onNavigate, onRefetch, section.id, startWorkflow, invalidateDispatch]);
 
   // PricingCatalog renders the outcome under the clicked card.
   const catalogAction = useCallback(async (action, item) => {
@@ -811,6 +834,10 @@ export function SectionRenderer({
         ] : nestedChildren,
         open: config.open,
         error: visibleActionError,
+        onClose: () => {
+          invalidateDispatch();
+          setSectionOutcome(null);
+        },
       };
       break;
     case 'Alert':
