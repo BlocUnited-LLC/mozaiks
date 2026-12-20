@@ -413,6 +413,22 @@ counts only when an index keeps it to one record per owner, as the account
 split's per-user collections declare. DesignDocs save clears any other
 `search_by` to null and records the change in `field_normalizations`; a
 recorded design is compiled as saved and is not re-checked.
+For a Mongo-backed record with no declared entity ID or `id`, an abbreviated
+entity ID can carry the exact same identity as `_id`. It must be the unique
+`search_by`, a required non-null string with an empty default and no enum,
+and a suffix of the full entity ID at a word boundary. The explicit module
+writes must include create and exclude that field from every client input.
+Scope and owner fields never qualify. For example, a `ProjectTask` may declare
+`task_id` this way. Mongo assigns both values at insert. Existing records
+are unchanged. Prefer `project_task_id` for new designs.
+
+A custom decision using this key and a managed update timestamp must bind both
+from the same setup row. Only the canonical producer's required
+`item.updated_at` can supply a string revision from an untyped storage date.
+For new actions use `expected_updated_at` so the runtime enforces the reviewed
+version. An authored action accepting `updated_at` directly must enforce
+its own conditional write.
+
 Canonical get resolves `search_by`, then the record id canonical create assigns
 (`<entity>_id`, else `id`), the same key update and delete address. A collection
 without canonical create (workflow- or platform-written) resolves Mongo `_id`,

@@ -193,7 +193,8 @@ class PlatformModuleDeclarations:
     def validate_workspace(self, workspace: DataContract | None) -> None:
         """Fail app load on an ambiguous composition rather than on a request."""
         if workspace is not None:
-            for (owner, _reference), storage in collection_bindings(workspace).items():
+            for (owner, _reference), binding in collection_bindings(workspace).items():
+                storage = binding.name
                 if _physical_identity((owner, storage)) in self._reserved_identities:
                     raise DataContractLoadError(
                         f"Workspace data contract redeclares platform module collection {owner}.{storage}; "

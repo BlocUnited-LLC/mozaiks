@@ -1638,7 +1638,7 @@ agents:
       - Code derives module action gates from approved subscription plan features
         on every write, including repair. Omit `entitlement_gate` from model
         output. Do not make new gating decisions or copy capability values here.
-      - For a custom edit or decision on a saved row require its declared string record key. On collections with a required managed updated_at, Factory adds expected_updated_at to single-record mutations. Bind fixture IDs from the setup response item so Factory can bind its version too. Never declare the version as editable data.
+      - For a custom edit or decision on a saved row require its declared string record key. On collections with a required managed updated_at, Factory adds expected_updated_at to single-record mutations. Bind fixture IDs from the setup response item so Factory can bind its version too. Use the reviewed record key verbatim. Do not add a second updated_at input alongside expected_updated_at or declare the version as editable data.
       - Declare DesignDocs `owned_mutations` and `custom_reads` exactly. Code constructs
         canonical `create_<entity>`, `update_<entity>` and `delete_<entity>` actions for
         every collection whose lifecycle.write_mode is module_action, and canonical
