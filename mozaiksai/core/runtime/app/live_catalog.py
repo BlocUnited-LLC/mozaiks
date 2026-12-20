@@ -167,6 +167,16 @@ def _proposed(previous: Data, plans: list[PlanDef]) -> Data:
         raise ValueError("Retiring protected grants, allowances or usage limits requires contract review.")
     pricing = proposed.get("pricing_catalog")
     if pricing:
+        # Tab copy never blocks a plan change: retired plans leave every compare
+        # table, and new plans stay out of it until the copy is edited.
+        for group in pricing["groups"]:
+            compare = group.get("compare")
+            if not compare:
+                continue
+            if compare.get("columns") is not None:
+                compare["columns"] = [key for key in compare["columns"] if key in after] or None
+            for row in compare["rows"]:
+                row["values"] = {key: value for key, value in row["values"].items() if key in after}
         additions = sorted(after.keys() - before.keys())
         # The default tab may show no plans (an add-on tab, or show_plans:
         # false). Empty plan lists on other tabs mean all plans, so leave

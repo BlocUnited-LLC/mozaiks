@@ -1008,6 +1008,8 @@ class ProductDef(BaseModel):
                 raise ValueError(
                     f"product {self.product_id!r} pricing_catalog_group references unknown plan_ids: {unknown}"
                 )
+        if self.pricing_catalog_group is not None:
+            _require_compare_plans(self.pricing_catalog_group, {p.plan_id for p in self.plans})
         return self
 
     def capabilities_for_plan(self, plan_id: str) -> frozenset[str]:

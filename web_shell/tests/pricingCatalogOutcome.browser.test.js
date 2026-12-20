@@ -474,7 +474,8 @@ test('an ActionButton and a Form that target checkout go through the billing ada
   const checkout = '/api/modules/billing_portal/start_subscription_checkout';
   const schema = { name: 'Upgrade', title: 'Upgrade', layout: 'full-width', sections: [
     { id: 'quick', primitive: 'ActionButton', config: { actions: [
-      { label: 'Upgrade to Pro', action_type: 'submit', href: checkout, payload: { plan_id: 'pro' } },
+      // The control's own catalog revision wins; this page has no section data.
+      { label: 'Upgrade to Pro', action_type: 'submit', href: checkout, payload: { plan_id: 'pro', revision: 7 } },
     ] } },
     { id: 'chooser', primitive: 'Form', config: {
       fields: [{ name: 'plan_id', label: 'Plan', type: 'select', default_value: 'team', options: [
@@ -497,9 +498,8 @@ test('an ActionButton and a Form that target checkout go through the billing ada
   await expect.poll(() => focusedText(page)).toBe('team is not on sale yet');
 
   // One adapter request per click, carrying the return URLs only the adapter adds.
-  assert.deepEqual(requests, ['pro', 'team'].map((planId) => ({
-    plan_id: planId, success_url: `${origin}/billing`, cancel_url: `${origin}/pricing`,
-  })));
+  const urls = { success_url: `${origin}/billing`, cancel_url: `${origin}/pricing` };
+  assert.deepEqual(requests, [{ plan_id: 'pro', revision: 7, ...urls }, { plan_id: 'team', ...urls }]);
 
   // Every control on the page answers, and an open sale redirects through the checkout dialog.
   await assertEveryControlAnswers(page, { root: '#root', prepare: mount });
@@ -507,5 +507,47 @@ test('an ActionButton and a Form that target checkout go through the billing ada
   await mount(page);
   await page.getByRole('button', { name: 'Upgrade to Pro' }).click();
   await page.waitForURL('https://pay.example.test/session/pro');
+  assert.deepEqual(errors, []);
+});
+
+test('a Modal footer checkout keeps the dialog open and shows the refusal or opens checkout', async (t) => {
+  const browser = await openBrowser(t);
+  const requests = [];
+  let reply = { json: { success: false, error_code: 'PLAN_UNAVAILABLE' } };
+  const { page, errors } = await fixturePage(browser, {
+    api: async (route, url) => {
+      if (url.pathname !== '/api/modules/billing_portal/start_subscription_checkout') return false;
+      requests.push(route.request().postDataJSON());
+      await route.fulfill(reply);
+      return true;
+    },
+  });
+  const schema = { name: 'Plans', title: 'Plans', layout: 'full-width', sections: [
+    { id: 'header', primitive: 'PageHeader', config: { title: 'Plans', actions: [
+      { id: 'open', label: 'Upgrade', action_type: 'event', event_type: 'ui.modal.open', payload: { modal_id: 'buy' } },
+    ] } },
+    { id: 'buy', primitive: 'Modal', config: { title: 'Upgrade to Pro', actions: [
+      { id: 'buy-pro', label: 'Buy Pro', action_type: 'submit',
+        href: '/api/modules/billing_portal/start_subscription_checkout', payload: { plan_id: 'pro', revision: 7 } },
+    ] } },
+  ] };
+  const mount = (target) => target.evaluate((pageSchema) => window.mount('PageRenderer', { schema: pageSchema }), schema);
+  await mount(page);
+
+  await page.getByRole('button', { name: 'Upgrade' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Upgrade to Pro' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Buy Pro' }).click();
+  // The refusal shows inside the still-open dialog, focused.
+  await expect(dialog.getByRole('region', { name: 'pro is not on sale yet' })).toBeVisible();
+  await expect.poll(() => focusedText(page)).toBe('pro is not on sale yet');
+  await expect(dialog).toBeVisible();
+
+  // An open sale opens the checkout panel over the dialog and redirects.
+  reply = { json: { success: true, checkout_url: 'https://pay.example.test/session/pro' } };
+  await dialog.getByRole('button', { name: 'Buy Pro' }).click();
+  await page.waitForURL('https://pay.example.test/session/pro');
+  const urls = { success_url: `${origin}/billing`, cancel_url: `${origin}/pricing` };
+  assert.deepEqual(requests, [{ plan_id: 'pro', revision: 7, ...urls }, { plan_id: 'pro', revision: 7, ...urls }]);
   assert.deepEqual(errors, []);
 });

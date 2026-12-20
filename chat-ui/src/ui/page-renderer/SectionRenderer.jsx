@@ -352,6 +352,7 @@ export function SectionRenderer({
   useAppEvent('ui.modal.open', section.id, (payload) => {
     setModalContext({ selectedRows: payload.selected_rows ?? [] });
     setActionError(null);
+    setSectionOutcome(null);
   });
 
   if (!Primitive) {
@@ -429,7 +430,8 @@ export function SectionRenderer({
       try {
         if (checkout) {
           const plan = checkoutPlan(action, context, extraContext);
-          const revision = resolvePath(effectiveData, 'revision');
+          // The control's own catalog revision wins over the section's data.
+          const revision = Number.isSafeInteger(plan.revision) ? plan.revision : resolvePath(effectiveData, 'revision');
           outcome = plan.plan_id
             ? await delegate.billing.startCheckout({
                 plan, revision: Number.isSafeInteger(revision) ? revision : undefined, scope: {},
@@ -790,8 +792,23 @@ export function SectionRenderer({
         title: interpolateString(config.title, buildActionContext(effectiveData, actionContext)),
         description: interpolateString(config.description, buildActionContext(effectiveData, actionContext)),
         size: config.size ?? 'medium',
-        actions: materializeActions(config.actions, executeAction, section.id),
-        children: nestedChildren,
+        // A footer action that answers with an outcome (checkout, a refusal,
+        // payments) keeps the dialog open and shows that outcome inside it.
+        actions: materializeActions(config.actions, async (action) => {
+          const result = await executeAction(action);
+          return isOutcome(result) ? null : result;
+        }, section.id),
+        children: sectionOutcome ? [
+          ...nestedChildren,
+          <div key="action-outcome" className="mt-3">
+            <ActionOutcome
+              outcome={sectionOutcome}
+              onNavigate={onNavigate}
+              onOutcome={setSectionOutcome}
+              onDismiss={() => setSectionOutcome(null)}
+            />
+          </div>,
+        ] : nestedChildren,
         open: config.open,
         error: visibleActionError,
       };

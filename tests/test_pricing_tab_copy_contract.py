@@ -81,7 +81,8 @@ def _page(config):
         "schema_version": "mozaiks.app_page.v1", "name": "Pricing", "route": "/pricing", "title": "Pricing", "page_type": "landing",
         "layout": "full-width",
         "sections": [{"id": "plans", "primitive": "PricingCatalog", "config": {
-            "title": "Plans", "plans": [{"plan_id": "team", "label": "Team"}], **config,
+            "title": "Plans", "plans": [{"plan_id": "free", "label": "Free"}, {"plan_id": "team", "label": "Team"}],
+            **config,
         }}],
     }
 
@@ -139,3 +140,80 @@ def test_generated_primitive_schema_lists_the_group_fields():
     for field in ("entry_line", "strip", "faq", "compare"):
         assert field in properties
     assert set(PricingCatalogGroupDef.model_fields) >= {"show_plans", "entry_line", "strip", "faq", "compare"}
+
+
+def _v2(group):
+    return {
+        "schema_version": "mozaiks.subscriptions.v2", "label": "Multi-product SaaS", "default_product_id": "apps",
+        "products": [{
+            "product_id": "apps", "label": "Apps", "default_plan_id": "free",
+            "plans": [{"plan_id": "free", "label": "Free"}, {"plan_id": "team", "label": "Team",
+                       "price": {"amount_cents": 900, "currency": "usd", "interval": "month"}}],
+            "pricing_catalog_group": group,
+        }],
+    }
+
+
+def test_compare_names_declared_plans_on_every_path():
+    stray = {"rows": [{"label": "Domain", "values": {"team": True, "not_declared": True}}]}
+    stray_column = {"columns": ["not_declared"], "rows": [{"label": "Domain", "values": {"team": True}}]}
+    good = {"rows": [{"label": "Domain", "values": {"team": True, "free": False}}]}
+
+    # v2 product groups, which the assembled catalog is built from.
+    for table in (stray, stray_column):
+        with pytest.raises(ValidationError, match="compare references unknown plan_ids"):
+            SubscriptionsConfig.model_validate(_v2({"group_id": "apps", "label": "Apps", "compare": table}))
+    assembled = SubscriptionsConfig.model_validate(
+        _v2({"group_id": "apps", "label": "Apps", "compare": good})
+    ).assembled_pricing_catalog
+    assert assembled is not None and assembled.groups[0].compare is not None
+
+    # v2 root catalog and v1 groups.
+    v2_root = {**_v2(None), "pricing_catalog": {"groups": [{"group_id": "apps", "label": "Apps", "compare": stray}]}}
+    del v2_root["products"][0]["pricing_catalog_group"]
+    with pytest.raises(ValidationError, match="compare references unknown plan_ids"):
+        SubscriptionsConfig.model_validate(v2_root)
+    with pytest.raises(ValidationError, match="compare references unknown plan_ids"):
+        SubscriptionsConfig.model_validate(_config([{"group_id": "apps", "label": "Apps", "compare": stray_column}]))
+
+    # Page sections and page groups name only the plans the section declares.
+    for config in (
+        {"compare": stray},
+        {"groups": [{"group_id": "apps", "label": "Apps", "compare": stray}]},
+        {"groups": [{"group_id": "apps", "label": "Apps", "compare": stray_column}]},
+    ):
+        with pytest.raises(PageSchemaValidationError):
+            validate_page_schema(_page(config), expected_name="Pricing")
+    validate_page_schema(_page({"groups": [{"group_id": "apps", "label": "Apps", "compare": good}]}), expected_name="Pricing")
+    # A catalog read from an endpoint takes compare copy from subscriptions.yaml instead.
+    endpoint_page = _page({"compare": good})
+    endpoint_page["sections"][0]["config"].pop("plans")
+    endpoint_page["sections"][0]["config"]["api_endpoint"] = "/api/modules/billing_portal/list_plans"
+    with pytest.raises(PageSchemaValidationError):
+        validate_page_schema(endpoint_page, expected_name="Pricing")
+
+
+def test_retiring_a_plan_cleans_compare_copy_instead_of_refusing():
+    groups = [{"group_id": "apps", "label": "Apps", "plan_ids": ["free", "team"], "compare": {
+        "columns": ["free", "team"],
+        "rows": [{"label": "Your own domain", "values": {"free": False, "team": True}}],
+    }}]
+    previous = SubscriptionsConfig.model_validate(_config(groups)).model_dump(mode="json")
+    plans = [PlanDef.model_validate(plan) for plan in previous["plans"] if plan["plan_id"] != "team"]
+    plans.append(PlanDef.model_validate({
+        "plan_id": "annual", "label": "Annual", "capabilities": [FEATURE],
+        "price": {"amount_cents": 9000, "currency": "usd", "interval": "year"},
+    }))
+    proposed = live_catalog._proposed(previous, plans)
+    (apps,) = proposed["pricing_catalog"]["groups"]
+    assert apps["plan_ids"] == ["free", "annual"]
+    # The retired plan leaves the table; the new plan waits until the copy is edited.
+    assert apps["compare"]["columns"] == ["free"]
+    assert apps["compare"]["rows"][0]["values"] == {"free": False}
+
+    # Every column retired: the table falls back to the tab's visible plans.
+    only_team = [{**groups[0], "compare": {"columns": ["team"], "rows": [{"label": "x", "values": {"team": True}}]}}]
+    previous = SubscriptionsConfig.model_validate(_config(only_team)).model_dump(mode="json")
+    (apps,) = live_catalog._proposed(previous, plans)["pricing_catalog"]["groups"]
+    assert apps["compare"]["columns"] is None and apps["compare"]["rows"][0]["values"] == {}
+

@@ -180,8 +180,15 @@ plans, usage allowances, and markup policy.
   `href` an app path such as `/signup`), `strip` (up to four short strings),
   `faq` (up to twelve `{ question, answer }`) and `compare`
   (`{ title?, columns?, rows: [{ label, note?, values: { plan_id: true | false | text } }] }`,
-  naming declared plans only). It is display text only and must promise only
-  what the plans grant. SubscriptionContractDesigner does not author it.
+  naming declared plans only, including in v2 product groups). It is display
+  text only and must promise only what the plans grant.
+  SubscriptionContractDesigner does not author it. Retiring a plan in Customer
+  plans removes it from every compare table; a new plan joins a table only when
+  the copy is edited, so copy never blocks a plan change.
+- On a page, a `PricingCatalog` section's own `compare`, and its static
+  groups', may name only plans in that section's static `plans`. A catalog
+  read from an endpoint takes its compare copy from the `subscriptions.yaml`
+  group instead.
 - Put provider-neutral non-token add-on product metadata in root
   `add_on_products[]`, then reference those ids from
   `pricing_catalog.groups[].add_on_ids`.
@@ -327,7 +334,10 @@ whose `href` is the adapter's declared checkout action
 (`paymentsModule`/`paymentsAction`) runs through the adapter, whatever the
 control (a plan card, `ActionButton`, `Button`, `Form` or header action), and
 the page shows the outcome it returns. For checkout the plan comes from the
-card, the form values or the action payload (`plan_id`). The MozaiksPay pack's `/pricing` binds each plan
+card, the form values or the action payload (`plan_id`), and a `revision` the
+control supplies wins over the section's data. A Modal footer action that
+answers this way keeps the dialog open and shows the outcome inside it (a
+refusal, or the checkout panel over the dialog). The MozaiksPay pack's `/pricing` binds each plan
 to `billing_portal.start_subscription_checkout` this way. Every failed section
 action on a schema page now shows a focused alert.
 

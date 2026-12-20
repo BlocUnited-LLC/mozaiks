@@ -198,7 +198,6 @@ def test_pricing_page_contract_carries_checkout_and_optional_copy():
         entry_line={"text": "Start free.", "action": {"label": "Start free", "href": "/signup"}},
         strip=["Cancel anytime"],
         faq=[{"question": "Can I change plans?", "answer": "Yes."}],
-        compare={"rows": [{"label": "Your own domain", "values": {"pro": True, "free": False, "starter": "Soon"}}]},
     )
     validate_page_schema(pricing, expected_name="Pricing")
 
@@ -206,6 +205,8 @@ def test_pricing_page_contract_carries_checkout_and_optional_copy():
         {"entry_line": {"text": "x", "action": {"label": "Go", "href": "https://elsewhere.test/"}}},
         {"strip": ["a", "b", "c", "d", "e"]},
         {"compare": {"rows": []}},
+        # Plans come from the endpoint here: compare copy belongs on the subscriptions.yaml group.
+        {"compare": {"rows": [{"label": "Your own domain", "values": {"pro": True}}]}},
         {"faq": [{"question": "q"}]},
     ):
         broken = yaml.safe_load((TEMPLATES / "ui/pages/pricing.yaml").read_text(encoding="utf-8"))

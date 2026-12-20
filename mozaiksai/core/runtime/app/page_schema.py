@@ -522,6 +522,24 @@ class AppPricingCatalogConfig(DataBackedConfig):
     compare: PricingCompare | None = None
 
     @model_validator(mode="after")
+    def _compare_names_declared_plans(self) -> AppPricingCatalogConfig:
+        # A compare table names only plans this section declares. A catalog read
+        # from an endpoint carries its compare copy on the subscriptions.yaml group,
+        # where the loader checks it against the declared plans.
+        tables = [table for table in (self.compare, *(group.compare for group in self.groups or ())) if table]
+        if not tables:
+            return self
+        declared = {plan.plan_id for plan in self.plans or ()}
+        for table in tables:
+            named = set(table.columns or ()) | {key for row in table.rows for key in row.values}
+            if not declared or not named <= declared:
+                raise PageContractRule(
+                    "a compare table must name only plans declared in this section's plans; "
+                    "put compare copy for endpoint plans on the subscriptions.yaml pricing group"
+                )
+        return self
+
+    @model_validator(mode="after")
     def _subscriber_controls_require_billing_portal(self) -> AppPricingCatalogConfig:
         if self.subscriber_controls and self.api_endpoint != "/api/modules/billing_portal/list_plans":
             raise ValueError("Subscriber controls require billing_portal.list_plans")
