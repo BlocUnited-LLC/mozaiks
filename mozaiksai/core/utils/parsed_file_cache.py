@@ -18,17 +18,27 @@ therefore seen on the next call. Two rules close the remaining gaps:
   and size, so a recently changed file is re-read and re-hashed on every call
   until it settles, and a file that changes while it is being read is never
   published.
-- No call returns bytes whose read started more than ``REVALIDATE_INTERVAL_S``
-  seconds before it returns. A trusted entry expires that long after the
-  start of the load that read it; it is then re-read, its content hash
-  compared, and re-parsed only if the bytes differ. A load whose own read and
-  parse outlast the interval reads again instead of returning, up to
-  ``_MAX_READ_ATTEMPTS`` times. This bounds the one change a signature cannot
-  see: a same-size rewrite that puts back the previous modification time, on
-  a platform without a change time (Windows).
+- Guarantee: a returned value was read no more than ``REVALIDATE_INTERVAL_S``
+  (5 s) before the call's last filesystem check. The only exception is the
+  uncached fallback when every attempt exceeds that.
 
-  The one exception: when every attempt is slower than the interval, the load
-  returns its last read, the freshest available, and does not cache it.
+  Every return or publish decision uses a monotonic clock reading taken after
+  the call's last stat: on a cache hit, after the stat that validated the
+  entry; on a miss, after the stat that confirms the file did not change
+  while it was read and parsed. A slow or stalled read, parse or stat
+  therefore cannot hand out bytes older than the bound. A load that misses it
+  reads again, up to ``_MAX_READ_ATTEMPTS`` times, reusing the parse when the
+  bytes match; if every attempt misses it, the load returns its last read, the
+  freshest available, without caching it. A trusted entry is re-read and its
+  content hash compared once its bytes reach that age, and re-parsed only if
+  they differ. This bounds the one change a signature cannot see: a same-size
+  rewrite that puts back the previous modification time, on a platform
+  without a change time (Windows).
+
+Locking. Each resolved path has its own lock, so concurrent first loads of a
+file parse it once while a slow or stalled file never blocks readers of
+another. A small state lock guards the entry table and the lock registry and
+is never held across filesystem access or parsing.
 
 Sharing. Every caller receives the same cached value, so parse functions build
 it with ``freeze_json``. ``ReadOnlyDict`` and ``ReadOnlyList`` keep existing
@@ -41,7 +51,8 @@ from __future__ import annotations
 import hashlib
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, time_ns
@@ -56,7 +67,7 @@ RACY_WINDOW_NS = 2_000_000_000
 """Files modified this recently are re-read: covers 2 s FAT and 1 s HFS+ timestamps."""
 
 REVALIDATE_INTERVAL_S = 5.0
-"""Longest a timestamp-preserving rewrite can stay unseen without a change time."""
+"""Most a returned value's read may precede the call's last filesystem check, in seconds."""
 
 _MAX_READ_ATTEMPTS = 3
 """Reads one load makes before returning bytes older than the interval, uncached."""
@@ -132,6 +143,11 @@ def thaw_json(value: Any) -> Any:
     return value
 
 
+def _stat(path: Path) -> os.stat_result:
+    """The cache's one way to stat a file, so tests can delay or observe it."""
+    return path.stat()
+
+
 def _signature(stat: os.stat_result) -> tuple[int, ...]:
     if _POSIX_CHANGE_TIME:
         return (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
@@ -147,17 +163,35 @@ def _last_change_ns(stat: os.stat_result) -> int:
     return stat.st_mtime_ns
 
 
+def _fresh(read_at: float, checked: float) -> bool:
+    """Whether bytes read at ``read_at`` are inside the bound at ``checked``.
+
+    ``checked`` must be a monotonic reading taken after the call's last
+    filesystem access, so a stalled stat or read counts against the bytes.
+    """
+    return checked - read_at < REVALIDATE_INTERVAL_S
+
+
 @dataclass(frozen=True)
 class _Entry:
     signature: tuple[int, ...]
     digest: bytes
     value: Any
-    # Monotonic time taken before the read that produced ``digest``. A trusted
-    # entry expires REVALIDATE_INTERVAL_S after it, never after the parse, so a
-    # slow read cannot stretch the life of bytes that changed while it ran.
+    # Monotonic time taken just before the read that produced ``digest``. Its
+    # age is always measured against a reading taken after the latest stat.
     read_at: float
     # False: the bytes may still change unseen, so every load re-reads them.
     trusted: bool
+
+
+class _PathLock:
+    """One path's lock and how many loads hold or wait for it."""
+
+    __slots__ = ("lock", "users")
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.users = 0
 
 
 class ParsedFileCache(Generic[T]):
@@ -167,82 +201,115 @@ class ParsedFileCache(Generic[T]):
         self._parse = parse
         self._max_entries = max_entries
         self._entries: dict[Path, _Entry] = {}
-        # Held across the read and parse so concurrent first loads parse once.
-        # The parse never awaits and never re-enters this cache.
-        self._lock = threading.Lock()
+        self._path_locks: dict[Path, _PathLock] = {}
+        # Guards _entries and _path_locks only; never held across filesystem
+        # access or parsing. The parse never awaits and never re-enters.
+        self._state = threading.Lock()
 
     def load(self, path: Path) -> T:
         """Return the parsed file, parsing it only when its bytes changed.
 
-        Raises what ``path.stat()``, the read or the parse function raises, as
-        an uncached read would. A failed parse is never cached.
+        Raises what the stat, the read or the parse function raises, as an
+        uncached read would. A failed parse is never cached.
         """
-        with self._lock:
-            # (digest, value) of the newest bytes seen, so a retry or an
-            # unchanged revalidation reuses the parse instead of repeating it.
-            entry = self._entries.get(path)
-            known = (entry.digest, entry.value) if entry is not None else None
-            for _attempt in range(_MAX_READ_ATTEMPTS):
-                started = monotonic()
-                checked_at = time_ns()
-                try:
-                    stat = path.stat()
-                    signature = _signature(stat)
-                    entry = self._entries.get(path)
-                    if (
-                        entry is not None
-                        and entry.trusted
-                        and entry.signature == signature
-                        and started - entry.read_at < REVALIDATE_INTERVAL_S
-                    ):
-                        return entry.value  # type: ignore[no-any-return]
-                    raw = path.read_bytes()
-                except OSError:
-                    self._entries.pop(path, None)
-                    raise
-                digest = hashlib.sha256(raw).digest()
-                if known is not None and known[0] == digest:
-                    value = known[1]
-                else:
-                    try:
-                        value = self._parse(raw)
-                    except BaseException:
-                        self._entries.pop(path, None)
-                        raise
-                known = (digest, value)
-                if monotonic() - started > REVALIDATE_INTERVAL_S:
-                    # These bytes may have changed since the read began; a
-                    # returned value never outlives the interval. Read again.
-                    continue
-                trusted = checked_at - _last_change_ns(stat) >= RACY_WINDOW_NS and self._unchanged(path, signature)
-                self._publish(path, _Entry(signature, digest, value, read_at=started, trusted=trusted))
-                return value  # type: ignore[no-any-return]
-            # Every read outlasted the interval: the last is the freshest there
-            # is. Return it without caching it.
-            return value  # type: ignore[no-any-return]
+        with self._path_lock(path):
+            return self._load(path)
 
     def clear(self) -> None:
-        with self._lock:
+        with self._state:
             self._entries.clear()
+
+    @contextmanager
+    def _path_lock(self, path: Path) -> Iterator[None]:
+        key = path
+        with self._state:
+            slot = self._path_locks.get(key)
+            if slot is None:
+                slot = self._path_locks[key] = _PathLock()
+            slot.users += 1
+        try:
+            with slot.lock:
+                yield
+        finally:
+            with self._state:
+                slot.users -= 1
+                if slot.users == 0 and self._path_locks.get(key) is slot:
+                    del self._path_locks[key]
+
+    def _load(self, path: Path) -> T:
+        entry = self._entry(path)
+        # (digest, value) of the newest bytes seen, so a retry or an unchanged
+        # revalidation reuses the parse instead of repeating it.
+        known = (entry.digest, entry.value) if entry is not None else None
+        value: Any = None
+        for _attempt in range(_MAX_READ_ATTEMPTS):
+            checked_at = time_ns()
+            try:
+                stat = _stat(path)
+                after_stat = monotonic()
+                signature = _signature(stat)
+                entry = self._entry(path)
+                if (
+                    entry is not None
+                    and entry.trusted
+                    and entry.signature == signature
+                    and _fresh(entry.read_at, after_stat)
+                ):
+                    return entry.value  # type: ignore[no-any-return]
+                read_at = monotonic()
+                raw = path.read_bytes()
+            except OSError:
+                self._drop(path)
+                raise
+            digest = hashlib.sha256(raw).digest()
+            if known is not None and known[0] == digest:
+                value = known[1]
+            else:
+                try:
+                    value = self._parse(raw)
+                except BaseException:
+                    self._drop(path)
+                    raise
+            known = (digest, value)
+            unchanged = self._unchanged(path, signature)
+            if not _fresh(read_at, monotonic()):
+                # The read, parse or confirming stat ran past the bound, so
+                # these bytes may be stale already. Read again.
+                continue
+            trusted = unchanged and checked_at - _last_change_ns(stat) >= RACY_WINDOW_NS
+            self._publish(path, _Entry(signature, digest, value, read_at=read_at, trusted=trusted))
+            return value  # type: ignore[no-any-return]
+        # Every attempt ran past the bound: the last read is the freshest
+        # there is. Return it without caching it.
+        return value  # type: ignore[no-any-return]
 
     @staticmethod
     def _unchanged(path: Path, signature: tuple[int, ...]) -> bool:
         try:
-            return _signature(path.stat()) == signature
+            return _signature(_stat(path)) == signature
         except OSError:
             return False
 
+    def _entry(self, path: Path) -> _Entry | None:
+        with self._state:
+            return self._entries.get(path)
+
+    def _drop(self, path: Path) -> None:
+        with self._state:
+            self._entries.pop(path, None)
+
     def _publish(self, path: Path, entry: _Entry) -> None:
-        current = self._entries.get(path)
-        if current is not None and current.read_at > entry.read_at:
-            # A snapshot read later is already published; an older read must
-            # not replace it. The lock serializes loads today, so this only
-            # guards against a future change that lets loads overlap.
-            return
-        self._entries.pop(path, None)
-        if len(self._entries) >= self._max_entries:
-            del self._entries[next(iter(self._entries))]
-        self._entries[path] = entry
+        with self._state:
+            current = self._entries.get(path)
+            if current is not None and current.read_at > entry.read_at:
+                # A snapshot read later is already published; an older read
+                # must not replace it. Loads of one path hold its lock, so this
+                # guards against a future change that lets them overlap.
+                return
+            self._entries.pop(path, None)
+            if len(self._entries) >= self._max_entries:
+                del self._entries[next(iter(self._entries))]
+            self._entries[path] = entry
 
 
 __all__ = [

@@ -363,6 +363,130 @@ def test_a_slow_revalidation_cannot_extend_old_bytes_past_the_bound(
     assert reads["contract.json"] == 3  # t=0, the paused read at t=5, the re-read at t=11
 
 
+def _stall_stat_call(monkeypatch, number: int, during_stall: Any) -> None:
+    """Run ``during_stall`` inside the cache's ``number``-th stat from now on."""
+    real_stat = parsed_file_cache._stat
+    calls: list[Path] = []
+
+    def stalling_stat(path: Path) -> os.stat_result:
+        calls.append(path)
+        if len(calls) == number:
+            during_stall()
+        return real_stat(path)
+
+    monkeypatch.setattr(parsed_file_cache, "_stat", stalling_stat)
+
+
+def test_a_stalled_confirming_stat_cannot_return_or_cache_stale_bytes(
+    tmp_path, monkeypatch, clock, reads, windows_signature,
+):
+    """Codex round 4, miss path: read old bytes at t=5, rewrite, the confirming stat resumes at t=11."""
+    path = _write(tmp_path / "contract.json", json.dumps(_contract({"items": "old-key"})))
+    old, new = _contract({"items": "old-key"}), _contract({"items": "new-key"})
+    clock.monotonic_s = 0.0
+    assert load_app_data_contract(contract_path=path) == old
+
+    def rewrite_and_stall() -> None:
+        _rewrite_keeping_timestamps(path, json.dumps(new))
+        clock.monotonic_s = 11.0
+
+    # Stat 1 validates the expired entry at t=5; stat 2 confirms the bytes just read.
+    _stall_stat_call(monkeypatch, 2, rewrite_and_stall)
+    clock.monotonic_s = 5.0
+    assert load_app_data_contract(contract_path=path) == new
+    clock.monotonic_s = 12.0
+    assert load_app_data_contract(contract_path=path) == new  # and new, not old, was cached
+    assert reads["contract.json"] == 3
+
+
+def test_a_stalled_stat_on_a_cache_hit_cannot_return_stale_bytes(
+    tmp_path, monkeypatch, clock, reads, windows_signature,
+):
+    """Codex round 4, hit path: the entry is fresh when the call starts, 10 s old when its stat returns."""
+    path = _write(tmp_path / "contract.json", json.dumps(_contract({"items": "old-key"})))
+    old, new = _contract({"items": "old-key"}), _contract({"items": "new-key"})
+    clock.monotonic_s = 0.0
+    assert load_app_data_contract(contract_path=path) == old
+
+    def rewrite_and_stall() -> None:
+        _rewrite_keeping_timestamps(path, json.dumps(new))
+        clock.monotonic_s = 10.0
+
+    _stall_stat_call(monkeypatch, 1, rewrite_and_stall)
+    clock.monotonic_s = 1.0
+    assert load_app_data_contract(contract_path=path) == new
+    assert reads["contract.json"] == 2
+
+
+def _stall_reads_of(monkeypatch, target: Path) -> tuple[threading.Event, threading.Event]:
+    """Make the next read of ``target`` wait for a release; return (reading, release)."""
+    reading, release = threading.Event(), threading.Event()
+    real_read_bytes = Path.read_bytes
+    stalled: list[bool] = []
+
+    def stalling_read(self: Path) -> bytes:
+        if self.parent.name == target.parent.name and self.name == target.name and not stalled:
+            stalled.append(True)
+            reading.set()
+            assert release.wait(30)
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", stalling_read)
+    return reading, release
+
+
+def test_a_stalled_read_of_one_file_does_not_block_loads_of_another(tmp_path, monkeypatch):
+    first = _write(tmp_path / "first" / "contract.json", json.dumps(_contract({"items": "first_items"})))
+    second = _write(tmp_path / "second" / "contract.json", json.dumps(_contract({"items": "second_items"})))
+    reading, release = _stall_reads_of(monkeypatch, first)
+    results: dict[str, Any] = {}
+
+    def load(name: str, path: Path) -> None:
+        results[name] = load_app_data_contract(contract_path=path)
+
+    stalled = threading.Thread(target=load, args=("first", first), daemon=True)
+    other = threading.Thread(target=load, args=("second", second), daemon=True)
+    try:
+        stalled.start()
+        assert reading.wait(10)
+        other.start()
+        other.join(10)
+        assert not other.is_alive(), "a stalled file blocked a load of another file"
+        assert results["second"] == _contract({"items": "second_items"})
+        assert "first" not in results
+    finally:
+        release.set()
+        stalled.join(10)
+        other.join(10)
+    assert results["first"] == _contract({"items": "first_items"})
+
+
+def test_concurrent_first_loads_of_one_stalled_file_share_one_read_and_parse(tmp_path, monkeypatch, reads):
+    path = _write(tmp_path / "shared" / "contract.json", json.dumps(_contract({"items": "shared_items"})))
+    reading, release = _stall_reads_of(monkeypatch, path)
+    cache = app_data._DATA_CONTRACT_CACHE
+    results: list[Any] = []
+    loaders = [
+        threading.Thread(target=lambda: results.append(load_app_data_contract(contract_path=path)), daemon=True)
+        for _ in range(2)
+    ]
+    try:
+        loaders[0].start()
+        assert reading.wait(10)
+        loaders[1].start()
+        deadline = time.monotonic() + 10
+        # Wait until the second loader is queued on the file's lock, not reading.
+        while not any(slot.users == 2 for slot in list(cache._path_locks.values())):
+            assert time.monotonic() < deadline, "the second loader never queued on the file's lock"
+            time.sleep(0.01)
+    finally:
+        release.set()
+        for loader in loaders:
+            loader.join(10)
+    assert len(results) == 2 and results[0] is results[1]
+    assert reads["contract.json"] == 1
+
+
 def test_bytes_are_dated_from_the_read_start_not_the_parse_end(
     tmp_path, monkeypatch, clock, reads, windows_signature,
 ):
