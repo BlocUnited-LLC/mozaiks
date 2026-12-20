@@ -302,6 +302,57 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       assert.deepEqual(errors, []);
     } catch (error) { throw new Error(error.message + "\nBrowser errors: " + JSON.stringify(errors) + "\nPage: " + (await page.locator('body').innerText())); } finally { await page.close(); }
   });
+  for (const width of [390, 1280]) await t.test('Branding preview ' + width + 'px', async () => {
+    const page = await browser.newPage({ viewport: { width, height: 844 } });
+    page.setDefaultTimeout(5000);
+    const before = posts.length;
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin === origin) return route.continue();
+      errors.push('External resource requested: ' + url.origin);
+      return route.abort();
+    });
+    try {
+      const app = { dashboard_app_id: 'first-dashboard', app_name: 'First app' };
+      payload = {
+        ...app, status: 'no_build',
+        theme: {
+          theme: { primary: 'cyan', appearance: 'dark', branding: { logo_url: 'https://example.invalid/logo.png' } },
+          identity: { app_name: 'First app', tagline: 'Keep notes together' },
+          colors: { primary: { main: '#24b5ac' }, secondary: { main: 'url(https://example.invalid/color)' } },
+          fonts: { heading: { family: 'Open Sans' }, body: { family: 'Inter' } },
+        },
+        preview_images: {
+          logo: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAN0lEQVR4nO3QQREAMAgDQYokNKGpdstUBZ+Ngcvsqb4vFpebcQcIECBAgAABAgQIECBAgACBLzAE8wJrmpI3GgAAAABJRU5ErkJggg==',
+          banner: 'https://example.invalid/banner.png',
+        },
+      };
+      await page.goto(origin + '/apps/first-dashboard/branding');
+      await expect(page.getByText(/Saved Look & feel preview/)).toBeVisible();
+      await expect(page.getByText('Keep notes together')).toBeVisible();
+      await expect(page.getByText('#24b5ac', { exact: true })).toBeVisible();
+      await expect(page.getByText('Open Sans', { exact: true })).toBeVisible();
+      await expect(page.getByText('Inter', { exact: true })).toBeVisible();
+      await expect(page.getByRole('img', { name: 'Logo', exact: true })).toBeVisible();
+      await expect.poll(() => page.getByRole('img', { name: 'Logo', exact: true }).evaluate(image => image.naturalWidth)).toBe(32);
+      await expect(page.getByRole('img', { name: 'Banner', exact: true })).toHaveCount(0);
+      await expect(page.getByText(/example\.invalid/)).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toHaveCount(0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      payload = { ...app, status: 'no_build' };
+      await page.reload();
+      await expect(page.getByText('No branding saved yet', { exact: true })).toBeVisible();
+      await expect(page.getByText(/Saved Look & feel preview/)).toHaveCount(0);
+      await expect(page.getByText('#24b5ac', { exact: true })).toHaveCount(0);
+      await expect(page.getByRole('img', { name: 'Logo', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toHaveCount(0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.equal(posts.length, before);
+      assert.deepEqual(errors, []);
+    } catch (error) { throw new Error(error.message + "\nBrowser errors: " + JSON.stringify(errors) + "\nPage: " + (await page.locator('body').innerText())); } finally { await page.close(); }
+  });
   assert.ok(auth.length > 0 && auth.every(value => value === 'Bearer fixture-token'));
   // These are controlled trusted-context and API fixtures, not a real authentication service.
   for (const width of [390, 1280]) for (const kind of ['billing', 'branding']) await t.test(kind + ' authenticated replacement ' + width + 'px', async () => {
