@@ -546,10 +546,9 @@ function paletteHex(scale, tone, fallback) {
 }
 
 function resolveThemeFontPreset(fontKey, fallbackKey = 'system') {
-  return {
-    ...(LEGACY_FONT_PRESETS[fallbackKey] || LEGACY_FONT_PRESETS.system),
-    ...(LEGACY_FONT_PRESETS[fontKey] || {}),
-  };
+  // Font sources belong to one preset. A system logo must not inherit
+  // the fallback logo's localFont flag and Bungee Inline URL.
+  return { ...(LEGACY_FONT_PRESETS[fontKey] || LEGACY_FONT_PRESETS[fallbackKey] || LEGACY_FONT_PRESETS.system) };
 }
 
 function buildSchemaChatTheme(config, basePath) {
@@ -1076,8 +1075,11 @@ export function applyTheme(theme, element) {
         void ensureLocalFont(font);
       }
     });
+    // Utility faces such as Share Tech are optional. The shell already
+    // knows which files it serves, so registering them needs no HTTP probe.
+    const available = import.meta.env?.MOZAIKS_BRAND_FONTS;
     BUILTIN_LOCAL_FONT_PRESETS.forEach((font) => {
-      void ensureLocalFont(font);
+      if (available?.includes(font.src)) loadLocalFont(font);
     });
 
     applyFontVariables(root, fonts);

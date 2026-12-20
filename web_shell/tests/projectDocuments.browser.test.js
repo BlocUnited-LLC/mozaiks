@@ -32,11 +32,14 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       import WorkflowUIRouter from '@mozaiks/chat-ui/core/WorkflowUIRouter.js';
       import {registerComponent} from '@mozaiks/chat-ui/registry/componentRegistry.js';
       import ConceptBlueprint from ${JSON.stringify(path.join(root, 'factory_app/workflows/ValueEngine/ui/ValueEngine/components/ConceptBlueprint.js'))};
+      import MarketDiscovery from ${JSON.stringify(path.join(root, 'factory_app/workflows/ValueEngine/ui/ValueEngine/components/MarketDiscovery.jsx'))};
       registerComponent('ValueEngine:ConceptBlueprint', ConceptBlueprint);
+      registerComponent('ValueEngine:MarketDiscovery', MarketDiscovery);
       if (window.testExtension) registerComponent('ValueEngineExtension', React.lazy(async () => ({
         default: function Extension(props) {
           const [added, setAdded] = React.useState(false);
           window.extension = props;
+          if (props.surface === 'discovery') return <p>Research available</p>;
           return <div>
             <button onClick={() => props.openChat ? props.openChat() : setAdded(true)}>Explore idea</button>
             {added && <p>Evidence for {props.validationPlan.audience}</p>}
@@ -47,7 +50,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
         const [turn, setTurn] = React.useState(0);
         window.reconnect = () => setTurn(value => value + 1);
         return <><p>Keep my idea private</p>
-          <WorkflowUIRouter payload={{...window.testBlueprint}} toolName="save_value_manifest" toolCallId="event-in-review"
+          <WorkflowUIRouter payload={{...window.testPayload}} toolName={window.testToolName || 'save_value_manifest'} toolCallId="event-in-review"
             onResponse={value => window.decisions.push(value)} />
           <span>Reconnects {turn}</span></>
       }
@@ -58,7 +61,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
         <Route path="/apps" element={<BuildsInProgress apps={[{build_registry_id:"draft-registry",app_id:"new-notes",status:"draft"}]}/>}/>
         <Route path="/apps/:appId/value-engine" element={<ValueEngine appId="selected" buildRegistryId="registry" app={{build_registry_id:"registry",app_id:"notes"}}/>}/>
         <Route path="/apps/:appId/building" element={<Selected/>}/>
-        <Route path="/chat" element={window.testBlueprint ? <Conversation/> : <h1>Saved workflow session</h1>}/>
+        <Route path="/chat" element={window.testPayload ? <Conversation/> : <h1>Saved workflow session</h1>}/>
       </Routes></BrowserRouter>);`, resolveDir: shell, loader: 'jsx' },
     define: { 'process.env': '{}', 'process.env.NODE_ENV': '"test"', 'import.meta.env': '{}' },
     bundle: true, write: false, format: 'esm', jsx: 'automatic', loader: { '.js': 'jsx', '.png': 'dataurl' },
@@ -310,6 +313,28 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       assert.deepEqual(sent,[{token,reply:'Find qualified cover.'}])
     } finally { await page.close() }
   })
+  for (const extension of [false, true]) await t.test(
+    'Market comparison continues to a draft ' + (extension ? 'with a research option' : 'without advertising Boost'),
+    async () => {
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      try {
+        await page.addInitScript(enabled => {
+          window.testToolName = 'record_opportunity_review';
+          window.testPayload = { workflow_name: 'ValueEngine', component_type: 'MarketDiscovery',
+            review_id: 'market-review', opportunity_review: { decision_focus: 'feature', task: 'Cover a shift' } };
+          window.testExtension = enabled;
+          window.decisions = [];
+        }, extension);
+        await page.goto(base + '/chat');
+        const comparison = page.getByRole('region', { name: 'Compare the market' });
+        await expect(comparison).toBeVisible();
+        if (extension) await expect(comparison.getByText('Research available')).toBeVisible();
+        else await expect(comparison).not.toContainText('Boost');
+        await comparison.getByRole('button', { name: extension ? 'Continue without Boost' : 'Continue to draft', exact: true }).click();
+        await expect(comparison.getByRole('status')).toHaveText('Comparison recorded.');
+        assert.deepEqual(await page.evaluate(() => window.decisions), [{ action: 'continue', review_id: 'market-review' }]);
+      } finally { await page.close(); }
+    });
   await t.test('Value Engine keeps validation, edits and an optional extension in the same registered artifact', async () => {
     const plan = {audience: 'Coordinators', assumption: 'They lose time on shift cover.', experiment: 'Try five simulated shifts.',
       success_criteria: 'Four covered in a minute.', reconsideration_criteria: 'Three remain uncovered.'};
@@ -339,7 +364,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       page.on('pageerror', err => errors.push(err.message))
       page.setDefaultTimeout(5000);
       await page.addInitScript(({payload,extension}) => {
-        window.testBlueprint = payload; window.decisions = []; window.testExtension = extension;
+        window.testPayload = payload; window.decisions = []; window.testExtension = extension;
       }, {payload, extension});
       await page.route('**/api/**', async route => {
         const request = route.request()

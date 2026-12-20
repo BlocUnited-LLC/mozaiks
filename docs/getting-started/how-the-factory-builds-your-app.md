@@ -8,6 +8,10 @@ For example, ask for “a field journal where anyone can read published entries 
 
 When you start without a brief, Studio asks **What would you like to build?** and waits for your reply. This opening uses no model call. If you've already sent a brief, requested a revision, or brought in an existing app with discovery results, the interview starts from those details. You still review the concept before generation.
 
+Studio uses the [Value Engine catalog](../../factory_app/build_context/ValueEngine/owner_journey.yaml) to compare your idea with the strongest existing option and propose a small test. You can do this without a subscription, public search or a saved build. An observation stays separate from approval.
+
+The [context registry](../../factory_app/build_context/ValueEngine/context.yaml) gives each agent the relevant part of the catalog. A workspace can add guidance for an optional research service through its own build context. The planner receives the refinement rules. The catalogs stay in the builder.
+
 | Step | What shapes the app | What you can inspect or decide |
 | --- | --- | --- |
 | 1. Idea · `ValueEngine` | `ValueInterviewAgent` clarifies the audience and the problem. `ResearchAgent` looks for alternatives and gaps. `GapAnalysisAgent` turns that evidence and your answers into the concept, including proposed features and constraints. | Review the **App concept** card in the build chat. If the journal is for museum curators, say so before choosing **Approve Concept** or **Request changes**. The approved concept is saved as **Idea & value** and guides later decisions. |

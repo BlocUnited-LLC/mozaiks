@@ -80,6 +80,7 @@ def test_appgenerator_catalog_yamls_exist_in_factory_build_context() -> None:
 def test_factory_build_context_uses_named_context_roots() -> None:
     assert (FACTORY_BUILD_CONTEXT / "AppGenerator" / "context.yaml").is_file()
     assert (FACTORY_BUILD_CONTEXT / "AgentGenerator" / "context.yaml").is_file()
+    assert (FACTORY_BUILD_CONTEXT / "ValueEngine" / "context.yaml").is_file()
     assert not (FACTORY_BUILD_CONTEXT / "workflows").exists()
     assert not (FACTORY_BUILD_CONTEXT / "build_context.yaml").exists()
     assert not any(FACTORY_BUILD_CONTEXT.glob("*/manifest.yaml"))
@@ -95,6 +96,8 @@ def test_factory_build_context_uses_named_context_roots() -> None:
             allowed |= EXPECTED_APPGENERATOR_CATALOGS
         if context_root.name == "AgentGenerator":
             allowed |= EXPECTED_AGENTGENERATOR_PATTERNBOOKS
+        if context_root.name == "ValueEngine":
+            allowed.add("owner_journey.yaml")
         if context_root.name == "webapp_builder":
             allowed |= EXPECTED_WEBAPP_BUILDER_CATALOGS
         if context_root.name == "mobile":

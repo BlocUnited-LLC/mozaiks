@@ -1261,6 +1261,31 @@ def _module_action_ids_by_module(extracted_by_path: dict[str, ExtractedFileConte
     return out
 
 
+def _page_call_owners(graph: _GraphDraft) -> dict[str, str]:
+    """Map file nodes to unambiguous structural pages and modules in this snapshot."""
+    owners = {}
+    sources: dict[str, set[str]] = defaultdict(set)
+    for edge in graph.edges.values():
+        if edge.edge_type not in (GraphEdgeType.GENERATED_FROM, GraphEdgeType.CONTAINS):
+            continue
+        target = graph.nodes[edge.target_node_id]
+        if target.node_type != GraphNodeType.FILE:
+            continue
+        owner = graph.nodes[edge.source_node_id]
+        path = target.metadata["path"]
+        if owner.node_type == GraphNodeType.PAGE:
+            source = path
+        elif owner.node_type == GraphNodeType.MODULE:
+            # Structural IDs normalize spelling and omit the optional app/ root.
+            # Distinct module directories must never share endpoint evidence.
+            source = "/".join(path.split("/")[:3 if path.startswith("app/") else 2])
+        else:
+            continue
+        owners[target.node_id] = owner.node_id
+        sources[owner.node_id].add(source)
+    return {file_id: owner for file_id, owner in owners.items() if len(sources[owner]) == 1}
+
+
 def _add_page_module_calls(
     graph: _GraphDraft, files: dict[str, ExtractedFileContext], file_nodes: dict[str, str],
 ) -> None:
@@ -1272,6 +1297,9 @@ def _add_page_module_calls(
             root = path.removesuffix(_contract_path(path))
             manifests[(root, module)].append(path)
 
+    if not manifests:
+        return
+    owners = _page_call_owners(graph)
     for path, context in files.items():
         calls: dict[str, dict[str, list[str]]] = defaultdict(dict)
         for location, module, action in context.structured_metadata.get("page_module_endpoints", []):
@@ -1289,6 +1317,12 @@ def _add_page_module_calls(
                     "action_locations": actions,
                 },
             )
+            page_node, module_node = owners.get(file_nodes[path]), owners.get(file_nodes[target])
+            declared = files[target].structured_metadata["declared_module_id"]
+            if page_node and module_node and graph.nodes[module_node].metadata.get("module_id") == declared:
+                graph.add_edge(
+                    page_node, module_node, GraphEdgeType.CALLS, metadata={"source_path": path, "resolved": True},
+                )
 
 
 def _add_workflow_reaction_references(

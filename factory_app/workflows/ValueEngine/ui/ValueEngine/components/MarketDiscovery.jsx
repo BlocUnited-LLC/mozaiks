@@ -73,7 +73,9 @@ function Interview({ scope, onResponse }) {
           <Extension surface="discovery" scope={scope} onSelectReport={decide}/>
         </Suspense>
       </EvidenceBoundary>}
-      <Button type="button" size="sm" variant="outline" onClick={() => decide()}>Continue without Boost</Button>
+      <Button type="button" size="sm" variant="outline" onClick={() => decide()}>
+        {Extension ? 'Continue without Boost' : 'Continue to draft'}
+      </Button>
       <p className="text-xs text-muted-foreground">You’ll review the draft before anything is built.</p>
     </>}
     {error && <p role="alert">Could not send your choice. Try again.</p>}
