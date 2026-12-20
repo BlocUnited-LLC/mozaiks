@@ -204,6 +204,17 @@ instructions. A form at `/tasks` can call an action declared in a changed
 module. The report lists the inbound edges in traversal order, starting at
 the changed file and ending at the journey’s matching node.
 
+When a validated page calls an action declared exactly once in its module’s
+manifest, the graph links the page to the module as well as the page file
+to the manifest. For example, a change to `modules/tasks/backend/repo.py`
+can reach the checklist through the module that contains the file and the
+page that calls it. The report shows `contains → calls` in traversal order.
+All journeys bound to that page can be affected, even if only search fails.
+An endpoint in prose or a payload supplies no such evidence. The graph
+omits the inferred link if the manifest is ambiguous or different page
+files or module directories share a node ID. Uncovered changes retain
+the full catalog.
+
 The graph reads the route manifest’s `pages` list. For a `SchemaPage` entry,
 the schema file name identifies the validated page even at an alternate URL.
 A missing or ambiguous schema keeps every journey in the recommendation.
