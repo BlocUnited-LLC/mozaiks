@@ -132,18 +132,18 @@ async def test_scheduled_changes_expiry_and_store_failures_are_honest(billing):
 
 async def test_a_retired_offer_shows_the_subscriber_their_own_recorded_terms(billing):
     snapshot = {
-        "plan_id": "legacy_pro", "label": "Legacy Pro", "granted_capabilities": [],
+        "plan_id": "retired_pro", "label": "Retired Pro", "granted_capabilities": [],
         "token_allowances": [{"wallet_id": "ai_tokens", "amount": 750000, "cadence": "monthly", "label": "AI usage"}],
         "usage_limits": [], "source": "mozaikspay", "captured_at": "2026-01-01T00:00:00+00:00",
     }
     _bind(billing, _Assignments(
-        _row("alice", "legacy_pro", plan_snapshot=snapshot),
+        _row("alice", "retired_pro", plan_snapshot=snapshot),
         # Still offered, but this subscriber's recorded name and allowance win over today's offer.
         _row("bob", "pro", plan_snapshot={**snapshot, "plan_id": "pro", "label": "Pro (2026 terms)"}),
     ))
     alice = await billing.handler.get_my_subscription(_ctx("alice"))
     assert (alice["on_free_plan"], alice["plan_id"], alice["name"], alice["price_display"]) == (
-        False, "legacy_pro", "Legacy Pro", None,
+        False, "retired_pro", "Retired Pro", None,
     )
     assert alice["allowances"] == [
         {"wallet_id": "ai_tokens", "label": "AI usage", "unit": "tokens", "amount": 750000, "cadence": "monthly"},
