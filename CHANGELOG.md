@@ -172,6 +172,24 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Module actions no longer re-read the app's data contract
+  (`app/data/contract.json`) and secret policy (`app/security/secrets.yaml`) on
+  every alias lookup and database handle. Each file is now parsed once per
+  version on disk and re-read when it changes, so edits still apply without a
+  restart. A returned value was read no more than 5 seconds before the call's
+  last filesystem check; the only exception is the uncached fallback when
+  every attempt exceeds that. So a rewrite that keeps the file's size and puts
+  back its old modification time is seen on the next call on Linux and macOS,
+  and within 5 seconds on Windows. Each file has its own lock, so a slow file
+  never holds up reads of another. Environment variables are still read on
+  every call. On a 633 KB
+  contract a lookup drops from 5 to 30 ms, depending on machine load, to about
+  0.3 ms, so a page that fires several actions at once no longer queues them
+  for seconds (App Zero's pricing page showed "Billing status unavailable"
+  because of this).
+  `load_app_data_contract` and `load_secret_contract` now return a shared,
+  read-only `dict`: changing it raises `TypeError`, `copy.deepcopy` gives a
+  mutable copy, and JSON and YAML dump it like a plain `dict`.
 - A workflow run whose agent turn fails now ends on Python 3.11 instead of
   waiting forever. Mozaiks supports Python 3.11, and CI and the app preview
   image (`infra/docker/Dockerfile.preview`) run it; the runtime and
