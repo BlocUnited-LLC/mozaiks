@@ -156,7 +156,7 @@ This page is linked from other pages and is not listed in the menu.
 ## Branding and customer subscriptions
 
 Branding shows the selected validated build’s saved identity, color swatches,
-typography and image previews. Font samples use locally available faces. Studio
+font names for each role and image previews. Studio
 creates thumbnails from bounded PNG, JPEG or WebP images embedded in the theme
 or stored in that build’s `brand/assets/` directory. It never fetches external
 images or fonts for the preview.

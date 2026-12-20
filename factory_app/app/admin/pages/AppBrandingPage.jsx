@@ -72,11 +72,11 @@ function BrandPreview({ branding }) {
         </div>)}
       </dl>
     </Panel>}
-    {typography.length > 0 && <Panel title="Typography" subtitle="Font samples use the fonts available on this device.">
+    {typography.length > 0 && <Panel title="Typography">
       <dl className="grid gap-4 sm:grid-cols-3">
         {typography.map(([role, family]) => <div key={role} className="min-w-0 break-words">
           <dt className="text-sm text-muted-foreground">{role}</dt>
-          <dd><span aria-hidden="true" className="block text-2xl" style={{ fontFamily: family }}>Aa 123</span><span>{family}</span></dd>
+          <dd className="text-lg font-semibold">{family}</dd>
         </div>)}
       </dl>
     </Panel>}
