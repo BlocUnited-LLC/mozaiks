@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC
 from typing import Any
 
+from bson import ObjectId
 from bson.codec_options import CodecOptions
 
 from mozaiksai.core.core_config import get_mongo_client
@@ -18,7 +19,11 @@ from .adapter import (
     SortSpec,
 )
 from .alias_collection import GuardedAliasCollection
-from .collection_writes import RecordConflictError, RecordVersion, next_record_timestamp
+from .collection_writes import (
+    RecordConflictError,
+    RecordVersion,
+    next_record_timestamp,
+)
 from .intent_loader import DataContract
 from .naming import collection_name_for, scope_filter_for, scope_metadata
 from .ownership import (
@@ -63,9 +68,11 @@ class MongoPersistenceCollection:
         module_id: str | None = None,
         logical_collection: str | None = None,
         record_version: RecordVersion | None = None,
+        lookup_id: str | None = None,
     ) -> None:
         self._collection = collection
         self._record_version = record_version
+        self._lookup_id = lookup_id
         self._module_id = module_id
         self._logical_collection = logical_collection
         self._app_id = scope_metadata(app_id)["app_id"]
@@ -188,6 +195,12 @@ class MongoPersistenceCollection:
                 user_id=principal.user_id, workspace_id=principal.workspace_id,
             )
         scoped_document = {**dict(document), **metadata, **owner_scope}
+        if self._lookup_id and scoped_document.get(self._lookup_id, "") == "":
+            # Match the canonical _id wire value, including for load-by-id.
+            identity = scoped_document.setdefault("_id", ObjectId())
+            if not isinstance(identity, (str, ObjectId)) or not str(identity).strip():
+                raise ValueError("Generated lookup requires a record ID")
+            scoped_document[self._lookup_id] = str(identity)
         return await _insert_with_evidence(self, scoped_document)
 
     async def update_one(
@@ -323,8 +336,8 @@ class MongoPersistenceContext:
             for owner, name in access.reserved_collections
         ) | access.reserved_literals
         self._literal_names = None if access.literal_names is None else access.literal_names | {
-            collection_name_for(app_id=self.app_id, app_slug=app_slug, module_id=owner, entity_name=name)
-            for (owner, _reference), name in (self._bindings or {}).items()
+            collection_name_for(app_id=self.app_id, app_slug=app_slug, module_id=owner, entity_name=binding.name)
+            for (owner, _reference), binding in (self._bindings or {}).items()
         }
 
     @property
@@ -347,7 +360,7 @@ class MongoPersistenceContext:
     def collection_name(self, module_id: str, collection_name: str) -> str:
         if self._bindings is not None:
             try:
-                collection_name = self._bindings[(module_id, collection_name)]
+                collection_name = self._bindings[(module_id, collection_name)].name
             except KeyError as exc:
                 raise PersistenceScopeError(f"Undeclared collection {module_id}.{collection_name}") from exc
         storage_name = collection_name_for(
@@ -376,7 +389,8 @@ class MongoPersistenceContext:
             codec = getattr(collection, "codec_options", None)
             if isinstance(codec, CodecOptions):
                 collection = collection.with_options(codec_options=codec.with_options(tz_aware=True, tzinfo=UTC))
-            logical_name = self._bindings[key] if self._bindings is not None else key[1]
+            binding = self._bindings[key] if self._bindings is not None else None
+            logical_name = binding.name if binding else key[1]
             version = self._record_version
             self._collections[key] = MongoPersistenceCollection(
                 collection=collection,
@@ -389,6 +403,7 @@ class MongoPersistenceContext:
                 restrict_aggregation=self._bounded_collection_access,
                 module_id=module_id,
                 logical_collection=logical_name,
+                lookup_id=binding.lookup_id if binding else None,
                 record_version=version if version and (version.module, version.collection) == (module_id, logical_name) else None,
             )
         return self._collections[key]

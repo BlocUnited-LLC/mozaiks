@@ -1,0 +1,178 @@
+"""A generated record with a shortened, unique application ID keeps one identity."""
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from datetime import UTC, datetime
+
+import pytest
+import yaml
+
+from mozaiksai.core.runtime.persistence.collection_writes import (
+    RecordVersion,
+    generated_lookup_id,
+    record_id_field,
+    versioned_record_target,
+)
+from mozaiksai.core.runtime.persistence.mongo import MongoPersistenceContext
+from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import (
+    SCHEMA_VERSION,
+    load_module_smoke_fixtures,
+)
+from mozaiksai.core.workflow.generator_support.module_write_actions import collection_record_shape
+from tests.test_runtime_persistence_mongo import FakeMongoClient
+
+
+def collection():
+    return {
+        "name": "pairs", "scope": "app", "entity": "EditorialPair", "tenancy": "app_wide",
+        "owner_field": None, "ownership": {"surface_id": "desk", "surface_kind": "module"},
+        "search_by": "pair_id",
+        "fields": [
+            {"name": "pair_id", "type": "string", "required": True, "default": ""},
+            {"name": "app_id", "type": "string", "required": True},
+            {"name": "name", "type": "string", "required": True},
+            {"name": "updated_at", "type": "datetime", "required": True},
+        ],
+        "indexes": [{"keys": [{"field": "app_id", "order": 1}, {"field": "pair_id", "order": 1}], "unique": True}],
+        "lifecycle": {"write_mode": "module_action", "module_writes": [
+            {"operation": "create", "fields": ["name"]}, {"operation": "update", "fields": ["name"]},
+        ]},
+    }
+
+
+def contract(row):
+    return {"surfaces": [{"surface_kind": "module", "surface_id": "desk", "collections": [row]}]}
+
+
+@pytest.mark.asyncio
+async def test_mongo_lookup_id_matches_both_selectors_without_mutating_inputs():
+    row = collection()
+    assert record_id_field(row, [f["name"] for f in row["fields"]]) == "_id"
+    assert collection_record_shape("desk", row)["id_field"] == "_id"
+    client = FakeMongoClient()
+    ctx = MongoPersistenceContext(app_id="demo", client=client, data_contract=contract(row))
+    doc = {"name": "same title", "pair_id": ""}
+    for ref in ("EditorialPair", "pairs"):
+        await ctx.collection("desk", ref).insert_one(doc)
+    stored = client[ctx.database_name][ctx.collection_name("desk", "pairs")].inserted
+    assert len({record["pair_id"] for record in stored}) == 2
+    assert all(record["pair_id"] == str(record["_id"]) and record["app_id"] == "demo" for record in stored)
+    assert doc == {"name": "same title", "pair_id": ""}
+    await ctx.collection("desk", "pairs").insert_one({"pair_id": "assigned"})
+    assert stored[-1]["pair_id"] == "assigned"
+
+
+@pytest.mark.parametrize("case", [
+    "writable", "editable", "not_unique", "compound", "owner", "real_default", "nullable",
+    "optional", "native", "natural", "unrelated", "no_create", "workflow", "no_lookup", "wrong_type",
+])
+def test_no_inference_from_an_id_suffix_or_unique_index_alone(case):
+    row = collection()
+    field = row["fields"][0]
+    if case in {"writable", "editable"}:
+        row["lifecycle"]["module_writes"][int(case == "editable")]["fields"].append("pair_id")
+    elif case == "not_unique":
+        row["indexes"][0]["unique"] = False
+    elif case == "compound":
+        row["indexes"][0]["keys"].append({"field": "name"})
+    elif case == "owner":
+        row["owner_field"] = "pair_id"
+    elif case == "real_default":
+        field["default"] = "assigned"
+    elif case == "nullable":
+        field["nullable"] = True
+    elif case == "optional":
+        field["required"] = False
+    elif case == "native":
+        row["fields"].append({"name": "id", "type": "string"})
+    elif case == "natural":
+        row["search_by"] = field["name"] = row["indexes"][0]["keys"][1]["field"] = "slug"
+    elif case == "unrelated":
+        row["entity"] = "Invoice"
+    elif case == "no_create":
+        row["lifecycle"]["module_writes"].pop(0)
+    elif case == "workflow":
+        row["lifecycle"]["write_mode"] = "workflow_write"
+    elif case == "no_lookup":
+        row["search_by"] = None
+    elif case == "wrong_type":
+        field["type"] = "integer"
+    assert generated_lookup_id(row) is None
+    assert versioned_record_target([row], ["pair_id"]) is None
+
+
+def test_timestamp_and_lookup_guard_the_same_row():
+    params = {"pair_id": "abc", "expected_updated_at": "2026-01-01T00:00:00.123Z"}
+    version = RecordVersion.from_request("desk", [collection()], list(params), params)
+    assert version.condition({"status": "pending"}) == {"$and": [
+        {"status": "pending"}, {"pair_id": "abc", "updated_at": datetime(2026, 1, 1, 0, 0, 0, 123000, UTC)},
+    ]}
+    with pytest.raises(ValueError, match="Invalid record version"):
+        RecordVersion.from_request("desk", [collection()], list(params), {**params, "expected_updated_at": "not-a-date"})
+
+
+def smoke_files(stamp):
+    item = {"type": "object", "properties": {"pair_id": {"type": "string"}, "updated_at": {}},
+            "required": ["pair_id", "updated_at"]}
+    actions = [
+        {"id": "create_editorial_pair", "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+         "output_schema": {"type": "object", "properties": {"item": item}, "required": ["item"]}},
+        {"id": "approve", "input_schema": {"type": "object", "additionalProperties": False,
+         "properties": {key: {"type": "string"} for key in ("pair_id", stamp)}, "required": ["pair_id", stamp]}},
+    ]
+    step = {"id": "first", "module": "desk", "action": "create_editorial_pair", "roles": [], "params": []}
+    params = [{"field": field, "source": "response", "step_id": "first", "response_path": ["item", path]}
+              for field, path in (("pair_id", "pair_id"), (stamp, "updated_at"))]
+    fixture = {"action": "approve", "roles": [], "setup": [step, {**step, "id": "second"}], "params": params}
+    files = {"data/contract.json": json.dumps(contract(collection())),
+             "modules/desk/module.yaml": yaml.safe_dump({"module": {"id": "desk"}, "actions": actions})}
+    return files, fixture
+
+
+@pytest.mark.parametrize("stamp", ["updated_at", "expected_updated_at"])
+def test_managed_timestamp_must_come_from_same_setup_row(stamp):
+    files, fixture = smoke_files(stamp)
+    path = "modules/desk/contracts/fixtures.yaml"
+    document = {"schema_version": SCHEMA_VERSION, "fixtures": [fixture]}
+    files[path] = yaml.safe_dump(document)
+    assert ("desk", "approve") in load_module_smoke_fixtures(files)
+    bad = deepcopy(document)
+    bad["fixtures"][0]["params"][1]["step_id"] = "second"
+    files[path] = yaml.safe_dump(bad)
+    with pytest.raises(ValueError, match="same record"):
+        load_module_smoke_fixtures(files)
+
+
+def test_unrelated_parameter_cannot_read_an_untyped_storage_field():
+    files, fixture = smoke_files("comment")
+    files["modules/desk/contracts/fixtures.yaml"] = yaml.safe_dump({"schema_version": SCHEMA_VERSION, "fixtures": [fixture]})
+    with pytest.raises(ValueError, match="one declared type"):
+        load_module_smoke_fixtures(files)
+
+
+def test_another_module_with_the_same_field_names_cannot_supply_the_version():
+    files, fixture = smoke_files("updated_at")
+    data = contract(collection())
+    other = deepcopy(data["surfaces"][0])
+    other["surface_id"] = "foreign"
+    other["collections"][0]["ownership"]["surface_id"] = "foreign"
+    data["surfaces"].append(other)
+    files["data/contract.json"] = json.dumps(data)
+    manifest = yaml.safe_load(files["modules/desk/module.yaml"])
+    manifest["module"]["id"] = "foreign"
+    files["modules/foreign/module.yaml"] = yaml.safe_dump(manifest)
+    fixture["setup"][0]["module"] = "foreign"
+    files["modules/desk/contracts/fixtures.yaml"] = yaml.safe_dump({"schema_version": SCHEMA_VERSION, "fixtures": [fixture]})
+    with pytest.raises(ValueError, match="same collection"):
+        load_module_smoke_fixtures(files)
+
+
+def test_shared_lookup_name_cannot_select_between_two_collections():
+    files, fixture = smoke_files("updated_at")
+    data = contract(collection())
+    data["surfaces"][0]["collections"].append(dict(collection(), name="edits", entity="DraftPair"))
+    files["data/contract.json"] = json.dumps(data)
+    files["modules/desk/contracts/fixtures.yaml"] = yaml.safe_dump({"schema_version": SCHEMA_VERSION, "fixtures": [fixture]})
+    with pytest.raises(ValueError, match="ambiguous record version target"):
+        load_module_smoke_fixtures(files)
