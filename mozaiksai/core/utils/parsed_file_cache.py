@@ -18,11 +18,13 @@ therefore seen on the next call. Two rules close the remaining gaps:
   and size, so a recently changed file is re-read and re-hashed on every call
   until it settles, and a file that changes while it is being read is never
   published.
-- Every ``REVALIDATE_INTERVAL_S`` seconds a cached entry is re-read and its
-  content hash compared, and it is re-parsed only if the bytes differ. This
+- A trusted entry expires ``REVALIDATE_INTERVAL_S`` seconds after the start
+  of the load that read its bytes (not after the parse); it is then re-read,
+  its content hash compared, and re-parsed only if the bytes differ. This
   bounds the one change a signature cannot see: a same-size rewrite that puts
   back the previous modification time, on a platform without a change time
-  (Windows). Such a rewrite is served stale for at most that interval.
+  (Windows). Bytes read before such a rewrite are served for at most that
+  interval after the rewrite, however long the read or parse took.
 
 Sharing. Every caller receives the same cached value, so parse functions build
 it with ``freeze_json``. ``ReadOnlyDict`` and ``ReadOnlyList`` keep existing
@@ -143,8 +145,12 @@ class _Entry:
     signature: tuple[int, ...]
     digest: bytes
     value: Any
-    # None: the bytes may still change unseen, so every load re-reads them.
-    trusted_at: float | None
+    # Monotonic time taken before the read that produced ``digest``. A trusted
+    # entry expires REVALIDATE_INTERVAL_S after it, never after the parse, so a
+    # slow read cannot stretch the life of bytes that changed while it ran.
+    read_at: float
+    # False: the bytes may still change unseen, so every load re-reads them.
+    trusted: bool
 
 
 class ParsedFileCache(Generic[T]):
@@ -165,6 +171,7 @@ class ParsedFileCache(Generic[T]):
         an uncached read would. A failed parse is never cached.
         """
         with self._lock:
+            started = monotonic()
             checked_at = time_ns()
             try:
                 stat = path.stat()
@@ -172,9 +179,9 @@ class ParsedFileCache(Generic[T]):
                 entry = self._entries.get(path)
                 if (
                     entry is not None
+                    and entry.trusted
                     and entry.signature == signature
-                    and entry.trusted_at is not None
-                    and monotonic() - entry.trusted_at < REVALIDATE_INTERVAL_S
+                    and started - entry.read_at < REVALIDATE_INTERVAL_S
                 ):
                     return entry.value  # type: ignore[no-any-return]
                 raw = path.read_bytes()
@@ -185,10 +192,13 @@ class ParsedFileCache(Generic[T]):
             if entry is not None and entry.digest == digest:
                 value = entry.value
             else:
-                self._entries.pop(path, None)
-                value = self._parse(raw)
-            settled = checked_at - _last_change_ns(stat) >= RACY_WINDOW_NS and self._unchanged(path, signature)
-            self._store(path, _Entry(signature, digest, value, monotonic() if settled else None))
+                try:
+                    value = self._parse(raw)
+                except BaseException:
+                    self._entries.pop(path, None)
+                    raise
+            trusted = checked_at - _last_change_ns(stat) >= RACY_WINDOW_NS and self._unchanged(path, signature)
+            self._publish(path, _Entry(signature, digest, value, read_at=started, trusted=trusted))
             return value  # type: ignore[no-any-return]
 
     def clear(self) -> None:
@@ -202,7 +212,13 @@ class ParsedFileCache(Generic[T]):
         except OSError:
             return False
 
-    def _store(self, path: Path, entry: _Entry) -> None:
+    def _publish(self, path: Path, entry: _Entry) -> None:
+        current = self._entries.get(path)
+        if current is not None and current.read_at > entry.read_at:
+            # A snapshot read later is already published; an older read must
+            # not replace it. The lock serializes loads today, so this only
+            # guards against a future change that lets loads overlap.
+            return
         self._entries.pop(path, None)
         if len(self._entries) >= self._max_entries:
             del self._entries[next(iter(self._entries))]

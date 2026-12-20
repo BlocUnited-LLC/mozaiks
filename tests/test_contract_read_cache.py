@@ -167,6 +167,18 @@ def reads(monkeypatch) -> Counter[str]:
     return counts
 
 
+@pytest.fixture
+def windows_signature(monkeypatch) -> None:
+    """Stat signatures without a change time, as on Windows.
+
+    A same-size rewrite that restores the modification time is then invisible
+    to stat on every platform, so the window and the revalidation bound, not
+    a POSIX change-time tick, decide what a test observes.
+    """
+    monkeypatch.setattr(parsed_file_cache, "_signature", lambda stat: (stat.st_mtime_ns, stat.st_size, stat.st_ino))
+    monkeypatch.setattr(parsed_file_cache, "_last_change_ns", lambda stat: stat.st_mtime_ns)
+
+
 def _rewrite_keeping_timestamps(path: Path, text: str) -> None:
     """Replace a file's bytes in place and put back its exact timestamps."""
     before = path.stat()
@@ -262,7 +274,7 @@ def test_a_file_written_moments_ago_is_reread_until_it_settles(tmp_path, clock, 
     assert reads["contract.json"] == 4
 
 
-def test_cache_eligibility_is_decided_before_the_read(tmp_path, clock, reads):
+def test_cache_eligibility_is_decided_before_the_read(tmp_path, clock, reads, windows_signature):
     """A read just inside the window must not be cached because the parse ended outside it."""
     path = _write(tmp_path / "policy.json", '{"key": "old-key"}', seconds_ago=1)
     clock.wall_ns = time.time_ns()  # the first read starts inside the window
@@ -283,7 +295,9 @@ def test_cache_eligibility_is_decided_before_the_read(tmp_path, clock, reads):
     assert reads["policy.json"] == 2
 
 
-def test_a_timestamp_preserving_rewrite_is_seen_within_the_revalidation_bound(tmp_path, monkeypatch, clock, reads):
+def test_a_timestamp_preserving_rewrite_is_seen_within_the_revalidation_bound(
+    tmp_path, monkeypatch, clock, reads, windows_signature,
+):
     """Old key to new key, same size, timestamps put back: the alias and the vault reference follow."""
     app = _workspace(tmp_path, _contract({"items": "old-key"}), secrets={
         "version": 1,
@@ -314,6 +328,48 @@ def test_a_timestamp_preserving_rewrite_is_seen_within_the_revalidation_bound(tm
         assert collection_name_for_alias("items") == "new-key"
         resolve_secret("SERVICE_KEY", client_factory=vault)
     assert dict(reads) == reads_after_revalidation
+
+
+def test_a_slow_revalidation_cannot_extend_old_bytes_past_the_bound(
+    tmp_path, monkeypatch, clock, reads, windows_signature,
+):
+    """A revalidator reads old bytes, the file is rewritten keeping its timestamps, the revalidator resumes later.
+
+    The trusted lifetime starts when the read starts, so the old bytes are
+    never served 5 s or more after the rewrite, however long the read paused.
+    """
+    path = _write(tmp_path / "contract.json", json.dumps(_contract({"items": "old-key"})))
+    old, new = _contract({"items": "old-key"}), _contract({"items": "new-key"})
+    clock.monotonic_s = 0.0
+    assert load_app_data_contract(contract_path=path) == old  # trusted at t=0
+    counting_read_bytes = Path.read_bytes
+    paused: list[bool] = []
+
+    def read_then_pause(self: Path) -> bytes:
+        raw = counting_read_bytes(self)
+        if self == path and not paused:
+            paused.append(True)
+            _rewrite_keeping_timestamps(path, json.dumps(new))  # t=5, just after the read
+            clock.monotonic_s = 11.0  # the revalidator resumes at t=11
+        return raw
+
+    monkeypatch.setattr(Path, "read_bytes", read_then_pause)
+    clock.monotonic_s = parsed_file_cache.REVALIDATE_INTERVAL_S  # t=5: revalidation is due
+    assert load_app_data_contract(contract_path=path) == old  # the paused read returns what it read
+    for now in (11.0, 12.0, 15.999):  # every moment 5 s or more after the rewrite
+        clock.monotonic_s = now
+        assert load_app_data_contract(contract_path=path) == new, now
+    assert reads["contract.json"] == 3
+
+
+def test_an_older_read_never_replaces_a_newer_published_snapshot(tmp_path):
+    cache: parsed_file_cache.ParsedFileCache[str] = parsed_file_cache.ParsedFileCache(bytes.decode)
+    path = tmp_path / "contract.json"
+    newer = parsed_file_cache._Entry((1, 2, 3), b"new", "newer", read_at=20.0, trusted=True)
+    older = parsed_file_cache._Entry((1, 2, 3), b"old", "older", read_at=10.0, trusted=True)
+    cache._publish(path, newer)
+    cache._publish(path, older)
+    assert cache._entries[path] is newer
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX change time; Windows st_ctime is the creation time")
