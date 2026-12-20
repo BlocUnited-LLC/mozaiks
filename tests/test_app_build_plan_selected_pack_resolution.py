@@ -98,9 +98,12 @@ def test_verified_facade_restores_pack_operations_without_expanding_reviewed_pag
         build_tasks=[], context_variables=context,
     )
     [billing] = [pack for pack in packs if pack["capability_pack_id"] == "billing_portal"]
+    # get_my_subscription (#1325) is a declared Billing facade action of the pack,
+    # so it is restored here; the reviewed page actions below still do not expand.
     assert billing["operations"] == [
-        "list_plans", "get_subscription_status", "get_usage_status", "review_subscription_change",
-        "decide_subscription_change", "start_subscription_checkout", "open_billing_portal",
+        "list_plans", "get_subscription_status", "get_usage_status", "get_my_subscription",
+        "review_subscription_change", "decide_subscription_change", "start_subscription_checkout",
+        "open_billing_portal",
     ]
     assert billing["primary_entities"] == []
     assert billing["primary_pages"] == ["Pricing", "Billing", "Usage"]
