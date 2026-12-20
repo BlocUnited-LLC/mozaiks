@@ -107,6 +107,33 @@ async def test_actual_auto_tool_pins_content_then_prompt_and_owner_gate(selector
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pack_id", ["mozaikspay", "entitlement_dispatch"])
+async def test_disabled_assignment_is_repaired_by_selector_before_design(selector, tmp_path, monkeypatch, pack_id):
+    from tests.test_factory_pack_selection import _enable_managed
+
+    _enable_managed(tmp_path, monkeypatch)
+    assert not workflow_manager.reload_workflow("AppGenerator").get("error")
+    handler, initial = selector
+    bridge = ContextVariablesBridge({
+        **initial.snapshot(),
+        "monetization_enabled": False,
+        "builder_options": {"monetization": {"enabled": True}},
+        "concept_blueprint": {"monetization_intent": {"monetized": True, "subscription_contract_likely": True}},
+    }, authority_policy=initial._authority_policy)
+    bridge._bind_run(("DesignDocs", "host", "chat"), initial._authority_policy)
+    await dispatch(handler, bridge, {"pack_ids": ["content"]}, 1)
+    await dispatch(handler, bridge, {"pack_ids": [pack_id]}, 2)
+    assert bridge.get("pack_selection_outcome") == "revise"
+    assert bridge.get("pack_selection") is None
+    assert "Subscription assignment is disabled" in bridge.get("pack_selection_feedback")
+    assert pack_id in bridge.get("pack_selection_feedback")
+    await dispatch(handler, bridge, {"pack_ids": []}, 3)
+    assert bridge.get("pack_selection_outcome") == "selected"
+    assert detach(bridge.get("pack_selection")) == []
+    assert bridge.get("builder_options")["monetization"]["enabled"] is True
+
+
+@pytest.mark.asyncio
 async def test_invalid_selection_clears_prior_candidate_and_retries_are_bounded(selector):
     handler, bridge = selector
     await dispatch(handler, bridge, {"pack_ids": ["content"]}, 1)

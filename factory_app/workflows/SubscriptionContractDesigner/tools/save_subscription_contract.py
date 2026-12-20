@@ -91,16 +91,12 @@ def _extract_output(context_variables: Any) -> dict[str, Any] | None:
     return raw
 
 
-def _request_changes(context_variables: Any, requested_changes: str | None, *, source: str) -> dict[str, Any]:
-    """Return the turn to the designer with the reason where it can read it.
-
-    Mirrors the review UI's request_changes path so the transition graph, the
-    attempt budget, and the agent's next turn all see one shape. The reason is
-    also returned as `error`: tool-outcome validation logs a rejection only when
-    the payload carries one, and a refusal the log never records is how the
-    DesignDocs guard stayed dead until #708.
-    """
+def _request_changes(
+    context_variables: Any, requested_changes: str | None, *, source: str, owner_edit: bool = False,
+) -> dict[str, Any]:
+    """Keep explicit owner edits separate from bounded automatic repairs."""
     requested_changes = (requested_changes or "").strip() or "Revise the subscription contract."
+    status = "review_changes" if owner_edit else "changes_requested"
     review_response = {
         "action": "request_changes",
         "approved": False,
@@ -108,15 +104,32 @@ def _request_changes(context_variables: Any, requested_changes: str | None, *, s
         "requested_changes": requested_changes,
         "source": source,
     }
+    if not owner_edit:
+        # Preserve just the last owner instruction across consecutive validation failures.
+        previous = _cv_get(context_variables, "subscription_contract_review_response")
+        if isinstance(previous, Mapping):
+            pending = previous.get("owner_requested_changes")
+            if previous.get("action") == "request_changes" and previous.get("source") in (None, "review_ui"):
+                pending = previous.get("requested_changes")
+            if isinstance(pending, str) and pending.strip():
+                review_response["owner_requested_changes"] = pending
+        failure = {
+            "contract_validation": "The plan draft failed subscription contract validation.",
+            "approved_page_inventory": "The plan draft requires pages outside the approved app design.",
+            "concept_monetization_intent": "The plan draft conflicts with the approved subscription requirements.",
+            "included_usage_preservation": "The usage revision changed other reviewed plan terms.",
+            "review_ui": "The designer could not verify the review decision.",
+        }.get(source, "The subscription draft needs correction.")
+        _cv_set(context_variables, "subscription_contract_failure_feedback", failure)
     _cv_set(context_variables, "subscription_contract", None)
     _cv_set(context_variables, "subscription_contract_files", [])
-    _cv_set(context_variables, "subscription_contract_review_status", "changes_requested")
+    _cv_set(context_variables, "subscription_contract_review_status", status)
     _cv_set(context_variables, "subscription_contract_review_response", review_response)
     return {
         "success": False,
-        "review_status": "changes_requested",
+        "review_status": status,
         "requested_changes": requested_changes,
-        "error": requested_changes,
+        **({} if owner_edit else {"error": requested_changes}),
         "message": (
             "Subscription contract changes were requested. Revise the "
             "structured output before downstream generation."
@@ -697,6 +710,7 @@ def normalize_subscription_contract(output: dict[str, Any], context_variables: A
 async def save_subscription_contract(
     context_variables: Annotated[Any | None, "Runtime context with structured output"] = None,
 ) -> dict[str, Any]:
+    _cv_set(context_variables, "subscription_contract_failure_feedback", "")
     output = _extract_output(context_variables)
     if context_variables is None or not isinstance(output, dict):
         # Without a declared review_status the outcome validator discards the
@@ -826,6 +840,10 @@ async def save_subscription_contract(
             raise
         else:
             review_response = dict(response) if isinstance(response, dict) else {"response": response}
+            edit_action = (
+                review_response.get("action") == "request_changes"
+                and review_response.get("approved") is False
+            )
             if customer_ai_usage and review_response.get("customer_ai_usage_choice") == "included":
                 _cv_set(
                     context_variables, _INCLUDED_USAGE_BASELINE,
@@ -835,18 +853,19 @@ async def save_subscription_contract(
                     context_variables,
                     "Include customer AI usage in the plan without a metered AI wallet. "
                     "Keep unrelated pricing and entitlements unchanged.",
-                    source="review_ui",
+                    source="review_ui", owner_edit=edit_action,
                 )
             if not _approved_review_response(response):
-                if (
-                    included_usage_baseline is not None
-                    and review_response.get("action") == "request_changes"
+                explicit_edit = (
+                    edit_action
                     and isinstance(review_response.get("requested_changes"), str)
                     and review_response["requested_changes"].strip()
-                ):
+                )
+                if included_usage_baseline is not None and explicit_edit:
                     _cv_set(context_variables, _INCLUDED_USAGE_BASELINE, None)
                 result = _request_changes(
                     context_variables, _review_change_request(response), source="review_ui",
+                    owner_edit=bool(explicit_edit),
                 )
                 # Keep the user's full response, not only the extracted request.
                 _cv_set(context_variables, "subscription_contract_review_response", review_response)

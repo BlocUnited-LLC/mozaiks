@@ -114,7 +114,16 @@ def catalog_pack_sources(root: Path | None, *, pack_ids: set[str] | None = None)
     return rows
 
 
-def available_pack_rows(context: Any, *, pack_ids: set[str] | None = None) -> dict[str, dict[str, Any]]:
+def _writes_subscriptions(root: Path, source: Mapping[str, Any]) -> bool:
+    return any(
+        "subscription_write_path" in (contract.get("provides_capabilities") or [])
+        for contract in load_contract_descriptors(root, source)
+    )
+
+
+def available_pack_rows(
+    context: Any, *, pack_ids: set[str] | None = None, exclude_assignment_writers: bool = False,
+) -> dict[str, dict[str, Any]]:
     """Read verified shipped packs and operator-enabled offerings, never caller paths."""
     result: dict[str, dict[str, Any]] = {}
     for pack_id, row in sorted(catalog_pack_sources(resolve_factory_app_root(), pack_ids=pack_ids).items()):
@@ -123,12 +132,28 @@ def available_pack_rows(context: Any, *, pack_ids: set[str] | None = None) -> di
         verified = verified_pack_selection(row, context_variables=context)
         if verified is None or verified["pack_id"] != pack_id:
             raise PackIntegrityError(f"Available pack {pack_id!r} has no verified source")
-        source = load_build_context(Path(verified["source_path"]) / "context.yaml")
+        root = Path(verified["source_path"])
+        source = load_build_context(root / "context.yaml")
         if (source.get("pack") or {}).get("status", "active") != "active":
+            continue
+        if exclude_assignment_writers and _writes_subscriptions(root, source):
             continue
         result[pack_id] = {**row, "capability_source": verified["capability_source"],
                            "version": verified["version"], "digest": verified["digest"]}
     return result
+
+
+def design_assignment_error(context: Any, writers: Mapping[str, str]) -> str | None:
+    """Owner interest can start plan review but cannot enable assignment providers."""
+    if writers and context.get("monetization_enabled") is not True:
+        return (
+            f"Subscription assignment is disabled for this build. Remove {sorted(writers)} "
+            "and select only packs for the app's other features. Use [] if none apply. "
+            "Plan review is separate from subscription assignment."
+        )
+    if len(writers) > 1:
+        return f"Select exactly one subscription assignment writer from {sorted(writers)} before owner review."
+    return None
 
 
 def pin_pack_choices(context: Any, pack_ids: list[str]) -> list[dict[str, str]]:
@@ -146,6 +171,10 @@ def pin_pack_choices(context: Any, pack_ids: list[str]) -> list[dict[str, str]]:
     entries = verified_selected_pack_sources(
         [available[pack_id] for pack_id in pack_ids], context_variables=context,
     )
+    if context.get("workflow_name") == "DesignDocs":
+        error = design_assignment_error(context, _assignment_writers(entries))
+        if error:
+            raise ValueError(error)
     return [ReviewedPackIdentity.model_validate({key: entry[key] for key in
         ("pack_id", "version", "digest")}).model_dump() for entry in entries]
 
@@ -278,16 +307,19 @@ class PhysicalPackContext:
         return self._context.get(key, default)
 
 
+def _assignment_writers(entries: list[dict[str, Any]]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for entry in entries:
+        root = Path(entry["source_path"])
+        if _writes_subscriptions(root, load_build_context(root / "context.yaml")):
+            result[entry["pack_id"]] = entry["capability_source"]
+    return result
+
+
 def subscription_assignment_writers(context: Any, *, rows: list[dict[str, Any]] | None = None) -> dict[str, str]:
     """Classify assignment writers from verified contracts, never inline plan claims."""
     selected = selected_pack_rows(context) if rows is None else rows
-    result: dict[str, str] = {}
-    for entry in verified_selected_pack_sources(selected, context_variables=context):
-        root = Path(entry["source_path"])
-        contracts = load_contract_descriptors(root, load_build_context(root / "context.yaml"))
-        if any("subscription_write_path" in (contract.get("provides_capabilities") or []) for contract in contracts):
-            result[entry["pack_id"]] = entry["capability_source"]
-    return result
+    return _assignment_writers(verified_selected_pack_sources(selected, context_variables=context))
 
 
 def validate_subscription_write_path(context: Any, contract: Any, *, rows: list[dict[str, Any]] | None = None) -> dict[str, str]:

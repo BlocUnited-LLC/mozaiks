@@ -4752,6 +4752,8 @@ async def _app_contract_revision_inputs(source: BuildRecord, *, user_id: str, bu
 async def _failed_workflow_retry_contribution(
     body: WorkflowTriggerRequest, *, principal: UserPrincipal, app_id: str, user_id: str,
 ) -> TriggerRoutingContribution:
+    from pydantic import JsonValue
+
     from mozaiksai.core.multitenant import build_app_scope_filter
     from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER, validate_context_for_workflow
 
@@ -4765,7 +4767,7 @@ async def _failed_workflow_retry_contribution(
         {"_id": body.source_chat_id, "user_id": user_id, "workflow_name": body.workflow_id,
          **build_app_scope_filter(app_id)},
         {"status": 1, "run_build_binding": 1, "saved_genesis_review": 1, "trigger_meta": 1, "change_request_id": 1,
-         "revision_id": 1, "coding_participation": 1, "workflow_name": 1, "created_at": 1,
+         "revision_id": 1, "coding_participation": 1, "builder_options": 1, "workflow_name": 1, "created_at": 1,
          "session_router_session_id": 1, "journey_position": 1, "journey_key": 1,
          "journey_instance_id": 1, "journey_total_steps": 1, "journey_parent_chat_id": 1, "artifact_version_id": 1,
          "refinement_request_meta": 1, "revision_source_artifact_version_id": 1, "workflow_bundle_artifact_version_id": 1,
@@ -4792,6 +4794,10 @@ async def _failed_workflow_retry_contribution(
             seed["coding_participation"] = TypeAdapter(Literal["guided", "autonomous"]).validate_python(
                 source["coding_participation"],
             )
+        if source.get("builder_options") is not None:
+            seed["builder_options"] = TypeAdapter(
+                dict[str, JsonValue], config=ConfigDict(strict=True, allow_inf_nan=False, hide_input_in_errors=True),
+            ).validate_python(source["builder_options"])
         return TriggerRoutingContribution(
             workflow_id=body.workflow_id, journey_id=trigger_meta.get("journey_id"),
             context_seed=validate_context_for_workflow(body.workflow_id, seed),
