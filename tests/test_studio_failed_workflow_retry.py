@@ -799,12 +799,14 @@ async def test_app_contract_retry_rebuilds_selected_design_inputs_from_verified_
 
 @pytest.mark.asyncio
 async def test_refinement_retry_uses_saved_request_and_baseline_with_fresh_execution_state(retry):
+    retry.source["builder_options"] = {"monetization": {"enabled": True}}
     before = deepcopy(retry.pm._default._docs)
     result = await launch(retry)
     fresh = retry.pm._default._docs[result["chat_id"]]
     assert result["chat_id"] not in before
     assert result["journey_id"] == "app_revision"
     assert fresh["run_build_binding"] == BINDING
+    assert "builder_options" not in fresh
     assert fresh["build_mode"] == "revision"
     assert fresh["refinement_request"] == REQUEST
     assert fresh["revision_scope"] == "patch"
@@ -866,10 +868,24 @@ async def test_refinement_retry_uses_saved_request_and_baseline_with_fresh_execu
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("participation", ["autonomous", "guided", None])
-async def test_genesis_retry_does_not_inherit_refinement_or_failed_output(retry, monkeypatch, participation):
+@pytest.mark.parametrize(("workflow", "participation", "options"), [
+    ("AppGenerator", "autonomous", None),
+    ("AppGenerator", "guided", {}),
+    ("AppGenerator", None, None),
+    ("DesignDocs", "guided", {
+        "monetization": {"enabled": True, "mode": "auto", "revenue_model": "auto"},
+        "provider_backed_capabilities": [{"intent_id": "monetization", "surfaces": ["pricing", "checkout"]}],
+    }),
+])
+async def test_genesis_retry_does_not_inherit_refinement_or_failed_output(
+    retry, monkeypatch, workflow, participation, options,
+):
     retry.source["run_build_binding"]["phase"] = "genesis"
+    retry.source["workflow_name"] = workflow
     retry.source["build_mode"] = "initial"
+    retry.source["monetization_enabled"] = True
+    if options is not None:
+        retry.source["builder_options"] = deepcopy(options)
     retry.source.pop("change_request_id")
     retry.source["trigger_meta"] = {"trigger_source": "transition", "journey_id": "build"}
     if participation is not None:
@@ -887,31 +903,55 @@ async def test_genesis_retry_does_not_inherit_refinement_or_failed_output(retry,
 
     monkeypatch.setattr(retry.pm._default, "find_one", projected_find_one)
     before = deepcopy(retry.source)
-    result = await launch(retry)
+    result = await launch(retry, workflow_id=workflow)
     fresh = retry.pm._default._docs[result["chat_id"]]
     assert fresh["run_build_binding"]["phase"] == "genesis"
     assert result["journey_id"] == fresh["trigger_meta"]["journey_id"] == "build"
     assert "build_mode" not in fresh and "refinement_request" not in fresh and "generated_files" not in fresh
     assert fresh.get("coding_participation") == participation
+    assert fresh.get("builder_options") == options
+    assert "monetization_enabled" not in fresh
     assert retry.source == before
     # A later failed retry carries the same user decision, never failed output.
     fresh.update(status=2, generated_files={"bad.py": "failed again"}, app_plan_attempts=3)
     retry.record["active_chat_id"] = result["chat_id"]
-    second = await launch(retry, source_chat_id=result["chat_id"])
+    second = await launch(retry, workflow_id=workflow, source_chat_id=result["chat_id"])
     next_session = retry.pm._default._docs[second["chat_id"]]
     assert next_session.get("coding_participation") == participation
+    assert next_session.get("builder_options") == options
+    assert "monetization_enabled" not in next_session
     assert "generated_files" not in next_session and "app_plan_attempts" not in next_session
     retry.store.get_change_request.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("participation", ["anything", True, {"mode": "autonomous"}])
-async def test_genesis_retry_rejects_corrupt_saved_participation(retry, participation):
+@pytest.mark.parametrize(("field", "value"), [
+    ("coding_participation", "anything"),
+    ("coding_participation", True),
+    ("coding_participation", {"mode": "autonomous"}),
+    ("builder_options", True),
+    ("builder_options", "enabled"),
+    ("builder_options", []),
+    ("builder_options", {"malformed": [b"binary"]}),
+    ("builder_options", {"malformed": float("inf")}),
+])
+async def test_genesis_retry_rejects_corrupt_saved_choices(retry, field, value):
     retry.source["run_build_binding"]["phase"] = "genesis"
-    retry.source["coding_participation"] = participation
+    retry.source[field] = value
     before = deepcopy(retry.pm._default._docs)
     with pytest.raises(HTTPException) as error:
         await launch(retry)
+    assert error.value.status_code == 400
+    assert retry.pm._default._docs == before
+
+
+@pytest.mark.asyncio
+async def test_genesis_retry_cannot_replace_saved_builder_options(retry):
+    retry.source["run_build_binding"]["phase"] = "genesis"
+    retry.source["builder_options"] = {}
+    before = deepcopy(retry.pm._default._docs)
+    with pytest.raises(HTTPException) as error:
+        await launch(retry, context_variables={"builder_options": {"monetization": {"enabled": True}}})
     assert error.value.status_code == 400
     assert retry.pm._default._docs == before
 

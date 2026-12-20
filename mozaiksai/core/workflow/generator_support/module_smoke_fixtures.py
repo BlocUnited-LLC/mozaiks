@@ -8,7 +8,7 @@ import re
 from collections.abc import Iterator, Mapping
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, NamedTuple, Self
 
 import yaml
 from jsonschema import Draft7Validator
@@ -18,6 +18,7 @@ from mozaiksai.core.runtime.app.auth_contract import AppAuthContract
 from mozaiksai.core.runtime.composition.schema_validation import validate_json_schema
 from mozaiksai.core.runtime.persistence.collection_writes import (
     EXPECTED_UPDATED_AT,
+    generated_lookup_id,
     versioned_record_target,
 )
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
@@ -245,12 +246,20 @@ def _compatible(source: Mapping[str, Any], destination: Mapping[str, Any]) -> No
         raise ValueError("smoke fixture reference enum does not fit its input field")
 
 
-_Response = tuple[Mapping[str, Any], str | None]
+class _VersionSource(NamedTuple):
+    module: str
+    collection: str
+    key: str
+
+
+_Response = tuple[Mapping[str, Any], _VersionSource | None]
+_Mutation = tuple[_VersionSource, str]
 
 
 def _validate_params(
     params: list[SmokeFixtureParam], schema: Mapping[str, Any],
     responses: Mapping[str, _Response], record_fields: Mapping[str, Mapping[str, Any]],
+    mutation: _Mutation | None,
 ) -> None:
     import_closed_contract_schema(dict(schema))
     if schema.get("type") != "object":
@@ -267,8 +276,13 @@ def _validate_params(
         elif param.source == "response":
             if param.step_id is None or param.step_id not in responses:
                 raise ValueError("smoke fixture response must reference an earlier setup step; forward references and cycles are forbidden")
-            response, key = responses[param.step_id]
-            _compatible(_schema_at(response, param.response_path or [], key if param.field == EXPECTED_UPDATED_AT else None), destination)
+            response, source = responses[param.step_id]
+            timestamp_key = None
+            if source and mutation and param.field == mutation[1]:
+                if source != mutation[0]:
+                    raise ValueError("smoke fixture timestamp must reference the same collection")
+                timestamp_key = source.key
+            _compatible(_schema_at(response, param.response_path or [], timestamp_key), destination)
         elif param.source == "record":
             if param.record_field is None or param.record_field not in record_fields:
                 raise ValueError("smoke fixture record source requires a declared field of the canonical get/update/delete target")
@@ -472,15 +486,15 @@ def validate_module_fixture_record_identities(
 
 def _validate_version_source(
     params: list[SmokeFixtureParam], owner: str, action: Mapping[str, Any],
-    keys: Mapping[tuple[str, str], str] | None,
+    keys: Mapping[tuple[str, str], _Mutation] | None,
 ) -> None:
-    if not keys or EXPECTED_UPDATED_AT not in (action.get("input_schema", {}).get("required") or ()):
+    mutation = (keys or {}).get((owner, action["id"]))
+    if mutation is None:
         return
-    key = keys.get((owner, action["id"]))
-    if key is None:
-        return
+    source, version = mutation
+    key = source.key
     fields = {p.field: p for p in params}
-    identity, stamp = fields.get(key), fields.get(EXPECTED_UPDATED_AT)
+    identity, stamp = fields.get(key), fields.get(version)
     if identity and stamp and identity.source == stamp.source:
         if (identity.source == "record" and identity.record_field == key and stamp.record_field == "updated_at"):
             return
@@ -488,14 +502,14 @@ def _validate_version_source(
         if (identity.source == "response" and identity.step_id == stamp.step_id and path and path[-1] == key
                 and stamp.response_path == [*path[:-1], "updated_at"]):
             return
-    raise ValueError(f"{owner}/{action['id']}: bind {EXPECTED_UPDATED_AT} to the same record as {key}")
+    raise ValueError(f"{owner}/{action['id']}: bind {version} to the same record as {key}")
 
 
 def _validate_fixture(
     module: str, fixture: ModuleSmokeFixture, modules: Mapping[str, Mapping[str, Any]],
     grants: Mapping[str, set[str]], scopes: set[str], record_target: _RecordTarget | None,
-    version_keys: Mapping[tuple[str, str], str] | None = None,
-    mutation_keys: Mapping[tuple[str, str], str] | None = None,
+    version_keys: Mapping[tuple[str, str], _VersionSource] | None = None,
+    mutation_keys: Mapping[tuple[str, str], _Mutation] | None = None,
 ) -> None:
     target = _action(modules, module, fixture.action)
     _validate_roles(fixture.roles, target, grants, scopes)
@@ -504,12 +518,14 @@ def _validate_fixture(
     for step in fixture.setup:
         action = _action(modules, step.module, step.action)
         _validate_roles(step.roles, action, grants, scopes)
-        _validate_params(step.params, action.get("input_schema", {}), responses, setup_fields)
+        _validate_params(step.params, action.get("input_schema", {}), responses, setup_fields,
+                         (mutation_keys or {}).get((step.module, step.action)))
         _validate_version_source(step.params, step.module, action, mutation_keys)
         output = action.get("output_schema", {})
         Draft7Validator.check_schema(output)
         responses[step.id] = output, (version_keys or {}).get((step.module, step.action))
-    _validate_params(fixture.params, target.get("input_schema", {}), responses, record_target[0] if record_target else {})
+    _validate_params(fixture.params, target.get("input_schema", {}), responses, record_target[0] if record_target else {},
+                     (mutation_keys or {}).get((module, fixture.action)))
     _validate_version_source(fixture.params, module, target, mutation_keys)
     if record_target:
         fixture_record_identity(fixture, collection=record_target[1], operation=record_target[2])
@@ -640,25 +656,34 @@ def load_module_smoke_fixtures(files: Mapping[str, str | bytes]) -> dict[tuple[s
         grants = {role.id: set(role.permissions) for role in auth.authorization.roles}
         scopes = set(auth.frontend.default_scopes)
     records = _record_targets(json.loads(files["data/contract.json"])) if "data/contract.json" in files else {}
-    mutation_keys: dict[tuple[str, str], str] = {}
-    version_keys: dict[tuple[str, str], str] = {}
+    mutation_keys: dict[tuple[str, str], _Mutation] = {}
+    version_keys: dict[tuple[str, str], _VersionSource] = {}
     for (module, read), (_, collection, operation) in records.items():
         if operation != "get" or not collection.get("entity"):
             continue
         target = versioned_record_target([collection], [f["name"] for f in collection.get("fields") or []])
         if target is None:
             continue
-        _, key = target
-        version_keys[module, read] = key
+        source = _VersionSource(module, *target)
+        key = source.key
+        version_keys[module, read] = source
         for op in ("create", "update"):
-            version_keys[module, canonical_write_action_id(collection["entity"], op)] = key
+            version_keys[module, canonical_write_action_id(collection["entity"], op)] = source
         for action in modules.get(module, {}).get("actions", []):
             required = action.get("input_schema", {}).get("required") or ()
-            if key in required and EXPECTED_UPDATED_AT in required:
-                identity = module, action["id"]
-                if identity in mutation_keys and mutation_keys[identity] != key:
-                    raise ValueError(f"{module}/{action['id']}: ambiguous record version target")
-                mutation_keys[identity] = key
+            if key not in required:
+                continue
+            if EXPECTED_UPDATED_AT in required:
+                stamp = EXPECTED_UPDATED_AT
+            elif "updated_at" in required and key == generated_lookup_id(collection):
+                # A custom decision may take the storage timestamp directly.
+                stamp = "updated_at"
+            else:
+                continue
+            identity = module, action["id"]
+            if identity in mutation_keys and mutation_keys[identity] != (source, stamp):
+                raise ValueError(f"{module}/{action['id']}: ambiguous record version target")
+            mutation_keys[identity] = (source, stamp)
     result = {}
     for path in sorted(paths):
         content = files[path]

@@ -41,7 +41,7 @@ selector = handoff.selector
 def test_revision_catalog_matches_offerings_to_new_behavior(monkeypatch, mode, expected):
     hook = hook_selected_pack_design_context
     available = {"messaging": {"capabilities": [{"capability_id": "messaging.inbox"}]}}
-    monkeypatch.setattr(hook, "available_pack_rows", lambda _: available)
+    monkeypatch.setattr(hook, "available_pack_rows", lambda _, **kwargs: available)
     agent = SimpleNamespace(name="DesignPackSelectionAgent", context_variables={"build_mode": mode}, system_message="")
     agent.update_system_message = lambda message: setattr(agent, "system_message", message)
     hook.inject_pack_selection_context(agent, [])
@@ -77,7 +77,7 @@ def test_only_a_new_subscription_contract_gets_the_billing_recipe(
     monkeypatch, monetized, subscription, brownfield, mode, recommended,
 ):
     hook = hook_selected_pack_design_context
-    monkeypatch.setattr(hook, "available_pack_rows", lambda _: {"mozaikspay": {}})
+    monkeypatch.setattr(hook, "available_pack_rows", lambda _, **kwargs: {"mozaikspay": {}})
     context = inventory._context(monetized=monetized, subscription=subscription, brownfield=brownfield)
     context.set("build_mode", mode)
     agent = SimpleNamespace(name="DesignPackSelectionAgent", context_variables=context, system_message="")
@@ -90,7 +90,7 @@ def test_only_a_new_subscription_contract_gets_the_billing_recipe(
 @pytest.mark.parametrize("domains", [None, {"invalid": {"pack_recipe": {"pack_id": "social"}}}])
 def test_incomplete_recipe_cannot_hide_a_verified_offering(monkeypatch, domains):
     hook = hook_selected_pack_design_context
-    monkeypatch.setattr(hook, "available_pack_rows", lambda _: {"social": {"capability_source": "generated_module"}})
+    monkeypatch.setattr(hook, "available_pack_rows", lambda _, **kwargs: {"social": {"capability_source": "generated_module"}})
     monkeypatch.setattr(hook, "load_catalog", lambda _: {"domains": domains})
     agent = SimpleNamespace(name="DesignPackSelectionAgent", context_variables={}, system_message="")
     agent.update_system_message = lambda message: setattr(agent, "system_message", message)
@@ -142,8 +142,10 @@ def test_recipe_reaches_registered_selector_and_reviewed_app_plan(
         section = system.split("[AVAILABLE PACK CATALOG]", 1)[1]
         rows = json.loads(next(line for line in section.splitlines() if line.startswith("[{")))
         ids = {row["pack_id"] for row in rows}
-        assert ("mozaikspay" in ids) == managed
+        assert ("mozaikspay" in ids) == (managed and monetized)
         if not monetized:
+            assert "entitlement_dispatch" not in ids
+            assert "Subscription assignment is disabled" in section
             assert all("saas" not in row.get("app_recipes", {}) for row in rows)
         recommendations = {row["pack_id"]: row["app_recipes"][domain] for row in rows
                            if domain in row.get("app_recipes", {})}

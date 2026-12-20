@@ -155,6 +155,18 @@ This page is linked from other pages and is not listed in the menu.
 
 ## Branding and customer subscriptions
 
+Branding shows the selected validated build’s saved identity, color swatches,
+font names for each role and image previews. Studio
+creates thumbnails from bounded PNG, JPEG or WebP images embedded in the theme
+or stored in that build’s `brand/assets/` directory. It never fetches external
+images or fonts for the preview.
+
+Before the first build produces a bundle, the owner can see a read-only
+**Look & feel** preview when a single current ThemeCapture summary matches the
+owner, target app, registry, run and source chat, and its manifest verifies.
+A pending edit or a bundle awaiting validation keeps its existing state.
+This preview cannot start an edit or stand in for a validated build.
+
 Branding's **Edit branding** and Subscription's **Edit subscription** use the
 existing Factory refinement entry. `/apps/:appId/billing` remains the Subscription
 URL. The plans shown there are **plans in the selected build**, including a
