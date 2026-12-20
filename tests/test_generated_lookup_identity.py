@@ -45,6 +45,22 @@ def contract(row):
     return {"surfaces": [{"surface_kind": "module", "surface_id": "desk", "collections": [row]}]}
 
 
+def test_security_reach_resolves_storage_and_entity_names_with_generated_ids():
+    from factory_app.workflows.SecurityReadiness.tools.module_data_reach import (
+        APP_WIDE,
+        OWNED,
+        _ContractCollections,
+    )
+
+    row = collection()
+    for tenancy, owner, reach in (("app_wide", None, APP_WIDE), ("per_user", "user_id", OWNED)):
+        row.update(tenancy=tenancy, owner_field=owner)
+        if owner:
+            row["fields"].append({"name": owner, "type": "string", "required": True})
+        bindings = _ContractCollections(contract(row))
+        assert bindings.binding("desk", "pairs") == bindings.binding("desk", "EditorialPair") == reach
+
+
 @pytest.mark.asyncio
 async def test_mongo_lookup_id_matches_both_selectors_without_mutating_inputs():
     row = collection()
