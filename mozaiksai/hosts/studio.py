@@ -233,6 +233,7 @@ from mozaiksai.hosts.source_path_policy import (
     authorize_http_workflow_source_paths,
     require_http_local_source_mode,
 )
+from mozaiksai.hosts.studio_branding import captured_brand, preview_images
 from mozaiksai.hosts.studio_documents import (
     ProjectDocumentDescriptor,
     ProjectDocumentInput,
@@ -3091,12 +3092,19 @@ async def get_dashboard_app_branding(
     version, resume = await _settings_build_context(record, kind="branding", dashboard_app_id=dashboard_app_id)
     result = {"dashboard_app_id": dashboard_app_id, "app_name": record.get("name") or record["app_id"], **({"resume": resume} if resume else {})}
     if version is None:
+        if not resume and (record.get("current_build_run") or {}).get("phase") == "genesis":
+            captured = await captured_brand(record, get_artifact_store())
+            if captured:
+                return {**result, "status": "no_build", "theme": captured,
+                        "preview_images": await to_thread(preview_images, captured)}
         return {**result, "status": "edit_" + resume["status"] if resume else "no_build"}
     if version.validation_status != ArtifactValidationStatus.PASSED or version.app_validation_status != "passed":
         return {**result, "status": "validation_required"}
+    archive = await _verified_app_bundle(version)
+    theme = _theme_from_archive(archive)
     return {
         **result, "status": "configured", "artifact_version_id": version.id,
-        "theme": await _saved_parent_theme(version),
+        "theme": theme, "preview_images": await to_thread(preview_images, theme, partial(_app_bundle_entries, archive)),
         **await _settings_refinement_projection(record, version, kind="branding", dashboard_app_id=dashboard_app_id),
     }
 
@@ -3485,7 +3493,11 @@ def _app_bundle_entries(zip_source: bytes, paths: set[str]) -> dict[str, bytes]:
 
 async def _saved_parent_theme(version) -> dict[str, Any]:
     """Get visual context from the same verified app archive the owner selected."""
-    entries = _app_bundle_entries(await _verified_app_bundle(version), {APP_THEME_PATH})
+    return _theme_from_archive(await _verified_app_bundle(version))
+
+
+def _theme_from_archive(archive: bytes) -> dict[str, Any]:
+    entries = _app_bundle_entries(archive, {APP_THEME_PATH})
     if APP_THEME_PATH not in entries:
         return {}
     try:
