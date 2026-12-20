@@ -335,8 +335,8 @@ def test_a_slow_revalidation_cannot_extend_old_bytes_past_the_bound(
 ):
     """A revalidator reads old bytes, the file is rewritten keeping its timestamps, the revalidator resumes later.
 
-    The trusted lifetime starts when the read starts, so the old bytes are
-    never served 5 s or more after the rewrite, however long the read paused.
+    No call returns bytes whose read started more than 5 s before it returns:
+    the resumed call reads again rather than return what it read at t=5.
     """
     path = _write(tmp_path / "contract.json", json.dumps(_contract({"items": "old-key"})))
     old, new = _contract({"items": "old-key"}), _contract({"items": "new-key"})
@@ -355,11 +355,77 @@ def test_a_slow_revalidation_cannot_extend_old_bytes_past_the_bound(
 
     monkeypatch.setattr(Path, "read_bytes", read_then_pause)
     clock.monotonic_s = parsed_file_cache.REVALIDATE_INTERVAL_S  # t=5: revalidation is due
-    assert load_app_data_contract(contract_path=path) == old  # the paused read returns what it read
-    for now in (11.0, 12.0, 15.999):  # every moment 5 s or more after the rewrite
+    # The resumed call returns at t=11, 6 s after its read began: it must read again.
+    assert load_app_data_contract(contract_path=path) == new
+    for now in (12.0, 15.999):
+        clock.monotonic_s = now
+        assert load_app_data_contract(contract_path=path) == new, now
+    assert reads["contract.json"] == 3  # t=0, the paused read at t=5, the re-read at t=11
+
+
+def test_bytes_are_dated_from_the_read_start_not_the_parse_end(
+    tmp_path, monkeypatch, clock, reads, windows_signature,
+):
+    """A 4 s read is returned, inside the bound, but its bytes expire 5 s after the read began."""
+    path = _write(tmp_path / "contract.json", json.dumps(_contract({"items": "old-key"})))
+    old, new = _contract({"items": "old-key"}), _contract({"items": "new-key"})
+    clock.monotonic_s = 0.0
+    assert load_app_data_contract(contract_path=path) == old
+    counting_read_bytes = Path.read_bytes
+    slowed: list[bool] = []
+
+    def four_second_read(self: Path) -> bytes:
+        raw = counting_read_bytes(self)
+        if self == path and not slowed:
+            slowed.append(True)
+            _rewrite_keeping_timestamps(path, json.dumps(new))
+            clock.monotonic_s += 4.0
+        return raw
+
+    monkeypatch.setattr(Path, "read_bytes", four_second_read)
+    clock.monotonic_s = 5.0
+    assert load_app_data_contract(contract_path=path) == old  # read at 5, returned at 9
+    for now in (10.5, 13.9):  # 5.5 s and 8.9 s after that read began
         clock.monotonic_s = now
         assert load_app_data_contract(contract_path=path) == new, now
     assert reads["contract.json"] == 3
+
+
+def test_reads_slower_than_the_bound_retry_then_return_the_freshest_uncached(
+    tmp_path, monkeypatch, clock, reads, windows_signature,
+):
+    """When every attempt outlasts the interval, the last read is returned and not cached."""
+    path = _write(tmp_path / "policy.json", '{"key": "v0"}')
+    counting_read_bytes = Path.read_bytes
+    slow = SimpleNamespace(on=True, version=0)
+
+    def slow_read(self: Path) -> bytes:
+        raw = counting_read_bytes(self)
+        if self == path and slow.on:
+            # This read takes longer than the interval, and the file moves on meanwhile.
+            clock.monotonic_s += parsed_file_cache.REVALIDATE_INTERVAL_S + 1
+            slow.version += 1
+            _rewrite_keeping_timestamps(path, f'{{"key": "v{slow.version}"}}')
+        return raw
+
+    monkeypatch.setattr(Path, "read_bytes", slow_read)
+    parses: list[bytes] = []
+
+    def parse(raw: bytes) -> Any:
+        parses.append(raw)
+        return parsed_file_cache.freeze_json(json.loads(raw))
+
+    cache = parsed_file_cache.ParsedFileCache(parse)
+    attempts = parsed_file_cache._MAX_READ_ATTEMPTS
+    assert cache.load(path) == {"key": f"v{attempts - 1}"}  # the last, freshest read
+    assert reads["policy.json"] == attempts
+    assert path not in cache._entries  # the exception is never cached
+
+    slow.on = False
+    assert cache.load(path) == {"key": f"v{attempts}"}  # re-read: nothing was cached
+    assert cache.load(path) == {"key": f"v{attempts}"}  # a timely read is cached as usual
+    assert reads["policy.json"] == attempts + 1
+    assert len(parses) == attempts + 1
 
 
 def test_an_older_read_never_replaces_a_newer_published_snapshot(tmp_path):

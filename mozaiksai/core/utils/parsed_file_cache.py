@@ -18,13 +18,17 @@ therefore seen on the next call. Two rules close the remaining gaps:
   and size, so a recently changed file is re-read and re-hashed on every call
   until it settles, and a file that changes while it is being read is never
   published.
-- A trusted entry expires ``REVALIDATE_INTERVAL_S`` seconds after the start
-  of the load that read its bytes (not after the parse); it is then re-read,
-  its content hash compared, and re-parsed only if the bytes differ. This
-  bounds the one change a signature cannot see: a same-size rewrite that puts
-  back the previous modification time, on a platform without a change time
-  (Windows). Bytes read before such a rewrite are served for at most that
-  interval after the rewrite, however long the read or parse took.
+- No call returns bytes whose read started more than ``REVALIDATE_INTERVAL_S``
+  seconds before it returns. A trusted entry expires that long after the
+  start of the load that read it; it is then re-read, its content hash
+  compared, and re-parsed only if the bytes differ. A load whose own read and
+  parse outlast the interval reads again instead of returning, up to
+  ``_MAX_READ_ATTEMPTS`` times. This bounds the one change a signature cannot
+  see: a same-size rewrite that puts back the previous modification time, on
+  a platform without a change time (Windows).
+
+  The one exception: when every attempt is slower than the interval, the load
+  returns its last read, the freshest available, and does not cache it.
 
 Sharing. Every caller receives the same cached value, so parse functions build
 it with ``freeze_json``. ``ReadOnlyDict`` and ``ReadOnlyList`` keep existing
@@ -53,6 +57,9 @@ RACY_WINDOW_NS = 2_000_000_000
 
 REVALIDATE_INTERVAL_S = 5.0
 """Longest a timestamp-preserving rewrite can stay unseen without a change time."""
+
+_MAX_READ_ATTEMPTS = 3
+"""Reads one load makes before returning bytes older than the interval, uncached."""
 
 _MAX_ENTRIES = 16
 _POSIX_CHANGE_TIME = os.name == "posix"
@@ -171,34 +178,47 @@ class ParsedFileCache(Generic[T]):
         an uncached read would. A failed parse is never cached.
         """
         with self._lock:
-            started = monotonic()
-            checked_at = time_ns()
-            try:
-                stat = path.stat()
-                signature = _signature(stat)
-                entry = self._entries.get(path)
-                if (
-                    entry is not None
-                    and entry.trusted
-                    and entry.signature == signature
-                    and started - entry.read_at < REVALIDATE_INTERVAL_S
-                ):
-                    return entry.value  # type: ignore[no-any-return]
-                raw = path.read_bytes()
-            except OSError:
-                self._entries.pop(path, None)
-                raise
-            digest = hashlib.sha256(raw).digest()
-            if entry is not None and entry.digest == digest:
-                value = entry.value
-            else:
+            # (digest, value) of the newest bytes seen, so a retry or an
+            # unchanged revalidation reuses the parse instead of repeating it.
+            entry = self._entries.get(path)
+            known = (entry.digest, entry.value) if entry is not None else None
+            for _attempt in range(_MAX_READ_ATTEMPTS):
+                started = monotonic()
+                checked_at = time_ns()
                 try:
-                    value = self._parse(raw)
-                except BaseException:
+                    stat = path.stat()
+                    signature = _signature(stat)
+                    entry = self._entries.get(path)
+                    if (
+                        entry is not None
+                        and entry.trusted
+                        and entry.signature == signature
+                        and started - entry.read_at < REVALIDATE_INTERVAL_S
+                    ):
+                        return entry.value  # type: ignore[no-any-return]
+                    raw = path.read_bytes()
+                except OSError:
                     self._entries.pop(path, None)
                     raise
-            trusted = checked_at - _last_change_ns(stat) >= RACY_WINDOW_NS and self._unchanged(path, signature)
-            self._publish(path, _Entry(signature, digest, value, read_at=started, trusted=trusted))
+                digest = hashlib.sha256(raw).digest()
+                if known is not None and known[0] == digest:
+                    value = known[1]
+                else:
+                    try:
+                        value = self._parse(raw)
+                    except BaseException:
+                        self._entries.pop(path, None)
+                        raise
+                known = (digest, value)
+                if monotonic() - started > REVALIDATE_INTERVAL_S:
+                    # These bytes may have changed since the read began; a
+                    # returned value never outlives the interval. Read again.
+                    continue
+                trusted = checked_at - _last_change_ns(stat) >= RACY_WINDOW_NS and self._unchanged(path, signature)
+                self._publish(path, _Entry(signature, digest, value, read_at=started, trusted=trusted))
+                return value  # type: ignore[no-any-return]
+            # Every read outlasted the interval: the last is the freshest there
+            # is. Return it without caching it.
             return value  # type: ignore[no-any-return]
 
     def clear(self) -> None:
