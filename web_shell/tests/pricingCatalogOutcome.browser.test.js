@@ -68,9 +68,50 @@ const bundle = build({
   }],
 }).then((result) => result.outputFiles[0].text);
 
-const html = (head = '') => `<!doctype html><html><head><meta charset="utf-8">
+// The real workflow hook (useWorkflowStart) under a real BrowserRouter: only the
+// network adapter and the shell context are stand-ins, so the hook's own
+// navigation and error handling run as they do in the app.
+const realHookBundle = build({
+  stdin: {
+    contents: `
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import { BrowserRouter } from 'react-router-dom';
+      import { PageRenderer } from ${ui('page-renderer/index.js')};
+      let current;
+      window.mount = (name, props) => {
+        current?.unmount();
+        current = createRoot(document.getElementById('root'));
+        current.render(React.createElement(BrowserRouter, null, React.createElement(PageRenderer, props)));
+      };
+    `,
+    resolveDir: shell,
+    loader: 'jsx',
+  },
+  bundle: true,
+  write: false,
+  format: 'esm',
+  jsx: 'automatic',
+  loader: { '.js': 'jsx', '.png': 'dataurl', '.svg': 'dataurl' },
+  nodePaths: [path.join(shell, 'node_modules')],
+  alias: { react: path.join(shell, 'node_modules/react'), 'react-dom': path.join(shell, 'node_modules/react-dom') },
+  define: { 'process.env.NODE_ENV': '"test"', 'import.meta.env': '{}' },
+  plugins: [{
+    name: 'network-and-context-only',
+    setup(builder) {
+      builder.onResolve({ filter: /(?:adapters\/api(?:\.js)?|context\/ChatUIContext(?:\.jsx?)?)$/ }, (args) => ({ path: args.path, namespace: 'boundary' }));
+      builder.onLoad({ filter: /.*/, namespace: 'boundary' }, (args) => ({
+        contents: args.path.includes('ChatUIContext')
+          ? 'export const useChatUI = () => ({ user: { id: "owner" }, config: { appId: "app-1" }, auth: null });'
+          : 'export const authFetch = (url, options = {}) => fetch(url, options);',
+      }));
+    },
+  }],
+}).then((result) => result.outputFiles[0].text);
+
+const html = (head = '', script = '/fixture.js') => `<!doctype html><html><head><meta charset="utf-8">
   <link rel="stylesheet" href="/fixture.css">${head}</head>
-  <body><main id="root"></main><script type="module" src="/fixture.js"></script></body></html>`;
+  <body><main id="root"></main><script type="module" src="${script}"></script></body></html>`;
 
 async function openBrowser(t) {
   const browser = await chromium.launch({ headless: true });
@@ -79,16 +120,17 @@ async function openBrowser(t) {
 }
 
 // Serves the fixture shell; `api(route, url)` answers /api/* and returns true when handled.
-async function fixturePage(browser, { width = 1280, height = 900, head = '', api } = {}) {
+async function fixturePage(browser, { width = 1280, height = 900, head = '', api, realHook = false } = {}) {
   const page = await browser.newPage({ viewport: { width, height } });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === '/fixture.js') return route.fulfill({ contentType: 'text/javascript', body: await bundle });
+    if (url.pathname === '/fixture-real.js') return route.fulfill({ contentType: 'text/javascript', body: await realHookBundle });
     if (url.pathname === '/fixture.css') return route.fulfill({ contentType: 'text/css', body: await styles });
     if (url.pathname.startsWith('/api/') && api && await api(route, url)) return undefined;
-    return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html(head) });
+    return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html(head, realHook ? '/fixture-real.js' : '/fixture.js') });
   });
   await page.route('https://pay.example.test/**', (route) => route.fulfill({ contentType: 'text/html', body: '<h1>Provider page</h1>' }));
   await page.goto(`${origin}/pricing`);
@@ -762,5 +804,100 @@ test('a Save that finishes its refetch after a newer action does not close the m
   await page.waitForTimeout(600);
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('region', { name: 'pro is not on sale yet' })).toBeVisible();
+  assert.deepEqual(errors, []);
+});
+
+// A workflow start beside Buy Pro, run through the real useWorkflowStart hook.
+const WORKFLOW_AND_BUY = { name: 'Plans', title: 'Plans', layout: 'full-width', sections: [
+  { id: 'quick', primitive: 'ActionButton', config: { actions: [
+    { label: 'Start analysis', action_type: 'workflow', workflow_id: 'Analyzer' },
+    { label: 'Buy Pro', action_type: 'submit', href: CHECKOUT_PATH, payload: { plan_id: 'pro' } },
+  ] } },
+] };
+
+async function workflowPage(t, triggerReply) {
+  const browser = await openBrowser(t);
+  const trigger = deferred();
+  const triggerStarted = deferred();
+  let holdTrigger = false;
+  const logs = [];
+  const fixture = await fixturePage(browser, {
+    realHook: true,
+    api: async (route, url) => {
+      if (url.pathname === '/api/workflows/trigger') {
+        // Only a held (stale-phase) request signals; the control request answers at once.
+        if (holdTrigger) triggerStarted.resolve();
+        const reply = holdTrigger ? await trigger.promise : triggerReply;
+        try {
+          await route.fulfill(reply);
+        } catch {
+          // The page aborted this request; nothing is left to answer.
+        }
+        return true;
+      }
+      if (url.pathname === CHECKOUT_PATH) {
+        await route.fulfill({ json: { success: false, error_code: 'PLAN_UNAVAILABLE' } });
+        return true;
+      }
+      return false;
+    },
+  });
+  fixture.page.on('console', (message) => logs.push(message.text()));
+  const mount = () => fixture.page.evaluate((schema) => window.mount('PageRenderer', { schema }), WORKFLOW_AND_BUY);
+  await mount();
+  return { ...fixture, trigger, triggerStarted, logs, mount, hold: () => { holdTrigger = true; } };
+}
+
+test('real workflow hook: a stale workflow success never navigates over a newer checkout answer', async (t) => {
+  const success = { json: { chat_id: 'chat-1', workflow_id: 'Analyzer' } };
+  const { page, errors, trigger, triggerStarted, mount, hold } = await workflowPage(t, success);
+
+  // Control: a current workflow start navigates to its chat through the real hook.
+  await page.getByRole('button', { name: 'Start analysis' }).click();
+  await page.waitForURL(/\/chat\?mode=workflow&workflow=Analyzer&chat_id=chat-1/);
+  await page.goto(`${origin}/pricing`);
+  await page.waitForFunction(() => typeof window.mount === 'function');
+  await mount();
+
+  // Stale: the start is superseded by Buy Pro, then "succeeds".
+  hold();
+  const aborted = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/api/workflows/trigger'));
+  await page.getByRole('button', { name: 'Start analysis' }).click();
+  await triggerStarted.promise;
+  await page.getByRole('button', { name: 'Buy Pro' }).click();
+  await expect(page.getByRole('region', { name: 'pro is not on sale yet' })).toBeVisible();
+  await aborted;
+  trigger.resolve(success);
+  await page.waitForTimeout(800);
+  assert.equal(new URL(page.url()).pathname, '/pricing');
+  await expect(page.getByRole('region', { name: 'pro is not on sale yet' })).toBeVisible();
+  assert.deepEqual(errors, []);
+});
+
+test('real workflow hook: a stale workflow failure is neither shown nor logged', async (t) => {
+  const failure = { status: 500, json: { detail: 'Analyzer could not start' } };
+  const { page, errors, trigger, triggerStarted, logs, mount, hold } = await workflowPage(t, failure);
+
+  // Control: a current failure is shown and logged by the real hook.
+  await page.getByRole('button', { name: 'Start analysis' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Analyzer could not start');
+  assert.ok(logs.some((line) => line.includes('[useWorkflowStart] trigger failed')));
+  await page.reload();
+  await page.waitForFunction(() => typeof window.mount === 'function');
+  await mount();
+  logs.length = 0;
+
+  // Stale: the start is superseded by Buy Pro, then fails.
+  hold();
+  await page.getByRole('button', { name: 'Start analysis' }).click();
+  await triggerStarted.promise;
+  await page.getByRole('button', { name: 'Buy Pro' }).click();
+  await expect(page.getByRole('region', { name: 'pro is not on sale yet' })).toBeVisible();
+  trigger.resolve(failure);
+  await page.waitForTimeout(800);
+  await expect(page.getByText('Analyzer could not start')).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  assert.deepEqual(logs.filter((line) => line.includes('useWorkflowStart') || line.includes('Failed to execute page action')), []);
+  await expect(page.getByRole('region', { name: 'pro is not on sale yet' })).toBeVisible();
   assert.deepEqual(errors, []);
 });

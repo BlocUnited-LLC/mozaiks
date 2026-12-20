@@ -497,12 +497,15 @@ export function SectionRenderer({
         const workflowContext = isRecord(action.context_variables)
           ? interpolateValue(action.context_variables, context)
           : {};
+        // The hook navigates, or sets and logs its error, before it returns. Its
+        // signal option makes a superseded start skip all of that, and the check
+        // below keeps a stale result from closing a dialog.
         const started = await startWorkflow(workflowId, workflowContext, {
           trigger_source: 'page',
           action_id: action.id ?? null,
           journey_id: action.journey_id ?? null,
+          signal: controller.signal,
         });
-        // A stale result returns nothing, so it cannot close a dialog.
         return isCurrent() ? started : null;
       }
 
