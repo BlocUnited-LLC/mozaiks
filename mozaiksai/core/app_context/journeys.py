@@ -20,7 +20,8 @@ from pydantic import (
 
 from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH, page_schema_sources
 
-from ._form_impact import form_impact
+from ._action_impact import action_impact
+from ._form_impact import form_impact, resolved_page_calls
 from .context_graph import is_route_manifest
 from .health import ContextGraphHealthReport
 from .impact_analysis import analyze_impact, build_graph_snapshot_identity
@@ -245,6 +246,15 @@ def _current(graph: AppContextGraph) -> bool:
 
 
 ObservedAction = Annotated[str, StringConstraints(max_length=512, pattern=r"^/api/modules/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$")]
+
+
+class RecordJourney(AppJourney):
+    """Host-only inputs from the generated driver, never accepted in a portable journey."""
+
+    list_endpoint: ObservedAction = Field(exclude=True)
+    create_endpoint: ObservedAction = Field(exclude=True)
+    submit_endpoint: ObservedAction | None = Field(exclude=True)
+    filtered: bool = Field(exclude=True)
 
 
 class JourneyActionCoverage(BaseModel):
@@ -485,6 +495,64 @@ def _scope_form_matches(
             del matches[key]
 
 
+def _scope_action_matches(
+    catalog: AppJourneyCatalog, baseline: AppContextIndex, candidate: AppContextIndex, path: str,
+    coverage: JourneyActionCoverage, matches: dict[str, list[JourneyImpactMatch]],
+) -> None:
+    action = action_impact(baseline, candidate, path)
+    if not action:
+        return
+    endpoint = action.endpoint
+    pages = {n.node_id: n.metadata["path"] for n in candidate.app_context_graph.nodes
+             if n.node_type == GraphNodeType.PAGE and n.metadata.get("path")}
+    bindings = journey_page_bindings(candidate)
+    hit = JourneyImpactMatch(changed_path=path, matched_node_id=action.action_node_id,
+                             relationships=(GraphEdgeType.CONTAINS, GraphEdgeType.DECLARES))
+    include, exclude = set(), set()
+    page_calls = {}
+    for row in catalog.journeys:
+        key = row.journey_id
+        paths = coverage.action_paths_by_journey[key]
+        if not row.graph_node_ids:
+            continue
+        if not isinstance(row, RecordJourney):
+            # A custom or private journey can have additional fixture dependencies.
+            if endpoint in paths:
+                include.add(key)
+            continue
+        page = bindings.get(row.start_route or "")
+        if not page or row.graph_node_ids != (page,) or page not in pages:
+            return
+        if page not in page_calls:
+            page_calls[page] = resolved_page_calls(candidate, pages[page])
+            if page_calls[page] != resolved_page_calls(baseline, pages[page]):
+                return
+        calls = page_calls[page]
+        expected = {row.list_endpoint}
+        if row.submit_endpoint:
+            expected.add(row.submit_endpoint)
+        if set(paths) != expected or not (expected | {row.create_endpoint}) <= calls.keys():
+            return
+        if endpoint not in calls:
+            continue
+        node_id, slots = calls[endpoint]
+        if node_id != action.action_node_id or (action.filtered and len(slots) != 1):
+            return
+        # The observer seeds every non-create journey and reads the list.
+        # Only the generated filter operation verifies a nonempty search.
+        if endpoint == row.create_endpoint or (
+            endpoint in paths and (not action.filtered or row.list_endpoint != endpoint or row.filtered)
+        ):
+            include.add(key)
+        elif key in matches and matches[key][0].matched_node_id == page:
+            exclude.add(key)
+    if include:
+        for key in include:
+            matches[key] = [hit]
+        for key in exclude:
+            del matches[key]
+
+
 def report_journey_impact(
     catalog: AppJourneyCatalog, *, candidate: AppContextIndex, baseline: AppContextIndex | None = None,
     baseline_coverage: JourneyActionCoverage | None = None,
@@ -526,6 +594,7 @@ def report_journey_impact(
         elif (len(changes) == 1 and baseline is not None and baseline_digest and baseline_coverage
               and baseline_coverage.matches(catalog, baseline.artifact_version_id, baseline_digest)):
             _scope_form_matches(catalog, baseline, candidate, changes[0], baseline_coverage, matches)
+            _scope_action_matches(catalog, baseline, candidate, changes[0], baseline_coverage, matches)
 
     rows: list[JourneyImpact] = []
     for journey in catalog.journeys:

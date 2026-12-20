@@ -13,7 +13,7 @@ import yaml
 
 from mozaiksai.core.app_context import AppJourney, AppJourneyCatalog
 from mozaiksai.core.app_context.indexer import AppContextIndex
-from mozaiksai.core.app_context.journeys import journey_page_bindings
+from mozaiksai.core.app_context.journeys import RecordJourney, journey_page_bindings
 from mozaiksai.core.runtime.app.page_schema import validate_page_schema
 from mozaiksai.core.runtime.app.paths import APP_DATA_CONTRACT_PATH, page_schema_name
 from mozaiksai.core.runtime.persistence.collection_writes import (
@@ -243,8 +243,11 @@ def compile_record_checks(files: dict[str, str | bytes], index: AppContextIndex)
                     for key, operation, field, criterion in _operations(page):
                         if len(goals) >= 16:
                             return None
-                        goals.append(AppJourney(
+                        goals.append(RecordJourney(
                             journey_id=key, task=f"{operation} {field or 'records'} on {page.name}",
+                            list_endpoint=page.list_href, create_endpoint=page.create_href,
+                            submit_endpoint={"create": page.create_href, "edit": page.edit_href}.get(operation),
+                            filtered=operation == "search",
                             starting_state="Isolated public preview with synthetic data.",
                             success_criterion=criterion, start_route=page.route, graph_node_ids=(routes[page.route],),
                         ))

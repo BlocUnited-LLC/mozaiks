@@ -275,6 +275,35 @@ the usual graph comparison. Missing, stale or ambiguous evidence cannot
 narrow the page recommendation. Always-run journeys remain included. The
 runner and promotion gates continue to require their normal validation.
 
+### Trace a backend edit to an action
+
+With the same complete baseline, a change confined to one async method or
+function body in a module's handler, base handler, service or repository can
+resolve to an action. The comparison follows resolved symbol calls back to
+the handler in **both** indexes. It checks the concrete handler or its direct
+base, the manifest's method binding and the unique action declaration. The
+match names the action node and reports the file's containing module and that
+module's declaration (`contains → declares`). Shared helpers, ambiguous calls,
+unrecognized dispatch and changes spanning functions keep the broader
+recommendation.
+
+For generated public record checks, Factory knows which operation each check
+performs. It verifies the observed UI paths against the page's bindings and
+accounts for setup separately. An update can select just the edit checks.
+Changing create can affect every check because the other journeys create
+their own fixtures. A custom or private journey can gain an action match
+without losing its broader coverage. Generated operation details stay in
+the host and cannot be supplied in an authored journey catalog.
+
+For example, a searchable table uses the same list action for initial load,
+refresh and search. Only the generated search check verifies a nonempty
+filter and then clears it. An edit to the value of a single filter assignment
+inside an unchanged positive `if search` guard can select just that check
+when the handler and service pass the argument through unchanged. Editing
+the guard, pagination or shared list result keeps the other readers. The
+comparison uses no journey name matching and stores no query values.
+Factory still runs every check and reports any failure outside the selection.
+
 ### Collect evidence during Factory validation
 
 With `MOZAIKS_APP_BROWSER_CHECKS=1`, AppGenerator checks the accepted
