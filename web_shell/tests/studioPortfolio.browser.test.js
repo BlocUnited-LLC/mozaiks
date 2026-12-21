@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
+import {reactAlias} from './artifactPreviewFixture.js';
 import {chromium, expect} from '@playwright/test';
 import postcss from 'postcss';
 import tailwindcss from '@tailwindcss/postcss';
@@ -52,8 +53,10 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       'react-router-dom':path.join(shell,'node_modules/react-router-dom'),'react-icons':path.join(shell,'node_modules/react-icons'),
       '@mozaiks/chat-ui/ui':path.join(root,'chat-ui/src/ui/index.js'),'@mozaiks/chat-ui/admin':path.join(root,'chat-ui/src/admin')},
     plugins:[{name:'fixture-boundaries',setup(builder){
+      builder.onResolve({filter:/^@mozaiks\/chat-ui$/},()=>({path:'chat',namespace:'fixture'}));
       builder.onResolve({filter:/^@mozaiks\/chat-ui\/workspace$|\/(useAppStudioData|useStudioSessionKey|useStudioAnalytics|useWorkspaceApps|useWorkspaceStudioData)\.js$/},args=>({path:args.path,namespace:'fixture'}));
       builder.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:
+        args.path==='chat'?'export const useChatUI=()=>({user:{id:"solo-owner"}}); export const WorkflowChat=()=>null;':
         args.path.includes('useStudioSessionKey')?'export const useStudioSessionKey=()=>String(window.studioSession);':
         args.path.includes('useAppStudioData')?'export const useAppStudioData=(appId,registryId,options)=>{window.studioReadView=options?.view;window.studioSelection={appId,registryId};return {data:window.fixture.data,loading:false,error:null,dataMode:window.fixture.dataMode||"live",refresh:()=>{window.refreshedApp=appId}}};':
         args.path.includes('useStudioAnalytics')?'export const useAppAnalytics=appId=>{window.analyticsSelection=appId;return {data:window.fixture.analytics,refresh:()=>{window.refreshedAnalytics=appId}}};export const usePortfolioAnalytics=()=>({data:window.fixture.portfolio,loading:false,error:null,dataMode:window.fixture.dataMode||"live"});':
@@ -91,7 +94,7 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
   const origin='http://127.0.0.1:'+server.address().port;
   for(const width of [390,1280]) await t.test(width+'px',async()=>{
     const page=await browser.newPage({viewport:{width,height:844}});page.setDefaultTimeout(5000);
-    const fixture={data:baseline,analytics:{registry,metrics:{mrr:available(0),active_users:{available:false,value:0}}},
+    const fixture={data:{...baseline,registeredApp:{app_id:'first',build_registry_id:'build-first',chat_app_id:'studio'}},analytics:{registry,metrics:{mrr:available(0),active_users:{available:false,value:0}}},
       portfolio:{registry,apps:[{app_id:'factory-first',dashboard_app_id:'first',name:'First app',metrics:{mrr:available(0)}},
         {app_id:'factory-second',dashboard_app_id:'second',name:'Second app',metrics:{mrr:{available:false,value:0}}}]},
       apps:[{app_id:'first',name:'First app'},{app_id:'second',name:'Second app'}],usage:null};
@@ -117,7 +120,12 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
         await expect.poll(()=>image.evaluate(element=>element.naturalWidth)).toBe(32);
       }
       assert.equal(brandingReads.length,initialReads+1);
-      await expectSummary(page);
+      const composer=page.getByRole('textbox',{name:'Ask about this app'});
+      await expect(composer).toBeEnabled();
+      await expect(header.getByRole('link',{name:/MRR/})).toHaveAttribute('href','/apps/first/revenue');
+      await expect(header.getByRole('link',{name:/Runtime cost/})).toContainText('Unavailable');
+      await expect(header.getByRole('link',{name:/Tokens/})).toHaveAttribute('href','/apps/first/usage');
+      await expect(header.getByRole('link',{name:/Active users/})).toHaveAttribute('href','/apps/first/audience');
       await expect(page.getByText(/Next step|Readiness board|App intelligence/)).toHaveCount(0);
       await expect(page.getByRole('button',{name:'Add cover'})).toHaveCount(0);
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -140,7 +148,9 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       await expect.poll(()=>page.evaluate(()=>[window.refreshedApp,window.refreshedAnalytics])).toEqual(['first','first']);
       await page.keyboard.press('Escape');
       await expect(dialog).toHaveCount(0);
-      await expectSummary(page);
+      await composer.fill('Private draft');
+      await page.evaluate(()=>window.replaceSession());
+      await expect(composer).toHaveValue('');
 
       // Replace the owner on the same route. Artwork must not survive the session change.
       const afterPaint=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
@@ -168,6 +178,7 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       await expect.poll(()=>page.evaluate(()=>window.studioSelection)).toEqual({appId:'factory-target',registryId:'registry-target'});
       assert.equal(await page.evaluate(()=>window.analyticsSelection),'first');
       await expect(page.getByRole('link',{name:'Open Project: Genesis Build · Theme Capture',exact:true})).toHaveAttribute('href','/apps/first/building');
+      await expect(page.getByRole('tab',{name:'Agent Chat'})).toHaveCount(0);
       await expectSummary(page);
       await afterPaint();
       assert.equal(brandingReads.length,beforeBridge);
@@ -234,3 +245,120 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
   assert.ok(requests.every(req=>['first','second'].includes(req.app)&&req.authorization==='Bearer fixture-token'));
   for(const read of brandingReads) assert.deepEqual(read,{path:brandingPath,method:'GET',authorization:'Bearer fixture-token'});
 });
+
+test('private Overview keeps chat scoped across Docs, history, and project changes', async t => {
+  const overview = path.join(pages, 'PrivateAppOverview.jsx')
+  const bundle = await build({
+    stdin: { loader: 'jsx', resolveDir: shell, contents: [
+      "import { useState } from 'react'",
+      "import { createRoot } from 'react-dom/client'",
+      "import { BrowserRouter } from 'react-router-dom'",
+      'import { PrivateAppOverview, StudioPrivateOverview } from ' + JSON.stringify(overview),
+      'window.mozaiksAuth = { getAccessToken: () => "fixture-owner" }',
+      'function View() {',
+      '  const [project, setProject] = useState("lesson-ledger")',
+      '  window.changeApp = setProject',
+      '  if (project === "reply-actions") return <PrivateAppOverview actorId="owner" dashboardAppId={project}',
+      '    advisor={{ workflow: "StudioAdvisor", replyAgent: "AdvisorAgent", appId: "studio", projectRegistryId: "build" }}',
+      '    replyActions={reply => <p data-reply="">{reply}</p>} />',
+      '  return project && <StudioPrivateOverview dashboardAppId={project} name="Lesson Ledger"',
+      '    registeredApp={{app_id: project, build_registry_id: "registry-" + project, chat_app_id: "studio"}} />',
+      '}',
+      'createRoot(document.getElementById("root")).render(<BrowserRouter><View /></BrowserRouter>)',
+    ].join('\n') },
+    bundle: true, write: false, jsx: 'automatic', format: 'esm', loader: { '.js': 'jsx', '.png': 'dataurl' },
+    nodePaths: [path.join(shell, 'node_modules')],
+    alias: { ...reactAlias, '@mozaiks/chat-ui/ui': path.resolve(shell, '../chat-ui/src/ui/index.js') },
+    plugins: [{ name: 'session-boundary', setup(builder) {
+      builder.onResolve({ filter: /^@mozaiks\/chat-ui$/ }, () => ({ path: 'chat', namespace: 'fixture' }))
+      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
+        resolveDir: shell, loader: 'jsx', contents: [
+          'const setPageHasAssistant = active => { window.assistant = active }',
+          'export const useChatUI = () => ({ user: {id: "owner"}, setPageHasAssistant })',
+          'export const WorkflowChat = props => { window.latest = props.onLatestMessage; return <output>{JSON.stringify(props)}</output> }',
+        ].join('\n'),
+      }))
+    } }],
+  })
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  page.setDefaultTimeout(4000)
+  const errors = [], requests = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div><script type="module" src="/app.js"></script>' })
+    if (url.pathname === '/app.js') return route.fulfill({ contentType: 'application/javascript', body: bundle.outputFiles[0].text })
+    requests.push([url.pathname + url.search, request.headers().authorization])
+    if (url.pathname === '/api/studio/build/history') return route.fulfill({ json: {
+      app_id: 'lesson-ledger', artifact_versions: [
+        { id: 'brief?2', app_id: 'lesson-ledger', build_family: 'concept', version_number: 2 },
+        { id: 'internal', app_id: 'lesson-ledger', build_family: 'source_context_bundle' },
+      ],
+    } })
+    if (url.pathname === '/api/studio/apps/lesson-ledger/advisor/sessions') return route.fulfill({ json: {
+      sessions: [{ chat_id: 'prior', label: 'How is my app doing?', updated_at: '2026-01-02T10:00:00Z' }],
+    } })
+    return route.abort()
+  })
+  await page.goto('https://studio.test')
+  const composer = page.getByRole('textbox', { name: 'Ask about this app' })
+  const workflow = page.locator('output')
+  const chat = page.getByRole('tab', { name: 'Agent Chat' })
+  await expect(composer).toBeEditable()
+  await page.getByRole('button', { name: 'What’s next?' }).click()
+  await expect(composer).toBeFocused()
+  await expect(composer).toHaveValue('What’s next?')
+  await expect(workflow).toHaveCount(0)
+  assert.equal(await page.evaluate(() => window.assistant), true)
+  assert.deepEqual(requests, [])
+  await chat.press('ArrowRight')
+  await expect(page.getByRole('tab', { name: 'Docs' })).toBeFocused()
+  const docs = page.getByRole('list', { name: 'Recent project documents' })
+  await expect(docs.getByRole('link')).toHaveCount(1)
+  await expect(docs.getByRole('link')).toHaveAttribute('href', '/apps/lesson-ledger/building?document=brief%3F2')
+  await page.keyboard.press('Home')
+  await expect(chat).toBeFocused()
+  await expect(composer).toHaveValue('What’s next?')
+  await composer.press('Enter')
+  const first = JSON.parse(await workflow.innerText())
+  assert.equal(first.appId, 'studio')
+  assert.equal(first.userId, 'owner')
+  assert.equal(first.workflow, 'StudioAdvisor')
+  assert.equal(first.initialMessage, 'What’s next?')
+  assert.equal(first.freshSession, true)
+  assert.deepEqual(first.initialContext, { project_registry_id: 'registry-lesson-ledger' })
+  await page.getByRole('button', { name: 'Chat history' }).click()
+  await page.getByRole('button', { name: /How is my app doing/ }).click()
+  await expect(workflow).toContainText('prior')
+  const resumed = JSON.parse(await workflow.innerText())
+  assert.equal(resumed.existingChatId, 'prior')
+  assert.equal(resumed.initialMessage, undefined)
+  assert.equal(resumed.freshSession, false)
+  await page.getByRole('button', { name: 'New chat' }).click()
+  await composer.fill('Private draft')
+  await page.evaluate(() => window.changeApp('other-app'))
+  await expect(composer).toHaveValue('')
+  await page.evaluate(() => window.changeApp('reply-actions'))
+  await expect(page.getByRole('button', { name: 'Chat history' })).toHaveCount(0)
+  await composer.fill('What changed?')
+  await composer.press('Enter')
+  await expect(workflow).toContainText('What changed?')
+  const reply = page.locator('[data-reply]')
+  const final = { sender: 'assistant', agentName: 'AdvisorAgent', content: 'Your answer' }
+  for (const invalid of [{ isStreaming: true }, { sender: 'user' }, { agentName: 'ProjectFactsAgent' }, { content: '' }]) {
+    await page.evaluate(message => window.latest(message), final)
+    await expect(reply).toHaveText('Your answer')
+    await page.evaluate(message => window.latest(message), { ...final, ...invalid })
+    await expect(reply).toHaveCount(0)
+  }
+  await page.evaluate(() => window.changeApp(null))
+  await expect.poll(() => page.evaluate(() => window.assistant)).toBe(false)
+  assert.deepEqual(requests, [
+    ['/api/studio/build/history?build_registry_id=registry-lesson-ledger&limit=100', 'Bearer fixture-owner'],
+    ['/api/studio/apps/lesson-ledger/advisor/sessions', 'Bearer fixture-owner'],
+  ])
+  assert.deepEqual(errors, [])
+})

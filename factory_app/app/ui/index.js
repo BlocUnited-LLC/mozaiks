@@ -13,6 +13,7 @@ import { installOnboardingTour } from './installOnboardingTour.jsx'
 
 export { AppsDirectory } from '../admin/pages/AppsPage.jsx'
 export { default as AppOverviewPage } from '../admin/pages/AppOverviewPage.jsx'
+export { PrivateAppOverview } from '../admin/pages/PrivateAppOverview.jsx'
 export { default as AppOverviewFrame } from '../admin/pages/AppOverviewFrame.jsx'
 export { default as AppValueEnginePanel } from '../admin/pages/AppValueEnginePanel.jsx'
 export { default as DashboardPortalPage } from '../admin/pages/DashboardPortalPage.jsx'
