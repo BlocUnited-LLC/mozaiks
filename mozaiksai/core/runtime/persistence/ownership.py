@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .adapter import PersistencePrincipal, PersistenceScopeError
-from .collection_writes import generated_lookup_id, record_id_field
+from .collection_writes import AssignedRecordId, assigned_record_id, record_id_field
 from .intent_loader import (
     DataContract,
     DataContractLoadError,
@@ -67,7 +67,7 @@ def collection_ownership(
 @dataclass(frozen=True, slots=True)
 class CollectionBinding:
     name: str
-    lookup_id: str | None
+    assigned_id: AssignedRecordId | None
 
 
 def collection_bindings(contract: DataContract) -> dict[tuple[str, str], CollectionBinding]:
@@ -75,7 +75,7 @@ def collection_bindings(contract: DataContract) -> dict[tuple[str, str], Collect
     bindings: dict[tuple[str, str], CollectionBinding] = {}
     for (module_id, entity), collection in index_data_contract_by_entity(contract).items():
         name = str(collection.get("name") or entity)
-        binding = CollectionBinding(name, generated_lookup_id(collection))
+        binding = CollectionBinding(name, assigned_record_id(collection))
         for reference in {name, entity}:
             key = (module_id, reference)
             if key in bindings and bindings[key] != binding:

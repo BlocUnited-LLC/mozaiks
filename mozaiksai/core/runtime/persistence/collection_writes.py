@@ -116,13 +116,24 @@ def search_by_is_unique(collection: Mapping[str, Any], search_by: str) -> bool:
     return False
 
 
-def generated_lookup_id(collection: Mapping[str, Any]) -> str | None:
-    """An immutable, uniquely indexed lookup ID backed by the Mongo record ID.
+@dataclass(frozen=True, slots=True)
+class AssignedRecordId:
+    field: str
+    placeholder: str
 
-    Only a declared empty generated ID is assigned. Natural keys, caller
-    inputs, relationships and collections with their own ID stay untouched.
-    """
+
+def assigned_record_id(collection: Mapping[str, Any]) -> AssignedRecordId | None:
+    """Resolve one immutable ID alias at insert without changing the get selector."""
+    fields = {
+        f["name"]: f for f in collection.get("fields") or []
+        if isinstance(f, Mapping) and isinstance(f.get("name"), str)
+    }
     key = collection.get("search_by")
+    if key is None:
+        marked = [name for name, field in fields.items() if field.get("default") == "server-assigned"]
+        if len(marked) != 1:
+            return None
+        key = marked[0]
     if (not isinstance(key, str) or not key.endswith("_id") or key in SCOPE_FIELDS
             or key in {"_id", collection.get("owner_field")} or not collection.get("entity")):
         return None
@@ -137,13 +148,19 @@ def generated_lookup_id(collection: Mapping[str, Any]) -> str | None:
     if (lifecycle.get("write_mode") != "module_action" or not any(w.get("operation") == "create" for w in writes)
             or any(key in w.get("fields", ()) for w in writes)):
         return None
-    fields = {f["name"]: f for f in collection.get("fields") or []}
     field = fields.get(key, {})
     if (field.get("type") != "string" or field.get("required") is not True or field.get("nullable")
-            or field.get("default") != "" or field.get("enum") or record_id_field(collection, list(fields)) != "_id"
+            or field.get("default") not in ("", "server-assigned") or field.get("enum")
+            or record_id_field(collection, list(fields)) != "_id"
             or not search_by_is_unique(collection, key)):
         return None
-    return key
+    return AssignedRecordId(key, field["default"])
+
+
+def generated_lookup_id(collection: Mapping[str, Any]) -> str | None:
+    """Only a declared search key can become a versioned lookup."""
+    assigned = assigned_record_id(collection)
+    return assigned.field if assigned and assigned.field == collection.get("search_by") else None
 
 
 def version_identity(collection: Mapping[str, Any]) -> str:

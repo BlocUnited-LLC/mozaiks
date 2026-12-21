@@ -10,6 +10,7 @@ import yaml
 
 from mozaiksai.core.runtime.persistence.collection_writes import (
     RecordVersion,
+    assigned_record_id,
     generated_lookup_id,
     record_id_field,
     versioned_record_target,
@@ -79,6 +80,48 @@ async def test_mongo_lookup_id_matches_both_selectors_without_mutating_inputs():
     assert stored[-1]["pair_id"] == "assigned"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search_by", [None, "pair_id"])
+async def test_explicit_server_assigned_key_is_unique_without_changing_the_get_selector(search_by):
+    row = collection()
+    row["search_by"] = search_by
+    row["fields"][0]["default"] = "server-assigned"
+    shape = collection_record_shape("desk", row)
+    assert shape["search_by"] == search_by and shape["id_field"] == "_id"
+    client = FakeMongoClient()
+    ctx = MongoPersistenceContext(app_id="demo", client=client, data_contract=contract(row))
+    pairs = ctx.collection("desk", "pairs")
+    doc = {"name": "same title", "pair_id": "server-assigned"}
+    await pairs.insert_one(doc)
+    await pairs.insert_one(doc)
+    await pairs.insert_one({"name": "missing"})
+    await pairs.insert_one({"pair_id": "already-assigned"})
+    stored = client[ctx.database_name][ctx.collection_name("desk", "pairs")].inserted
+    assert doc["pair_id"] == "server-assigned"
+    assert len({record["pair_id"] for record in stored}) == 4
+    assert all(record["pair_id"] == str(record["_id"]) for record in stored[:3])
+    assert stored[3]["pair_id"] == "already-assigned"
+
+
+@pytest.mark.parametrize("case", ["other_lookup", "two_markers", "blank", "similar", "enum"])
+def test_explicit_id_marker_requires_one_unambiguous_eligible_id(case):
+    row = collection()
+    row["search_by"] = None
+    field = row["fields"][0]
+    field["default"] = "server-assigned"
+    if case == "other_lookup":
+        row["search_by"] = "name"
+    elif case == "two_markers":
+        row["fields"][2]["default"] = "server-assigned"
+    elif case == "blank":
+        field["default"] = ""
+    elif case == "similar":
+        field["default"] = "assigned"
+    elif case == "enum":
+        field["enum"] = ["server-assigned"]
+    assert assigned_record_id(row) is None
+
+
 @pytest.mark.parametrize("case", [
     "writable", "editable", "not_unique", "compound", "owner", "real_default", "nullable",
     "optional", "native", "natural", "unrelated", "no_create", "workflow", "no_lookup", "wrong_type",
@@ -116,6 +159,10 @@ def test_no_inference_from_an_id_suffix_or_unique_index_alone(case):
         field["type"] = "integer"
     assert generated_lookup_id(row) is None
     assert versioned_record_target([row], ["pair_id"]) is None
+    if case not in {"no_lookup", "real_default"}:
+        field["default"] = "server-assigned"
+        row["search_by"] = None
+        assert assigned_record_id(row) is None
 
 
 def test_timestamp_and_lookup_guard_the_same_row():
