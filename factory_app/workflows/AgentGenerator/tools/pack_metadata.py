@@ -14,9 +14,11 @@ from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 from mozaiksai.core.workflow.pack.schema import normalize_step_groups, parse_global_pack_graph
 
+from .pattern_selection import selection_fingerprint
 from .workflow_quality_gate import (
     expected_workflows_from_context,
     materialize_bundle_entries,
+    merge_workflow_bundle_repair_results,
     prepare_workflow_bundle_repair,
     run_workflow_bundle_quality_gate,
 )
@@ -145,20 +147,78 @@ def compile_pack_metadata(
     return validate_workflow_registry(raw, bundle_entries=bundle_entries, workflows_spec=workflows_spec, pack_name=pack_name)
 
 
-def record_pack_metadata(context_variables: Any = None) -> dict[str, str]:
-    """Capture this turn's typed output through the declared deterministic auto tool."""
-    if context_variables is None:
-        raise ValueError("Pack metadata requires runtime context")
+def confirm_workflow_batch(context_variables: Any) -> str:
+    """Acknowledge the reviewed dispatch without asking a model to count tasks."""
+    selection = detach(context_variables.get("PatternSelection"))
+    review = detach(context_variables.get("workflow_plan_review")) or {}
+    if (not selection or review.get("status") != "approved"
+            or review.get("selection_hash") != selection_fingerprint(selection)
+            or selection.get("pack_name") != context_variables.get("pack_name")):
+        raise ValueError("Workflow dispatch requires the current approved plan")
+    specs = detach(context_variables.get("workflows_spec")) or []
+    approved = {item["name"]: item for item in selection["workflows"]}
+    names = [item["name"] for item in specs]
+    repairing = context_variables.get("workflow_bundle_repair_active") is True
+    expected = detach(context_variables.get("workflow_bundle_repair_failed_workflows")) if repairing else list(approved)
+    if (not names or names != expected or len(set(names)) != len(names)
+            or (repairing and context_variables.get("workflow_bundle_repair_status") != "needs_revision")):
+        raise ValueError("Workflow dispatch differs from the reviewed batch")
+    for spec in specs:
+        source = approved.get(spec["name"])
+        if not source:
+            raise ValueError("Unreviewed workflow in repair batch")
+        # The planner enriches briefs and repair dispatch waits only on failed predecessors.
+        dependencies = source.get("depends_on") or []
+        if repairing:
+            dependencies = [name for name in dependencies if name in names]
+        brief = source["initial_message"].strip()
+        prompt = spec["initial_message"].strip()
+        if (spec.get("initial_agent") != "WorkflowBundleBuilderAgent"
+                or not brief or not (prompt == brief or prompt.startswith(brief + "\n"))
+                or (spec.get("depends_on") or []) != dependencies
+                or any(spec.get(key) != value for key, value in source.items()
+                       if key not in {"initial_message", "depends_on", "context_variables"})):
+            raise ValueError("Workflow task differs from the approved plan")
+    return f"Generating {len(names)} workflow {'bundle' if len(names) == 1 else 'bundles'}."
+
+
+def _check_bundles(context_variables: Any) -> tuple[list[dict[str, Any]], str]:
     results = detach(context_variables.get("workflow_bundle_results")) or {}
     entries = [value for key, value in results.items() if not key.startswith("_") and isinstance(value, dict)]
-    quality_gate = run_workflow_bundle_quality_gate(bundle_entries=entries, context_variables=context_variables)
-    if not quality_gate["passed"]:
-        repair = prepare_workflow_bundle_repair(
-            quality_gate=quality_gate, bundle_entries=entries, context_variables=context_variables,
-        )
-        context_variables.set("workflow_registry", None)
-        context_variables.set("workflow_registry_feedback", "")
-        return {"outcome": "needs_revision" if repair["status"] == "needs_revision" else "blocked"}
+    gate = run_workflow_bundle_quality_gate(bundle_entries=entries, context_variables=context_variables)
+    if gate["passed"]:
+        return entries, "passed"
+    repair = prepare_workflow_bundle_repair(
+        quality_gate=gate, bundle_entries=entries, context_variables=context_variables,
+    )
+    context_variables.set("workflow_registry", None)
+    context_variables.set("workflow_registry_feedback", "")
+    return entries, repair["status"]
+
+
+def check_workflow_batch(context_variables: Any) -> str:
+    """Check the full pack after worker completion, before any metadata request."""
+    if context_variables.get("workflow_bundle_status") != "completed":
+        raise ValueError("Workflow batch did not complete")
+    if context_variables.get("workflow_bundle_repair_active") is True:
+        if merge_workflow_bundle_repair_results(context_variables)["status"] != "merged":
+            raise ValueError("Workflow repair did not restore the complete pack")
+    _, status = _check_bundles(context_variables)
+    context_variables.set("workflow_bundle_repair_status", status)
+    return {
+        "passed": "Workflow checks passed.",
+        "needs_revision": "Repairing the workflows that failed validation.",
+        "blocked": "Workflow validation blocked the build.",
+    }[status]
+
+
+def record_pack_metadata(context_variables: Any = None) -> dict[str, str]:
+    """Recheck the current bundles before accepting this turn's metadata."""
+    if context_variables is None:
+        raise ValueError("Pack metadata requires runtime context")
+    entries, status = _check_bundles(context_variables)
+    if status != "passed":
+        return {"outcome": status}
     entries = materialize_bundle_entries(
         entries, expected_workflows_from_context(context_variables), context_variables=context_variables,
     )

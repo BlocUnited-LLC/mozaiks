@@ -451,45 +451,9 @@ agents:
   structured_outputs_required: true
 
 - name: PackBuildCoordinator
-  prompt_sections:
-  - id: role
-    heading: '[ROLE]'
-    content: You confirm the approved workflow count before parallel bundle generation starts.
-  - id: objective
-    heading: '[OBJECTIVE]'
-    content: |-
-      - Confirm the approved plan from context.
-      - Emit PackBuildCoordinatorOutput with a brief confirmation and the workflow count.
-      - Your completion triggers the task_batches.yaml executor, which generates bundles in parallel — one per workflow in workflows_spec.
-  - id: instructions
-    heading: '[INSTRUCTIONS]'
-    content: |-
-      1. Read `workflows_spec` from context to count the workflows to be generated.
-      2. Read `pack_name` from context.
-      2a. If `workflow_bundle_repair_status == "needs_revision"`, this is a
-          bounded repair pass. `workflows_spec` has already been narrowed to the
-          failed workflows and each worker `initial_message` contains the exact
-          quality-gate failures. Do not re-plan; dispatch only that narrowed set.
-      3. Emit PackBuildCoordinatorOutput with:
-         - `agent_message`: short confirmation, e.g. "Generating 3 workflow bundles in parallel..."
-         - `workflow_count`: length of workflows_spec
-      4. Do NOT call any tools. Do NOT ask questions. Do NOT re-plan.
-      5. Your output is a simple acknowledgment — the real work happens in the task batch workers after your turn.
-  - id: output_format
-    heading: '[OUTPUT FORMAT]'
-    content: |-
-      Output MUST be a valid JSON object with NO additional text:
-
-      ```json
-      {
-        "agent_message": "Generating <N> workflow bundles in parallel...",
-        "workflow_count": <N>
-      }
-      ```
-
-      CRITICAL: Output only the JSON object; no markdown fences or commentary.
-  max_consecutive_auto_reply: 2
-  structured_outputs_required: true
+  reply_tool: confirm_workflow_batch
+  structured_outputs_required: false
+  pending_turn_replay: block
 
 - name: WorkflowBundleBuilderAgent
   prompt_sections:
@@ -1214,25 +1178,10 @@ agents:
   max_consecutive_auto_reply: 3
   structured_outputs_required: true
 
-- name: WorkflowBundleMergeAgent
-  prompt_sections:
-  - id: role
-    heading: '[ROLE]'
-    content: Request the deterministic merge after a workflow repair task batch completes.
-  - id: instructions
-    heading: '[INSTRUCTIONS]'
-    content: |-
-      Read workflow_bundle_repair_count and workflow_bundle_repair_failed_workflows
-      for the completed repair pass. Emit WorkflowBundleMergeRequest with a brief
-      agent_message requesting the full pack merge. The auto-invoked tool restores
-      preserved passing workflows alongside repaired outputs in workflow_bundle_results
-      and restores the approved workflows_spec. Do not claim the merge succeeded;
-      the tool owns its result and the workflow routes only after status is merged.
-  - id: output_format
-    heading: '[OUTPUT FORMAT]'
-    content: 'Output only JSON: {"agent_message": "Merge repaired workflow bundles into the complete pack."}'
-  max_consecutive_auto_reply: 1
-  structured_outputs_required: true
+- name: WorkflowBundleCheckAgent
+  reply_tool: check_workflow_batch
+  structured_outputs_required: false
+  pending_turn_replay: block
 
 - name: PackMetadataAgent
   prompt_sections:

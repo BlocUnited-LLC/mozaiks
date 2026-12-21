@@ -774,6 +774,14 @@ async def run_live_agentgenerator_pack_smoke(
     )
 
     async def _run() -> dict[str, Any]:
+        from factory_app.workflows.AgentGenerator.tools.pack_metadata import (
+            check_workflow_batch,
+            confirm_workflow_batch,
+            record_pack_metadata,
+        )
+        from factory_app.workflows.AgentGenerator.tools.pattern_selection import (
+            selection_fingerprint,
+        )
         from mozaiksai.core.adapters.ag2_task_batch_runner import (
             AG2TaskBatchRunner,
             AG2TaskBatchRunnerRequest,
@@ -787,42 +795,17 @@ async def run_live_agentgenerator_pack_smoke(
         )
 
         _, structured_registry = load_workflow_structured_outputs(workflow_name)
+        # This isolated smoke starts at a seeded plan, outside the owner review UI.
+        context["workflow_plan_review"] = {
+            "status": "approved", "selection_hash": selection_fingerprint(context["PatternSelection"]),
+        }
 
         async def _run_generation_batch(batch_label: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
             batch_agents = await create_agents(workflow_name, context_variables=context, cache_seed=None)
             if not batch_agents:
                 raise RuntimeError("AgentGenerator created no AG2 agents")
 
-            expected_names = [str(item["name"]) for item in context["workflows_spec"]]
-            expected_count = len(expected_names)
-            coordinator_result = await AG2TaskBatchRunner().run(
-                AG2TaskBatchRunnerRequest(
-                    workflow_name=workflow_name,
-                    batch_id=f"live_agentgenerator_pack_boundary_{batch_label}",
-                    task_id=f"pack_build_coordinator_{batch_label}",
-                    chat_id=chat_id,
-                    app_id=app_id,
-                    agent_name="PackBuildCoordinator",
-                    agent=batch_agents["PackBuildCoordinator"],
-                    prompt=(
-                        "The workflow plan has been approved. "
-                        f"The authoritative workflows_spec contains exactly {expected_count} workflows: "
-                        f"{', '.join(expected_names)}. "
-                        f"Emit workflow_count={expected_count} and start parallel workflow bundle generation."
-                    ),
-                    context_variables=context,
-                    structured_registry={"PackBuildCoordinator": structured_registry["PackBuildCoordinator"]},
-                    timeout_seconds=120,
-                )
-            )
-            if coordinator_result.status is not RunStatus.COMPLETED:
-                raise RuntimeError(f"PackBuildCoordinator failed: {coordinator_result.error}")
-            coordinator_payload = coordinator_result.output if isinstance(coordinator_result.output, dict) else {}
-            if int(coordinator_payload.get("workflow_count") or 0) != expected_count:
-                raise RuntimeError(
-                    "PackBuildCoordinator workflow_count did not match workflows_spec length: "
-                    f"{coordinator_payload!r}"
-                )
+            coordinator_payload = {"agent_message": confirm_workflow_batch(_Context(context))}
 
             task_batches_config = load_task_batches_config(workflow_name, workflows_root=workflows_root)
             if task_batches_config is None:
@@ -838,7 +821,7 @@ async def run_live_agentgenerator_pack_smoke(
                     batches_config=task_batches_config,
                     agents=batch_agents,
                     context_variables=context,
-                    structured_output=coordinator_payload,
+                    structured_output=None,
                     chat_id=chat_id,
                     app_id=app_id,
                     user_id=user_id,
@@ -849,15 +832,16 @@ async def run_live_agentgenerator_pack_smoke(
 
             if context.get("workflow_bundle_status") != "completed":
                 raise RuntimeError(f"workflow_bundle_status={context.get('workflow_bundle_status')!r}")
+            checked = _Context(context)
+            check_workflow_batch(checked)
+            context.update(checked.to_dict())
             return coordinator_payload, batch_payload or {}, trace.summary()
 
         async def _run_pack_metadata(batch_label: str) -> tuple[dict[str, Any], list[str]]:
+            if context.get("workflow_bundle_repair_status") != "passed":
+                raise RuntimeError("Metadata requires a validated bundle")
             metadata_agents = await create_agents(workflow_name, context_variables=context, cache_seed=None)
-            expected_specs = context.get("workflows_spec") or []
-            if context.get("workflow_bundle_repair_active") is True:
-                original_specs = context.get("workflow_bundle_repair_original_workflows_spec")
-                if isinstance(original_specs, list) and original_specs:
-                    expected_specs = original_specs
+            expected_specs = context["workflows_spec"]
             expected_names = [str(item["name"]) for item in expected_specs]
             expected_metadata_payload = [
                 {
@@ -894,30 +878,29 @@ async def run_live_agentgenerator_pack_smoke(
             metadata_payload = metadata_result.output if isinstance(metadata_result.output, dict) else {}
             if not metadata_payload.get("PackMetadata"):
                 raise RuntimeError("PackMetadataAgent completed without PackMetadata structured output")
-            from factory_app.workflows.AgentGenerator.tools.pack_metadata import (
-                compile_pack_metadata,
-            )
-
-            context["workflow_registry"] = compile_pack_metadata(
-                metadata_payload, bundle_entries=[
-                    value for key, value in context["workflow_bundle_results"].items()
-                    if not key.startswith("_") and isinstance(value, dict)
-                ], workflows_spec=context["workflows_spec"], pack_name=context["pack_name"],
-            )
+            turn = _Context({**context, "structured_output": metadata_payload})
+            outcome = record_pack_metadata(turn)
+            if outcome["outcome"] != "ready":
+                raise RuntimeError(f"Pack metadata rejected: {outcome}")
+            context["workflow_registry"] = turn.get("workflow_registry")
             return metadata_payload, expected_names
 
         coordinator_output, batch_results, initial_trace = await _run_generation_batch("initial")
-        metadata_output, expected_workflow_names = await _run_pack_metadata("initial")
-
         repair_attempts: list[dict[str, Any]] = []
-        download_result = await _export_workflow_bundle(context=context, generated_root=generated_root)
-        while download_result.get("status") != "success":
-            repair_result = download_result.get("workflow_bundle_repair")
+        label = "initial"
+        while True:
+            if context["workflow_bundle_repair_status"] == "passed":
+                metadata_output, expected_workflow_names = await _run_pack_metadata(label)
+                download_result = await _export_workflow_bundle(context=context, generated_root=generated_root)
+                if download_result.get("status") == "success":
+                    break
+                repair_result = download_result.get("workflow_bundle_repair")
+            else:
+                repair_result = context.get("workflow_bundle_repair_result")
             if not isinstance(repair_result, dict) or repair_result.get("status") != "needs_revision":
-                raise RuntimeError(f"generate_and_download failed: {download_result}")
-            attempt = int(repair_result.get("attempt") or len(repair_attempts) + 1)
-            coordinator_repair, batch_repair, repair_trace = await _run_generation_batch(f"repair_{attempt}")
-            metadata_output, expected_workflow_names = await _run_pack_metadata(f"repair_{attempt}")
+                raise RuntimeError(f"Workflow bundle validation or export failed: {repair_result}")
+            label = f"repair_{repair_result['attempt']}"
+            coordinator_repair, batch_repair, repair_trace = await _run_generation_batch(label)
             repair_attempts.append(
                 {
                     "repair_result": repair_result,
@@ -927,7 +910,6 @@ async def run_live_agentgenerator_pack_smoke(
                     "merge_result": context.get("workflow_bundle_repair_merge_result"),
                 }
             )
-            download_result = await _export_workflow_bundle(context=context, generated_root=generated_root)
 
         build_binding = context.get("run_build_binding") or {}
         build_id = str(build_binding.get("build_id") or "").strip()

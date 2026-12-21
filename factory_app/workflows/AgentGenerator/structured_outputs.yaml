@@ -2100,31 +2100,13 @@ models:
           do not emit a workflow-local copy of the framework chat status bar.
           Complete Python tool implementations go under tools/<name>.py; unfinished stubs block export.
           UI components go under ui/<WorkflowName>/<Component>.jsx.
-  PackBuildCoordinatorOutput:
-    type: model
-    description: Thin acknowledgment confirming the workflow count before the task batch fires.
-    fields:
-      agent_message:
-        type: str
-        description: One-sentence status message confirming parallel generation is starting (<=140 chars).
-      workflow_count:
-        type: int
-        description: Number of workflow bundles that will be generated in parallel.
-
-  WorkflowBundleMergeRequest:
-    type: model
-    description: Request the deterministic merge of repaired workflows into the complete pack.
-    fields:
-      agent_message:
-        type: str
-        description: Brief request to restore the full pack; the tool determines merge success.
 
 registry:
   InterviewAgent: WorkflowInterviewResult
   PatternAgent: PatternSelectionOutput
   ProjectOverviewAgent: MermaidSequenceDiagramOutput
-  PackBuildCoordinator: PackBuildCoordinatorOutput
-  WorkflowBundleMergeAgent: WorkflowBundleMergeRequest
+  PackBuildCoordinator: null
+  WorkflowBundleCheckAgent: null
   WorkflowBundleBuilderAgent: WorkflowBundleBuilderOutput
   PackMetadataAgent: PackMetadataOutput
   DownloadAgent: DownloadRequestOutput

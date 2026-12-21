@@ -320,13 +320,11 @@ async def test_metadata_auto_tool_repairs_worker_contracts_before_retrying_metad
         }]
         assert preserved["ResearchWorkflow"]["files"] == expected_files
     repaired_context, repaired_policy = _bridge(**batch_context)
-    await runtime_tools.handle_tool_dispatch({
-        "agent_name": "WorkflowBundleMergeAgent", "model_name": "WorkflowBundleMergeRequest", "auto_tool_call": True,
-        "structured_data": {"agent_message": "Merge repaired workflows."},
-        "context": {"workflow_name": "AgentGenerator", "app_id": "app-repair", "chat_id": "chat-repair"},
-        "turn_idempotency_key": f"metadata-repair-merge-{defect}", "_pattern_context_ref": repaired_context,
-    })
-    assert repaired_context.get("workflow_bundle_repair_status") == "merged"
+    from mozaiksai.core.workflow.agents.factory import _wrap_tool_with_context
+
+    _wrap_tool_with_context(pack_metadata.check_workflow_batch, repaired_context)()
+    assert repaired_context.get("workflow_bundle_repair_status") == "passed"
+    assert repaired_context.get("workflow_bundle_repair_merge_result")["status"] == "merged"
     assert detach(repaired_context.get("workflows_spec")) == inputs["workflows_spec"]
     await runtime_tools.handle_tool_dispatch({
         "agent_name": "PackMetadataAgent", "model_name": "PackMetadataOutput", "auto_tool_call": True,

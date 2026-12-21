@@ -1,6 +1,7 @@
 """Repair merges use the declared tool lane and retain the full exported pack."""
 
 import sys
+from copy import deepcopy
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,6 +11,10 @@ import pytest
 import yaml
 
 from factory_app.workflows.AgentGenerator.tools import generate_and_download as download
+from factory_app.workflows.AgentGenerator.tools.pack_metadata import (
+    check_workflow_batch,
+    confirm_workflow_batch,
+)
 from factory_app.workflows.AgentGenerator.tools.workflow_quality_gate import (
     merge_workflow_bundle_repair_results,
 )
@@ -34,7 +39,7 @@ from tests.test_agentgenerator_generate_and_download_collection import (
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / "factory_app" / "workflows"
 WORKFLOW = "AgentGenerator"
-MERGE_AGENT = "WorkflowBundleMergeAgent"
+CHECK_AGENT = "WorkflowBundleCheckAgent"
 RUN = (WORKFLOW, "app-repair", "chat-repair")
 
 
@@ -66,6 +71,7 @@ def _bridge(*, active=True, **state):
             "build_id": "build-repair", "phase": "genesis",
         },
         "workflow_bundle_repair_active": active,
+        "workflow_bundle_status": "completed",
         "workflow_bundle_repair_count": 1,
         "workflow_bundle_repair_status": "needs_revision",
         "workflow_registry_attempts": 0,
@@ -138,39 +144,34 @@ def test_incomplete_repair_results_cannot_claim_merged(results):
     assert context.snapshot() == before
 
 
-@pytest.mark.parametrize("active,expected", [(True, MERGE_AGENT), (False, "PackMetadataAgent")])
-def test_compiled_batch_exit_merges_only_active_repairs(active, expected):
+@pytest.mark.parametrize("active", [True, False])
+def test_compiled_batch_exit_checks_both_initial_and_repaired_batches(active):
     context, policy = _bridge(active=active)
     graph = _graph(policy)
     assert resolve_next_agent(
         graph, current_agent_name="PackBuildCoordinator", context_variables=context.snapshot(),
-    ) == expected
+    ) == CHECK_AGENT
 
 
 @pytest.mark.asyncio
-async def test_real_auto_tool_merge_preserves_passing_workflows_through_export(runtime_tools, monkeypatch, tmp_path):
+async def test_local_check_merges_and_preserves_passing_workflows_through_export(runtime_tools, monkeypatch, tmp_path):
     import zipfile
 
     context, policy = _bridge()
-    await runtime_tools.handle_tool_dispatch({
-        "agent_name": MERGE_AGENT, "model_name": "WorkflowBundleMergeRequest", "auto_tool_call": True,
-        "structured_data": {"agent_message": "Restore the complete workflow pack."},
-        "context": {"workflow_name": WORKFLOW, "app_id": RUN[1], "chat_id": RUN[2]},
-        "turn_idempotency_key": "repair-merge-1", "_pattern_context_ref": context,
-    })
+    _wrap_tool_with_context(check_workflow_batch, context)()
     merged = context.get("workflow_bundle_results")
     assert {value["workflow_name"] for key, value in merged.items() if not key.startswith("_")} == {
         "GoodWorkflow", "BrokenWorkflow",
     }
-    assert context.get("workflow_bundle_repair_status") == "merged"
+    assert context.get("workflow_bundle_repair_status") == "passed"
     assert context.get("workflow_bundle_repair_merge_result")["merged_workflow_count"] == 2
-    assert runtime_tools._emit_tool_result.call_args.args[4] == "ok"
+    runtime_tools._emit_tool_result.assert_not_called()
     assert context.get("workflow_bundle_repair_active") is False
     assert [spec["name"] for spec in context.get("workflows_spec")] == ["GoodWorkflow", "BrokenWorkflow"]
     updates = context.consume_authorized_context_updates(policy=policy, run_identity=RUN)
     assert set(updates["set"]["workflow_bundle_results"]) == {"goodworkflow", "brokenworkflow", "_meta"}
     graph = _graph(policy)
-    assert resolve_next_agent(graph, current_agent_name=MERGE_AGENT, context_variables=context.snapshot()) == "PackMetadataAgent"
+    assert resolve_next_agent(graph, current_agent_name=CHECK_AGENT, context_variables=context.snapshot()) == "PackMetadataAgent"
 
     registry = _registry_context(merged, "RepairPack")["workflow_registry"]
     metadata = {"workflow_graph": {
@@ -203,7 +204,36 @@ async def test_real_auto_tool_merge_preserves_passing_workflows_through_export(r
         assert f"{workflow_name}/orchestrator.yaml" in names
 
 
-def test_merge_failure_has_no_metadata_fallback():
-    context, policy = _bridge()
+@pytest.mark.parametrize("status", ["blocked", "merged", None])
+def test_merge_failure_has_no_metadata_fallback(status):
+    context, policy = _bridge(workflow_bundle_repair_status=status)
     graph = _graph(policy)
-    assert resolve_next_agent(graph, current_agent_name=MERGE_AGENT, context_variables=context.snapshot()) == "terminate"
+    assert resolve_next_agent(graph, current_agent_name=CHECK_AGENT, context_variables=context.snapshot()) == "terminate"
+
+@pytest.mark.parametrize("defect", ["pending", "cancelled", "changes_requested", "hash", "empty", "inputs", "brief", "edge"])
+def test_local_coordinator_rejects_unapproved_or_changed_dispatch(defect):
+    from tests.test_agentgenerator_commerce_decision import _case
+
+    _, _, state = _case()
+    state = deepcopy(state)
+    if defect == "hash":
+        state["workflow_plan_review"]["selection_hash"] = "expired"
+    elif defect == "empty":
+        state["workflows_spec"] = []
+    elif defect == "inputs":
+        state["workflows_spec"][-1]["inputs"] = []
+    elif defect == "brief":
+        state["workflows_spec"][-1]["initial_message"] = "Build a different app."
+    elif defect == "edge":
+        state["workflows_spec"][-1]["depends_on"] = []
+    else:
+        state["workflow_plan_review"]["status"] = defect
+    context, _ = _bridge(active=False, **state)
+    with pytest.raises(ValueError, match="approved|reviewed"):
+        _wrap_tool_with_context(confirm_workflow_batch, context)()
+
+
+def test_local_gate_requires_completed_batch():
+    context, _ = _bridge(active=False, workflow_bundle_status="failed")
+    with pytest.raises(ValueError, match="did not complete"):
+        _wrap_tool_with_context(check_workflow_batch, context)()
