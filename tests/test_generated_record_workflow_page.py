@@ -142,6 +142,17 @@ def test_safe_list_reads_remain_valid(state, deps, write, effect):
     assert result["passed"], result["failed_tests"]
 
 
+def test_loader_parameter_with_same_name_as_setter_is_not_an_effect_cycle():
+    result = _validate_loader(f"""
+    const [rows, setRows] = useState([]);
+    const row = rows[0];
+    useEffect(() => {{
+      async function load(setRows) {{ {LOAD} setRows(result.items); }}
+      load(showSuggestions);
+    }}, [rows]);""")
+    assert result["passed"], result["failed_tests"]
+
+
 def test_unrelated_components_and_non_list_actions_do_not_establish_a_reload_cycle():
     result = _validate_loader(f"""
     const [row, setRow] = useState(null);

@@ -47,8 +47,9 @@ def _literal(node):
 def _calls_in_loader(function):
     """Only follow immediate calls and invoked local loaders, never event registrations."""
     body = function.child_by_field_name("body")
-    if body is None:
-        return
+    params = function.child_by_field_name("parameters")
+    if body is None or params is None or params.named_child_count:
+        return  # Loader parameters can shadow the component's setter.
     pending = [body]
     local = {}
     while pending:
@@ -60,12 +61,12 @@ def _calls_in_loader(function):
             if target is not None:
                 yield target.text, node
                 if target.text in local:
-                    pending.append(local.pop(target.text))
+                    yield from _calls_in_loader(local.pop(target.text))
         elif node.type in {"function_declaration", "variable_declarator"}:
             name = node.child_by_field_name("name")
             value = node.child_by_field_name("value") or node
             if name and value.type in {"function_declaration", "function_expression", "arrow_function"}:
-                local[name.text] = value.child_by_field_name("body")
+                local[name.text] = value
             elif value.type == "await_expression":
                 pending.append(value)
         elif node.type in {"statement_block", "expression_statement", "await_expression", "try_statement",
