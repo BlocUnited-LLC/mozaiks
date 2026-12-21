@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ChartColumn, Image, RefreshCw } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { Modal, PageHeader, SummaryStrip } from '@mozaiks/chat-ui/ui'
@@ -20,7 +20,7 @@ function metricValue(analytics, id) {
 
 const tool = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/30 bg-slate-950/70 px-3 text-sm font-semibold hover:bg-slate-950 focus-visible:outline-2 focus-visible:outline-cyan-300'
 
-function OverviewIdentity({ appId, live, onMetrics, ...frame }) {
+function OverviewIdentity({ appId, live, onMetrics, metricsButton, ...frame }) {
   const [images, setImages] = useState(null)
   useEffect(() => {
     if (!live) return
@@ -37,7 +37,7 @@ function OverviewIdentity({ appId, live, onMetrics, ...frame }) {
       {live && <Link to={'/apps/' + encodeURIComponent(appId) + '/branding'} className={tool}>
         <Image size={16} aria-hidden="true" /> Branding
       </Link>}
-      <button type="button" className={tool} aria-haspopup="dialog" onClick={onMetrics}>
+      <button ref={metricsButton} type="button" className={tool} aria-haspopup="dialog" onClick={onMetrics}>
         <ChartColumn size={16} aria-hidden="true" /> Metrics
       </button>
     </>} />
@@ -46,9 +46,16 @@ function OverviewIdentity({ appId, live, onMetrics, ...frame }) {
 function SelectedAppOverview({ dashboardAppId, targetAppId, buildRegistryId }) {
   const appId = targetAppId || dashboardAppId
   const [metricsOpen, setMetricsOpen] = useState(false)
+  const metricsButton = useRef(null)
   const { data, loading, error, dataMode, refresh } = useAppStudioData(appId, buildRegistryId, { view: 'overview' })
-  const { data: analytics, refresh: refreshAnalytics, dataMode: analyticsMode } = useAppAnalytics(dashboardAppId, DEFAULT_ANALYTICS_PERIOD)
-  if (loading) return <StudioLoadingState label="Loading App Overview." />
+  const {
+    data: figures, loading: analyticsLoading, error: analyticsError, refresh: refreshAnalytics, dataMode: analyticsMode,
+  } = useAppAnalytics(dashboardAppId, DEFAULT_ANALYTICS_PERIOD)
+  // Selection changes remount this component. Keep same-selection controls in
+  // place during refresh, but never display figures from a failed analytics read.
+  const refreshing = loading || analyticsLoading
+  const analytics = analyticsError ? null : figures
+  if (loading && !data?.summary) return <StudioLoadingState label="Loading App Overview." />
   if (error || !data?.summary) return <StudioErrorState title="App Overview Unavailable" message={error || 'No summary returned.'} />
   const app = data.summary.app || {}
   const run = app.current_build_run
@@ -81,10 +88,19 @@ function SelectedAppOverview({ dashboardAppId, targetAppId, buildRegistryId }) {
     {(dataMode === 'demo' || analyticsMode === 'demo') && <StatusPill tone="warning">Demo data</StatusPill>}
   </>
   function refreshOverview() {
+    if (refreshing) return
     refresh()
     refreshAnalytics()
   }
+  function closeMetrics() {
+    setMetricsOpen(false)
+    requestAnimationFrame(() => metricsButton.current?.focus())
+  }
   const summary = <>
+    {refreshing && <p role="status" className="text-sm text-muted-foreground">Updating metrics…</p>}
+    {analyticsError && !analyticsLoading && <p role="alert" className="text-sm text-warning">
+      Revenue and active users could not be updated. Try refreshing again.
+    </p>}
     <SummaryStrip items={items} />
     {unpriced && <p className="text-sm text-muted-foreground">Runtime cost is unavailable because some recorded models have no price.</p>}
     {run?.updated_at && <p className="text-sm text-muted-foreground">Build updated {formatDateTimeLabel(run.updated_at)}.</p>}
@@ -99,13 +115,14 @@ function SelectedAppOverview({ dashboardAppId, targetAppId, buildRegistryId }) {
   </div>
   return <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
     <OverviewIdentity appId={dashboardAppId} live={dataMode === 'live'} name={name}
-      description={app.description} status={status} onMetrics={() => setMetricsOpen(true)} />
+      description={app.description} status={status} metricsButton={metricsButton} onMetrics={() => setMetricsOpen(true)} />
     {summary}
-    {metricsOpen && <Modal open title="Metrics" size="large" onClose={() => setMetricsOpen(false)}>
+    {metricsOpen && <Modal open title="Metrics" size="large" onClose={closeMetrics}>
       <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <strong>{name}</strong>
-          <button type="button" className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-primary" onClick={refreshOverview}>
+          <button type="button" className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-primary aria-disabled:opacity-60"
+            aria-disabled={Boolean(refreshing)} onClick={refreshOverview}>
             <RefreshCw size={16} aria-hidden="true" /> Refresh
           </button>
         </div>
