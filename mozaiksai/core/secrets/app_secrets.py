@@ -3,12 +3,13 @@ from __future__ import annotations
 """Names-first app secret resolution from ``app/security/secrets.yaml``."""
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 
 from mozaiksai.core.runtime.app.paths import APP_SECURITY_SECRETS_PATH
+from mozaiksai.core.utils.parsed_file_cache import ParsedFileCache, freeze_json
 from mozaiksai.core.workflow.paths import resolve_active_app_root
 
 from .contract import SecretContractError, validate_secret_contract
@@ -53,25 +54,27 @@ def build_secret_client(vault_url: str) -> _SecretClient:
     return cast(_SecretClient, SecretClient(vault_url=vault_url, credential=DefaultAzureCredential()))
 
 
-def _candidate_app_roots(app_root: str | os.PathLike[str] | None = None) -> list[Path]:
-    roots: list[Path] = []
+def _unresolved_app_roots(app_root: str | os.PathLike[str] | None) -> Iterator[Path]:
     if app_root is not None:
-        roots.append(Path(app_root))
+        yield Path(app_root)
     for env_name in ("PLATFORM_PATH", "MOZAIKS_APP_WORKSPACE_PATH"):
         raw = str(os.getenv(env_name) or "").strip()
         if raw:
-            roots.append(Path(raw))
+            yield Path(raw)
     try:
-        active = resolve_active_app_root()
-        if active.name != "__no_active_app__":
-            roots.append(active)
+        active: Path | None = resolve_active_app_root()
     except Exception:
-        pass
-    roots.extend([Path.cwd(), Path.cwd() / "app"])
+        active = None
+    if active is not None and active.name != "__no_active_app__":
+        yield active
+    yield Path.cwd()
+    yield Path.cwd() / "app"
 
-    normalized: list[Path] = []
+
+def _candidate_app_roots(app_root: str | os.PathLike[str] | None = None) -> Iterator[Path]:
+    """Yield distinct app roots in priority order, resolving each only when reached."""
     seen: set[Path] = set()
-    for root in roots:
+    for root in _unresolved_app_roots(app_root):
         candidate = root.expanduser()
         if not candidate.is_absolute():
             candidate = (Path.cwd() / candidate).resolve()
@@ -83,14 +86,14 @@ def _candidate_app_roots(app_root: str | os.PathLike[str] | None = None) -> list
             resolved = candidate.resolve()
         if resolved not in seen:
             seen.add(resolved)
-            normalized.append(resolved)
-    return normalized
+            yield resolved
 
 
 def default_secret_contract_path(app_root: str | os.PathLike[str] | None = None) -> Path:
     # The selected app owns its policy even when it has no optional contract.
     # Never borrow a secret manifest from another workspace or the Factory.
-    return _candidate_app_roots(app_root)[0] / APP_SECURITY_SECRETS_PATH
+    # Only the first root is used, so the rest are never resolved.
+    return next(_candidate_app_roots(app_root)) / APP_SECURITY_SECRETS_PATH
 
 
 def _secret_contract_path(
@@ -106,23 +109,42 @@ def _secret_contract_path(
     return default_secret_contract_path(app_root)
 
 
+_UNREADABLE_CONTRACT = "Secret contract must be readable valid YAML"
+
+
+def _parse_secret_contract(raw: bytes) -> dict[str, Any]:
+    import yaml
+
+    try:
+        data = yaml.safe_load(raw.decode("utf-8"))
+    except (UnicodeError, yaml.YAMLError):
+        raise SecretContractError(_UNREADABLE_CONTRACT) from None
+    policy = validate_secret_contract(data).model_dump(mode="json", exclude_none=True, exclude_unset=True)
+    return cast(dict[str, Any], freeze_json(policy))
+
+
+_SECRET_CONTRACT_CACHE: ParsedFileCache[dict[str, Any]] = ParsedFileCache(_parse_secret_contract)
+
+
 def load_secret_contract(
     *,
     app_root: str | os.PathLike[str] | None = None,
     contract_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
+    """Return the validated secret policy, shared and read-only.
+
+    The parse is cached per resolved path and repeated only when the file
+    changes on disk; environment variables are still read on every resolution.
+    """
     path = _secret_contract_path(app_root=app_root, contract_path=contract_path)
     if not path.exists():
         if contract_path is not None or os.getenv("MOZAIKS_SECRETS_CONFIG_PATH", "").strip():
             raise SecretContractError("Configured secret contract does not exist")
         return {}
     try:
-        import yaml
-
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, yaml.YAMLError):
-        raise SecretContractError("Secret contract must be readable valid YAML") from None
-    return validate_secret_contract(data).model_dump(mode="json", exclude_none=True, exclude_unset=True)
+        return _SECRET_CONTRACT_CACHE.load(path)
+    except OSError:
+        raise SecretContractError(_UNREADABLE_CONTRACT) from None
 
 
 def _azure_provider_config(contract: dict[str, Any]) -> dict[str, Any]:

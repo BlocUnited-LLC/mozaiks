@@ -17,6 +17,18 @@ const available=value=>({available:true,value});
 const baseline={summary:{app:{name:'First app',description:'A real app description.',lifecycle_state:'building',
   current_build_run:{phase:'genesis',active_workflow_id:'ThemeCapture',updated_at:'2026-11-28T00:00:00Z'}}},
   usage:null,runs:null};
+const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAN0lEQVR4nO3QQREAMAgDQYokNKGpdstUBZ+Ngcvsqb4vFpebcQcIECBAgAABAgQIECBAgACBLzAE8wJrmpI3GgAAAABJRU5ErkJggg==';
+const firstBrand={dashboard_app_id:'first',preview_images:{logo:png,banner:png}};
+const brandingPath='/api/studio/apps/first/branding';
+
+async function expectSummary(surface){
+  for(const label of ['MRR','Active users','Runtime cost','Tokens','Chats']){
+    const metric=surface.getByText(label,{exact:true});
+    await expect(metric).toHaveCount(1);
+    await expect(metric).toBeVisible();
+    await expect(metric.locator('..')).toContainText(label==='MRR'?'$0.00':'Unavailable');
+  }
+}
 
 test('portfolio and overview distinguish unavailable data from zero at phone and desktop widths',async t=>{
   const bundle=await build({
@@ -29,6 +41,7 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       import AppUsage from ${JSON.stringify(path.join(pages,'AppUsagePage.jsx'))};
       window.mozaiksAuth={getAccessToken:()=> 'fixture-token'};
       function Fixture(){const [revision,setRevision]=useState(0);window.replaceFixture=value=>{window.fixture=value;setRevision(x=>x+1)};
+        const [session,setSession]=useState(0);window.studioSession=session;window.replaceSession=()=>setSession(x=>x+1);
         return <BrowserRouter><Routes key={revision}><Route path="/apps/:appId/overview" element={<Overview targetAppId={window.fixture.targetAppId} buildRegistryId={window.fixture.buildRegistryId}/>}/>
         <Route path="/revenue" element={<Revenue/>}/><Route path="/integrations" element={<Integrations/>}/>
         <Route path="/apps/:appId/usage" element={<AppUsage/>}/><Route path="/usage" element={<Usage/>}/></Routes></BrowserRouter>}
@@ -39,10 +52,11 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       'react-router-dom':path.join(shell,'node_modules/react-router-dom'),'react-icons':path.join(shell,'node_modules/react-icons'),
       '@mozaiks/chat-ui/ui':path.join(root,'chat-ui/src/ui/index.js'),'@mozaiks/chat-ui/admin':path.join(root,'chat-ui/src/admin')},
     plugins:[{name:'fixture-boundaries',setup(builder){
-      builder.onResolve({filter:/^@mozaiks\/chat-ui\/workspace$|\/(useAppStudioData|useStudioAnalytics|useWorkspaceApps|useWorkspaceStudioData)\.js$/},args=>({path:args.path,namespace:'fixture'}));
+      builder.onResolve({filter:/^@mozaiks\/chat-ui\/workspace$|\/(useAppStudioData|useStudioSessionKey|useStudioAnalytics|useWorkspaceApps|useWorkspaceStudioData)\.js$/},args=>({path:args.path,namespace:'fixture'}));
       builder.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:
-        args.path.includes('useAppStudioData')?'export const useAppStudioData=(appId,registryId,options)=>{window.studioReadView=options?.view;window.studioSelection={appId,registryId};return {data:window.fixture.data,loading:false,error:null,dataMode:"live",refresh:()=>{}}};':
-        args.path.includes('useStudioAnalytics')?'export const useAppAnalytics=appId=>{window.analyticsSelection=appId;return {data:window.fixture.analytics}};export const usePortfolioAnalytics=()=>({data:window.fixture.portfolio,loading:false,error:null,dataMode:window.fixture.dataMode||"live"});':
+        args.path.includes('useStudioSessionKey')?'export const useStudioSessionKey=()=>String(window.studioSession);':
+        args.path.includes('useAppStudioData')?'export const useAppStudioData=(appId,registryId,options)=>{window.studioReadView=options?.view;window.studioSelection={appId,registryId};return {data:window.fixture.data,loading:false,error:null,dataMode:window.fixture.dataMode||"live",refresh:()=>{window.refreshedApp=appId}}};':
+        args.path.includes('useStudioAnalytics')?'export const useAppAnalytics=appId=>{window.analyticsSelection=appId;return {data:window.fixture.analytics,refresh:()=>{window.refreshedAnalytics=appId}}};export const usePortfolioAnalytics=()=>({data:window.fixture.portfolio,loading:false,error:null,dataMode:window.fixture.dataMode||"live"});':
         args.path.includes('useWorkspaceApps')?'export const useWorkspaceApps=()=>({apps:window.fixture.apps,loading:false,error:null});':
         args.path.includes('useWorkspaceStudioData')?'export const useWorkspaceStudioData=()=>({apps:window.fixture.apps,workspaceRuns:[],workspaceUsage:window.fixture.usage,loading:false,error:null,dataMode:"live"});':
         'export const WorkspaceLayout=({children})=>children;'}));
@@ -51,9 +65,17 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
   const stylesheet=path.join(shell,'styles.css');
   const styles=await postcss([tailwindcss()]).process((await fs.readFile(stylesheet,'utf8'))+'\n@source "'+pages.replaceAll('\\','/')+'";\n@source "'+path.join(root,'chat-ui/src/ui').replaceAll('\\','/')+'";',{from:stylesheet});
   const requests=[];
+  const brandingReads=[];
+  let branding=firstBrand;
   const server=http.createServer((req,res)=>{
     const url=new URL(req.url,'http://localhost');
     if(url.pathname.startsWith('/api/')){
+      if(url.pathname.endsWith('/branding')){
+        brandingReads.push({path:url.pathname,method:req.method,authorization:req.headers.authorization});
+        res.setHeader('Content-Type','application/json');
+        res.end(JSON.stringify(branding));
+        return;
+      }
       requests.push({app:url.searchParams.get('dashboard_app_id'),authorization:req.headers.authorization});
       res.setHeader('Content-Type','application/json');
       if(url.searchParams.get('dashboard_app_id')==='second'){res.statusCode=503;res.end('{}');}
@@ -74,19 +96,87 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
         {app_id:'factory-second',dashboard_app_id:'second',name:'Second app',metrics:{mrr:{available:false,value:0}}}]},
       apps:[{app_id:'first',name:'First app'},{app_id:'second',name:'Second app'}],usage:null};
     try{
+      branding=firstBrand;
+      const initialReads=brandingReads.length;
+      const externalImages=[];
+      await page.route('https://example.invalid/**',route=>{
+        externalImages.push(route.request().url());
+        return route.abort();
+      });
       await page.addInitScript(value=>{window.fixture=value},fixture);
       await page.goto(origin+'/apps/first/overview');
+      const header=page.locator('header[data-studio-overview]');
+      const logo=header.locator('[data-studio-logo]');
+      const banner=header.locator('img[data-studio-banner]');
+      await expect(header).toContainText('First app');
+      await expect(header).toContainText('A real app description.');
+      await expect(page.getByRole('link',{name:'Branding',exact:true})).toHaveAttribute('href','/apps/first/branding');
       await expect(page.getByRole('link',{name:'Open Project: Genesis Build · Theme Capture',exact:true})).toHaveAttribute('href','/apps/first/building');
-      await expect(page.getByText('MRR',{exact:true}).locator('..')).toContainText('$0.00');
-      await expect(page.getByText('Runtime cost',{exact:true}).locator('..')).toContainText('Unavailable');
-      await expect(page.getByText('Active users',{exact:true}).locator('..')).toContainText('Unavailable');
+      for(const image of [logo.locator('img'),banner]){
+        await expect(image).toHaveAttribute('src',png);
+        await expect.poll(()=>image.evaluate(element=>element.naturalWidth)).toBe(32);
+      }
+      assert.equal(brandingReads.length,initialReads+1);
+      await expectSummary(page);
       await expect(page.getByText(/Next step|Readiness board|App intelligence/)).toHaveCount(0);
       await expect(page.getByRole('button',{name:'Add cover'})).toHaveCount(0);
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      if(process.env.STUDIO_PORTFOLIO_EVIDENCE_DIR){
+        await fs.mkdir(process.env.STUDIO_PORTFOLIO_EVIDENCE_DIR,{recursive:true});
+        await page.screenshot({path:path.join(process.env.STUDIO_PORTFOLIO_EVIDENCE_DIR,'overview-'+width+'.png'),fullPage:true});
+      }
+      const metrics=page.getByRole('button',{name:'Metrics',exact:true});
+      await metrics.focus();
+      await page.keyboard.press('Enter');
+      const dialog=page.getByRole('dialog',{name:'Metrics',exact:true});
+      await expect(dialog).toBeVisible();
+      await expectSummary(dialog);
+      for(const name of ['Revenue','Audience','Usage']){
+        await expect(dialog.getByRole('link',{name,exact:true})).toHaveAttribute('href','/apps/first/'+name.toLowerCase());
+      }
+      assert.ok(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth));
+      await dialog.getByRole('button',{name:'Refresh',exact:true}).focus();
+      await page.keyboard.press('Space');
+      await expect.poll(()=>page.evaluate(()=>[window.refreshedApp,window.refreshedAnalytics])).toEqual(['first','first']);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expectSummary(page);
+
+      // Replace the owner on the same route. Artwork must not survive the session change.
+      const afterPaint=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+      await afterPaint();
+      for(const response of [
+        {dashboard_app_id:'first'},
+        {dashboard_app_id:'first',preview_images:{logo:'https://example.invalid/logo.png',banner:'data:image/svg+xml;base64,PHN2Zy8+'}},
+        {...firstBrand,dashboard_app_id:'second'},
+        {dashboard_app_id:'first',preview_images:{logo:'data:image/png;base64,iVBORw0KGgoA'}},
+      ]){
+        branding=response;
+        const [loaded]=await Promise.all([
+          page.waitForResponse(origin+brandingPath),
+          page.evaluate(()=>window.replaceSession()),
+        ]);
+        await loaded.finished();
+        await afterPaint();
+        await expect(logo).toHaveText('FA');
+        await expect(header.locator('img')).toHaveCount(0);
+      }
+      assert.deepEqual(externalImages,[]);
+      branding=firstBrand;
+      const beforeBridge=brandingReads.length;
       await page.evaluate(value=>window.replaceFixture(value),{...fixture,targetAppId:'factory-target',buildRegistryId:'registry-target'});
       await expect.poll(()=>page.evaluate(()=>window.studioSelection)).toEqual({appId:'factory-target',registryId:'registry-target'});
       assert.equal(await page.evaluate(()=>window.analyticsSelection),'first');
       await expect(page.getByRole('link',{name:'Open Project: Genesis Build · Theme Capture',exact:true})).toHaveAttribute('href','/apps/first/building');
+      await expectSummary(page);
+      await afterPaint();
+      assert.equal(brandingReads.length,beforeBridge);
+      await page.evaluate(value=>window.replaceFixture(value),{...fixture,dataMode:'demo'});
+      await expect(header.getByText('Demo data',{exact:true})).toBeVisible();
+      await expect(logo).toHaveText('FA');
+      await expect(page.getByRole('link',{name:'Branding',exact:true})).toHaveCount(0);
+      await afterPaint();
+      assert.equal(brandingReads.length,beforeBridge);
       const noPhase={...fixture,data:{...baseline,summary:{app:{name:'First app',lifecycle_state:'draft'}}}};
       await page.evaluate(value=>window.replaceFixture(value),noPhase);
       await expect(page.getByRole('link',{name:/Open Project:/})).toHaveCount(0);
@@ -138,13 +228,9 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       await page.goto(origin+'/revenue');
       await page.evaluate(value=>window.replaceFixture(value),{...fixture,dataMode:'demo'});
       await expect(page.getByText('Demo data',{exact:true})).toBeVisible();
-      if(process.env.STUDIO_PORTFOLIO_EVIDENCE_DIR){
-        await fs.mkdir(process.env.STUDIO_PORTFOLIO_EVIDENCE_DIR,{recursive:true});
-        await page.goto(origin+'/apps/first/overview');
-        await page.screenshot({path:path.join(process.env.STUDIO_PORTFOLIO_EVIDENCE_DIR,'overview-'+width+'.png'),fullPage:true});
-      }
     }finally{await page.close()}
   });
   assert.ok(requests.length>=4);
   assert.ok(requests.every(req=>['first','second'].includes(req.app)&&req.authorization==='Bearer fixture-token'));
+  for(const read of brandingReads) assert.deepEqual(read,{path:brandingPath,method:'GET',authorization:'Bearer fixture-token'});
 });

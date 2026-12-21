@@ -19,6 +19,15 @@ The hook matches a digest scoped to the app, user, path, collection and
 key field against those rows. It restores only a unique match. Keep a
 route-controlled selection if it already restores the authorized row.
 
+Drive list reads with stable inputs such as a page number, filter or record
+key. A loader that replaces an object in its own effect dependencies can
+issue another request on every response. The workflow page check rejects
+direct cycles through local React state and returns the page for repair.
+`useRecordSelection` retains the selected reference when a list read returns
+equivalent JSON, including reordered fields. A changed field on the same
+record still updates the selection. Browser tests check that reads settle
+and that restoring the selection does not start another workflow.
+
 Every projected field must be available for the action. An optional or
 nullable business field can make the action conditional. If a value is
 absent or null, the button names the missing fields in a visible, accessible

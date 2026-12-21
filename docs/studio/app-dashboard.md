@@ -17,13 +17,16 @@ ownership boundaries.
 
 **Route:** `/apps/:appId/overview`
 
-The main snapshot for an app: what it costs, who is using it, and what needs
-attention right now. The app header shows the name, logo, tagline, and a single
-lifecycle-aware next step — such as continue build, review artifacts, or
-configure integrations.
+The header shows the selected app’s name, description and lifecycle. A recorded
+build phase links to Project. Choose **Branding** to inspect the saved design
+or **Metrics** to refresh the figures and open Revenue, Audience or Usage.
+Unavailable metrics stay distinct from a measured zero.
 
-Secondary panels link to deeper diagnostic and history pages, but the primary
-action appears only once.
+Hosts can import `AppOverviewFrame` from `@mozaiks/factory-app-ui` to reuse the
+header. Pass the display name, optional description, reference and inline
+logo and banner. The owner route supplies the status, actions, tools and
+optional highlights after verifying access. The frame makes no requests.
+Missing or unreadable artwork falls back to initials and a patterned cover.
 
 ## Portals
 
@@ -159,7 +162,10 @@ Branding shows the selected validated build’s saved identity, color swatches,
 font names for each role and image previews. Studio
 creates thumbnails from bounded PNG, JPEG or WebP images embedded in the theme
 or stored in that build’s `brand/assets/` directory. It never fetches external
-images or fonts for the preview.
+images or fonts for the preview. The illustrative phone shows how those
+colors, type and logo work together. It uses locally available fonts with a
+system fallback. Its buttons are part of the illustration. Choose **Edit
+branding** to change a validated design.
 
 Before the first build produces a bundle, the owner can see a read-only
 **Look & feel** preview when a single current ThemeCapture summary matches the

@@ -92,8 +92,14 @@ def journey_evidence(
     evidence: dict[str, Any] = {
         "comparison": comparison, "changed_files": files, "journeys": rows,
         "imports": imports[:16], "warnings": list(report.warnings), "details_truncated": truncated,
-        "candidate_ms": sum(elapsed_ms.values()),
+        "candidate_ms": sum(elapsed_ms.values()), "execution_order": list(elapsed_ms),
     }
+    elapsed = 0
+    for key, duration in elapsed_ms.items():
+        elapsed += duration
+        if outcomes[key] == "failed":
+            evidence["first_failure_ms"] = elapsed
+            break
     if compared:
         missed = [key for key in result["failed"] if key not in selected]
         if complete or missed:

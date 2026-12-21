@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from importlib.metadata import entry_points
 from time import monotonic_ns
@@ -205,13 +207,15 @@ def _snapshot(
 
 async def _collect(
     snapshot: _Snapshot, catalog: AppJourneyCatalog, checks: Mapping[str, _Check], image: str, context: Any,
+    *, priority: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any], JourneyActionCoverage | None, dict[str, int]]:
     actions, forms = {}, {}
     elapsed_ms = {}
     failed, unverified = [], []
     version = snapshot.index.artifact_version_id
-    for row in catalog.journeys:
-        key = row.journey_id
+    ids = [row.journey_id for row in catalog.journeys]
+    # Stable within each group. Never change catalog identity or drop a check.
+    for key in sorted(ids, key=lambda item: item not in priority):
         started = monotonic_ns()
         try:
             options = {}
@@ -232,15 +236,25 @@ async def _collect(
             # Never include browser errors, page content or fixture values in a workflow result.
             unverified.append(key)
         elapsed_ms[key] = (monotonic_ns() - started) // 1_000_000
+        if priority and failed == [key]:
+            # Publish a signal while the remaining previews run. Keep generated
+            # identifiers, page data and assertion messages out of the logs.
+            with suppress(Exception):  # A diagnostic sink must never interrupt validation.
+                logging.getLogger(__name__).warning(
+                    "APP_GENERATOR_REPAIR_JOURNEY archive=%s catalog_index=%d first_failure_ms=%d",
+                    version, ids.index(key), sum(elapsed_ms.values()),
+                )
     result = {
         "status": "failed" if failed else "unverified" if unverified else "passed",
-        "passed": list(actions), "failed": failed, "unverified": unverified,
+        "passed": [key for key in ids if key in actions],
+        "failed": [key for key in ids if key in failed],
+        "unverified": [key for key in ids if key in unverified],
     }
     if failed or unverified:
         return result, None, elapsed_ms
     coverage = JourneyActionCoverage(
         app_id=catalog.app_id, artifact_version_id=version, graph_digest=snapshot.graph_digest,
-        catalog_sha256=catalog.catalog_sha256, independent=True, passing_journey_ids=tuple(actions),
+        catalog_sha256=catalog.catalog_sha256, independent=True, passing_journey_ids=tuple(ids),
         action_paths_by_journey=actions, form_section_ids_by_journey=forms,
     )
     if len(coverage.model_dump_json().encode()) > 16384:
@@ -490,7 +504,7 @@ async def check_plan_controls(files: dict[str, str | bytes], image: str, context
 async def observe_journeys(
     files: dict[str, str | bytes], image: str, context: Any, acceptance: dict[str, Any],
 ) -> dict[str, Any]:
-    """Observe all checks. A narrower recommendation never schedules or skips a gate."""
+    """Prioritize affected checks on a saved repair, always observing the full catalog."""
     binding = require_build_binding(context)
     authored = APP_JOURNEY_CATALOG_PATH in files
     catalog = AppJourneyCatalog.from_document(files[APP_JOURNEY_CATALOG_PATH]) if authored else None
@@ -528,7 +542,13 @@ async def observe_journeys(
     if before:
         baseline.update(record_id=before.record_id, build_id=before.build_id, archive_sha256=before.index.artifact_version_id,
                         graph_digest=before.graph_digest)
-    result, coverage, elapsed_ms = await _collect(candidate, catalog, checks, image, context)
+    repaired = (acceptance.get("bundle_repair") or {}).get("repaired_paths")
+    priority: tuple[str, ...] = ()
+    if observed and report.selection.reason == "impact" and isinstance(repaired, (list, tuple)):
+        # The accepted-to-candidate diff may also include older, unrelated edits.
+        priority = tuple(row.journey_id for row in report.journeys
+                         if any(hit.changed_path in repaired for hit in row.matches))
+    result, coverage, elapsed_ms = await _collect(candidate, catalog, checks, image, context, priority=priority)
     _remember(_key(context, image, candidate, catalog), coverage if reusable else None)
     result.update(
         selection=report.selection.model_dump(mode="json"), baseline=baseline,

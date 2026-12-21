@@ -273,6 +273,9 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       pending = null;outcome = 'staged';
       await page.reload();
       await expect(page.getByText('#123456', { exact: true })).toBeVisible();
+      await expect(page.getByText('Initials stand in for a logo.', { exact: true })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Open Project' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toBeInViewport();
       await page.getByRole('button', { name: 'Edit branding', exact: true }).click();
       await page.getByRole('textbox').fill('Use a darker primary color.');
       await chooseOpenAIForStart(page, page.getByRole('button', { name: 'Prepare edit', exact: true }));
@@ -298,6 +301,7 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       payload = { ...payload, settings_refinement: undefined, settings_refinement_unavailable: 'The selected build is unavailable. Return to Project to review it.' };
       await page.reload();
       await expect(page.getByText(payload.settings_refinement_unavailable, { exact: true })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Open Project' })).toHaveAttribute('href', '/apps/first-dashboard/building');
       await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toHaveCount(0);
       assert.deepEqual(errors, []);
     } catch (error) { throw new Error(error.message + "\nBrowser errors: " + JSON.stringify(errors) + "\nPage: " + (await page.locator('body').innerText())); } finally { await page.close(); }
@@ -331,6 +335,15 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       };
       await page.goto(origin + '/apps/first-dashboard/branding');
       await expect(page.getByText(/Saved Look & feel preview/)).toBeVisible();
+      const welcome = page.getByRole('img', { name: 'Illustrative welcome screen for First app', exact: true });
+      const project = page.getByRole('link', { name: 'Open Project', exact: true });
+      await expect(project).toHaveAttribute('href', '/apps/first-dashboard/building');
+      await expect(welcome).toBeVisible();
+      await expect(welcome.locator('img')).toHaveAttribute('src', payload.preview_images.logo);
+      await expect(welcome.getByText('Get started')).toHaveCSS('background-color', 'rgb(36, 181, 172)');
+      await expect(welcome.getByText('First app')).toHaveCSS('font-family', /Open Sans/);
+      await expect(welcome.locator('a, button, input')).toHaveCount(0);
+      await expect(page.getByRole('heading', { name: 'Brand identity', exact: true })).toBeVisible();
       await expect(page.getByText('Keep notes together')).toBeVisible();
       await expect(page.getByText('#24b5ac', { exact: true })).toBeVisible();
       await expect(page.getByText('Open Sans', { exact: true })).toBeVisible();
@@ -341,14 +354,35 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       await expect(page.getByText(/example\.invalid/)).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toHaveCount(0);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      // A damaged PNG can have the right signature. Keep the saved palette and use initials.
+      payload = { ...payload, preview_images: { logo: 'data:image/png;base64,iVBORw0KGgoA' } };
+      await page.reload();
+      await expect(page.getByText(/Logo preview unavailable/)).toBeVisible();
+      await expect(welcome.getByText('FA', { exact: true })).toBeVisible();
+      await expect(welcome.locator('img')).toHaveCount(0);
+      await expect(page.getByText('#24b5ac', { exact: true })).toBeVisible();
       payload = { ...app, status: 'no_build' };
       await page.reload();
       await expect(page.getByText('No branding saved yet', { exact: true })).toBeVisible();
+      await expect(project).toHaveAttribute('href', '/apps/first-dashboard/building');
+      await expect(welcome).toHaveCount(0);
       await expect(page.getByText(/Saved Look & feel preview/)).toHaveCount(0);
       await expect(page.getByText('#24b5ac', { exact: true })).toHaveCount(0);
       await expect(page.getByRole('img', { name: 'Logo', exact: true })).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toHaveCount(0);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      payload = { ...app, status: 'validation_required' };
+      await page.reload();
+      await expect(page.getByText('No editable Factory build', { exact: true })).toBeVisible();
+      await expect(project).toHaveAttribute('href', '/apps/first-dashboard/building');
+      await expect(welcome).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toHaveCount(0);
+      payload = { ...app, dashboard_app_id: 'another-app', status: 'configured', theme: { theme: { primary: '#24b5ac' } } };
+      await page.reload();
+      await expect(page.getByRole('alert')).toContainText('The branding response does not match this app.');
+      await expect(page.getByText('#24b5ac', { exact: true })).toHaveCount(0);
+      await expect(project).toHaveCount(0);
+      await expect(welcome).toHaveCount(0);
       assert.equal(posts.length, before);
       assert.deepEqual(errors, []);
     } catch (error) { throw new Error(error.message + "\nBrowser errors: " + JSON.stringify(errors) + "\nPage: " + (await page.locator('body').innerText())); } finally { await page.close(); }
