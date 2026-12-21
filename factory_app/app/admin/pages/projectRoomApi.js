@@ -114,11 +114,12 @@ export async function fetchSavedValueIdea({ appId, targetAppId, buildRegistryId,
   const response = await studioFetch(path, { signal, cache: 'no-store' })
   if (!response.ok) throw new Error('Could not open the saved idea for this account.')
   const idea = await response.json()
-  if (!idea) return null
+  if (idea === null) return null
   if (idea.dashboard_app_id !== appId || idea.target_app_id !== targetAppId
       || idea.build_registry_id !== buildRegistryId || !idea.host_app_id
-      || typeof idea.description !== 'string' || !idea.description.trim()
-      || !/^[a-f0-9]{64}$/.test(idea.revision)) throw new Error('The saved idea changed.')
+      || typeof idea.description !== 'string' || idea.description !== idea.description.trim()
+      || typeof idea.started !== 'boolean'
+      || typeof idea.revision !== 'string' || !/^[a-f0-9]{64}$/.test(idea.revision)) throw new Error('The saved idea changed.')
   return idea
 }
 

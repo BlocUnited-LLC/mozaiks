@@ -1,4 +1,4 @@
-"""First ValueEngine chat from a signed owner's saved idea, without model calls."""
+"""First ValueEngine chat from an owned draft, with or without a brief."""
 from __future__ import annotations
 
 import asyncio
@@ -21,12 +21,13 @@ TRIGGER = "/api/workflows/trigger"
 
 
 @pytest_asyncio.fixture
-async def draft(registry_host, monkeypatch):  # noqa: F811
+async def draft(registry_host, monkeypatch, request):  # noqa: F811
     from mozaiksai.hosts import studio
 
     host = registry_host
+    description = getattr(request, "param", IDEA)
     record = (await host.service.create_app_record(
-        owner_user_id="alice", name="Notes", description=IDEA, status="draft", chat_app_id="factory",
+        owner_user_id="alice", name="Notes", description=description, status="draft", chat_app_id="factory",
     ))["app"]
     host.target = record["app_id"]
     host.registry = record["build_registry_id"]
@@ -63,7 +64,7 @@ async def draft(registry_host, monkeypatch):  # noqa: F811
     response = await host.http.get(OPEN, headers=host.alice)
     assert response.status_code == 200, response.text
     idea = response.json()
-    assert idea["description"] == IDEA and not idea["started"]
+    assert idea["description"] == (description or "") and not idea["started"]
     host.body = {
         "action_id": "open_saved_value_idea", "workflow_id": "ValueEngine", "trigger_source": "manual",
         "app_id": "factory", "build_registry_id": host.registry,
@@ -72,8 +73,10 @@ async def draft(registry_host, monkeypatch):  # noqa: F811
     return host
 
 
+@pytest.mark.parametrize("draft", [IDEA, None], indirect=True, ids=["saved-brief", "empty-draft"])
 async def test_signed_start_races_and_resume_keep_one_private_bound_chat(draft):
     host = draft
+    brief = (await host.http.get(OPEN, headers=host.alice)).json()["description"]
     assert await host.chats.count_documents({}) == 0
 
     async def start():
@@ -84,7 +87,7 @@ async def test_signed_start_races_and_resume_keep_one_private_bound_chat(draft):
     assert first.json() == second.json() and IDEA not in first.text
     chat_id = first.json()["chat_id"]
     saved = await host.chats.find_one({"_id": chat_id})
-    assert saved["saved_idea"] == IDEA and saved["workflow_name"] == "ValueEngine"
+    assert saved.get("saved_idea") == (brief or None) and saved["workflow_name"] == "ValueEngine"
     assert not saved.get("peer_notes")
     assert saved["user_id"] == "alice" and saved["app_id"] == "factory"
     assert saved["run_build_binding"]["target_app_id"] == host.target
@@ -93,7 +96,7 @@ async def test_signed_start_races_and_resume_keep_one_private_bound_chat(draft):
     restored = await launcher._PERSISTENCE_MANAGER.fetch_chat_session_extra_context(
         chat_id=chat_id, app_id="factory", workflow_name="ValueEngine", user_id="alice",
     )
-    assert restored["saved_idea"] == IDEA
+    assert restored.get("saved_idea") == (brief or None)
     assert (await host.http.get(OPEN, headers=host.alice)).json()["started"]
     await host.chats.update_one({"_id": chat_id}, {"$set": {"messages": ["Previously saved turn"]}})
     assert (await start()).json() == first.json()
@@ -101,10 +104,40 @@ async def test_signed_start_races_and_resume_keep_one_private_bound_chat(draft):
     assert await host.chats.count_documents({}) == 1
     host.select_model.assert_awaited_once()
     added_later = {**host.body, "trigger_payload": {**host.body["trigger_payload"], "peer_notes": "New feedback"}}
-    assert (await host.http.post(TRIGGER, headers=host.alice, json=added_later)).status_code == 409
+    assert (await host.http.post(TRIGGER, headers=host.alice, json=added_later)).status_code == (409 if brief else 400)
     await host.chats.update_one({"_id": chat_id}, {"$set": {"run_build_binding.target_app_id": "different"}})
     assert (await start()).status_code == 409
     assert (await host.http.get(OPEN, headers=host.alice)).status_code == 409
+
+
+@pytest.mark.parametrize("draft", [None], indirect=True)
+async def test_empty_interview_requires_a_current_owned_new_app(draft):
+    host = draft
+    assert (await host.http.get(OPEN, headers=host.headers("bob"))).status_code == 404
+    assert (await host.http.post(TRIGGER, headers=host.headers("bob"), json=host.body)).status_code == 404
+    feedback = {**host.body, "trigger_payload": {**host.body["trigger_payload"], "peer_notes": "Already tested"}}
+    assert (await host.http.post(TRIGGER, headers=host.alice, json=feedback)).status_code == 400
+    host.versions.return_value = [{"id": "already-saved"}]
+    assert (await host.http.get(OPEN, headers=host.alice)).json() is None
+    assert (await host.http.post(TRIGGER, headers=host.alice, json=host.body)).status_code == 409
+    host.versions.return_value = []
+    for change in [
+        {"current_build_run": {"build_id": "other"}},
+        {"active_chat_id": "other", "active_workflow_id": "DesignDocs"},
+        {"genesis_import": {"status": "reserved"}},
+        {"name_source": "imported_app"},
+        {"bundle_path": "existing"},
+        {"lifecycle_state": "archived"},
+    ]:
+        original = await host.collection.find_one_and_update({"_id": host.registry}, {"$set": change})
+        response = await host.http.get(OPEN, headers=host.alice)
+        assert response.status_code == 200 and response.json() is None, change
+        assert (await host.http.post(TRIGGER, headers=host.alice, json=host.body)).status_code == 409
+        await host.collection.replace_one({"_id": host.registry}, original)
+    await host.collection.update_one({"_id": host.registry}, {"$set": {"description": IDEA}})
+    assert (await host.http.post(TRIGGER, headers=host.alice, json=host.body)).status_code == 409
+    assert await host.chats.count_documents({}) == 0
+    host.select_model.assert_not_awaited()
 
 
 async def test_optional_feedback_is_private_and_bound_to_the_original_interview(draft, caplog):
