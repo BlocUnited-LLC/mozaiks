@@ -56,6 +56,7 @@ def test_page_author_receives_the_same_record_binding_that_validation_accepts(ag
     assert 'workflow="Review" fields={["note", "count"]} record={selectedRecord}' in author.system_message
     assert 'recordKeyField="sample_id"' in author.system_message
     assert 'useRecordSelection(rows, "sample_id", "notes.samples")' in author.system_message
+    assert "stable query inputs" in author.system_message
     files = _files(f"{IMPORT}\nexport default function Notes({{ row }}) {{ return {TAG}; }}")
     result = validate_workflow_integration_contract(files, _context())
     assert result["passed"], result["failed_tests"]
@@ -80,6 +81,92 @@ def test_missing_or_incorrect_action_routes_back_to_the_real_page(jsx):
     result = validate_workflow_integration_contract(files, _context())
     assert not result["passed"]
     assert [(item["test"], item["path"]) for item in result["failed_tests"]] == [("workflow_page_input", PAGE)]
+
+
+def _validate_loader(body):
+    source = f"""{IMPORT}
+    import React, {{ useState, useCallback, useEffect }} from 'react';
+    import {{ moduleAction }} from '../../lib/moduleApi.js';
+    export default function Notes() {{
+      {body}
+      return {TAG};
+    }}"""
+    return validate_workflow_integration_contract(_files(source), _context())
+
+
+LOAD = "const result = await moduleAction('notes', 'list_samples', {});"
+RESELECT = 'setRow(result.items.find(item => item.sample_id === row?.sample_id) || null);'
+
+
+@pytest.mark.parametrize("body", [
+    f"""const [rows, setRows] = React.useState([]);
+    const row = rows[0];
+    React.useEffect(() => {{
+      async function load() {{ {LOAD} setRows(result.items); }}
+      load();
+    }}, [rows]);""",
+    f"""const [row, setRow] = useState(null);
+    useEffect(() => {{
+      const refresh = async () => {{ {LOAD} {RESELECT} }};
+      void refresh();
+    }}, [row]);""",
+    f"""const [rows, setRows] = useState([]);
+    const row = rows[0];
+    const reload = useCallback(async () => {{ {LOAD} setRows(result?.items ?? []); }}, [rows]);
+    useEffect(reload, [reload]);""",
+    f"""const [row, setRow] = useState(null);
+    const reload = useCallback(async () => {{ {LOAD} {RESELECT} }}, [row, setRow]);
+    useEffect(() => {{ reload(); }}, [reload, requestVersion]);""",
+])
+def test_list_read_replacing_its_own_effect_dependency_returns_to_the_page(body):
+    failure, = _validate_loader(body)["failed_tests"]
+    assert (failure["test"], failure["path"]) == ("workflow_page_reload", PAGE)
+    assert "stable query inputs" in failure["fix_suggestion"]
+
+
+@pytest.mark.parametrize(("state", "deps", "write", "effect"), [
+    ("useRecordSelection(rows, 'sample_id', 'notes.samples')", "row, setRow", RESELECT, "reload()"),
+    ("useState(null)", "row?.sample_id", RESELECT, "reload()"),
+    ("useState(null)", "row", "setRows(result.items);", "reload()"),
+    ("useState(null)", "row", "setRow(prev => keepIfSame(prev, result.items));", "reload()"),
+    ("useState(null)", "row", "setRow(result.items.length);", "reload()"),
+    ("useState(null)", "row", f"if (row) return; {RESELECT}", "reload()"),
+    ("useState(null)", "row", RESELECT, "registerClick(reload)"),
+    ("useState(null)", "row", RESELECT, "function reload() {} reload()"),
+])
+def test_safe_list_reads_remain_valid(state, deps, write, effect):
+    result = _validate_loader(f"""
+    const [rows, setRows] = useState([]);
+    const [row, setRow] = {state};
+    const reload = useCallback(async () => {{ {LOAD} {write} }}, [{deps}]);
+    useEffect(() => {{ {effect}; }}, [reload]);""")
+    assert result["passed"], result["failed_tests"]
+
+
+def test_loader_parameter_with_same_name_as_setter_is_not_an_effect_cycle():
+    result = _validate_loader(f"""
+    const [rows, setRows] = useState([]);
+    const row = rows[0];
+    useEffect(() => {{
+      async function load(setRows) {{ {LOAD} setRows(result.items); }}
+      load(showSuggestions);
+    }}, [rows]);""")
+    assert result["passed"], result["failed_tests"]
+
+
+def test_unrelated_components_and_non_list_actions_do_not_establish_a_reload_cycle():
+    result = _validate_loader(f"""
+    const [row, setRow] = useState(null);
+    function Other({{ row, setRow }}) {{
+      const reload = useCallback(async () => {{ {LOAD} {RESELECT} }}, [row]);
+      useEffect(reload, [reload]);
+    }}
+    const refresh = useCallback(async () => {{
+      const result = await moduleAction('notes', 'get_sample', {{}});
+      {RESELECT}
+    }}, [row]);
+    useEffect(refresh, [refresh]);""")
+    assert result["passed"], result["failed_tests"]
 
 
 @pytest.mark.parametrize("partial", [None, [], {}, {"surfaces": [False]}])

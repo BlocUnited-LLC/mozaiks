@@ -20,6 +20,7 @@ from .adapter import (
 )
 from .alias_collection import GuardedAliasCollection
 from .collection_writes import (
+    AssignedRecordId,
     RecordConflictError,
     RecordVersion,
     next_record_timestamp,
@@ -68,11 +69,11 @@ class MongoPersistenceCollection:
         module_id: str | None = None,
         logical_collection: str | None = None,
         record_version: RecordVersion | None = None,
-        lookup_id: str | None = None,
+        assigned_id: AssignedRecordId | None = None,
     ) -> None:
         self._collection = collection
         self._record_version = record_version
-        self._lookup_id = lookup_id
+        self._assigned_id = assigned_id
         self._module_id = module_id
         self._logical_collection = logical_collection
         self._app_id = scope_metadata(app_id)["app_id"]
@@ -195,12 +196,13 @@ class MongoPersistenceCollection:
                 user_id=principal.user_id, workspace_id=principal.workspace_id,
             )
         scoped_document = {**dict(document), **metadata, **owner_scope}
-        if self._lookup_id and scoped_document.get(self._lookup_id, "") == "":
+        assigned = self._assigned_id
+        if assigned and scoped_document.get(assigned.field, assigned.placeholder) == assigned.placeholder:
             # Match the canonical _id wire value, including for load-by-id.
             identity = scoped_document.setdefault("_id", ObjectId())
             if not isinstance(identity, (str, ObjectId)) or not str(identity).strip():
                 raise ValueError("Generated lookup requires a record ID")
-            scoped_document[self._lookup_id] = str(identity)
+            scoped_document[assigned.field] = str(identity)
         return await _insert_with_evidence(self, scoped_document)
 
     async def update_one(
@@ -403,7 +405,7 @@ class MongoPersistenceContext:
                 restrict_aggregation=self._bounded_collection_access,
                 module_id=module_id,
                 logical_collection=logical_name,
-                lookup_id=binding.lookup_id if binding else None,
+                assigned_id=binding.assigned_id if binding else None,
                 record_version=version if version and (version.module, version.collection) == (module_id, logical_name) else None,
             )
         return self._collections[key]

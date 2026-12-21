@@ -42,6 +42,7 @@ async function renderBundle() {
       import ${JSON.stringify(path.join(ui, 'styles/chatShell.css'))};
       function Example() {
         const [rows,setRows] = useState([]);
+        const [reloading,setReloading] = useState(false);
         const [selection,select] = useRecordSelection(rows,'entry_id','notes.entries');
         window.selectRecord = select;
         window.replaceRows = setRows;
@@ -50,6 +51,18 @@ async function renderBundle() {
           fetch('/rows').then(r => r.json()).then(data => { if (active) setRows(data); });
           return () => { active = false; };
         },[]);
+        React.useEffect(() => {
+          if (!selection || !window.listRows) return;
+          const fresh = window.listRows();
+          if (!fresh) return;
+          setReloading(true);
+          Promise.resolve(fresh).then(list => {
+            setRows(list);
+            select(list.find(row => row.entry_id === selection.entry_id) ?? null);
+            setReloading(false);
+          });
+        },[selection,select]);
+        if (reloading) return <span>Reloading list</span>;
         return <>
           <span data-testid="selection">{selection?.title}</span>
           <RecordWorkflowAction workflow="Summarize" label="Summarize record"
@@ -166,6 +179,33 @@ test('a record action opens one fresh conversation per click with only selected 
   assert.deepEqual(errors,[]);
 });
 
+test('a selection-dependent list settles after save and still applies real revisions', async t => {
+  const {page,select,button,starts} = await startRecordFixture(t);
+  const row = {entry_id:'saved',title:'Saved',count:1,closed:false,details:{tags:['active'],year:2026}};
+  await page.evaluate(saved => {
+    window.saved = {...saved,details:{year:2026,tags:['active']}};
+    window.reads = 0;
+    // Bound the faulty feedback loop so a regression fails without hanging the browser.
+    window.listRows = () => ++window.reads <= 5 ? [structuredClone(window.saved)] : null;
+  },row);
+  await select(row);
+  const selected = page.getByTestId('selection');
+  await expect(selected).toHaveText('Saved');
+  const reads = () => page.evaluate(() => window.reads);
+  await expect.poll(reads).toBeGreaterThan(0);
+  assert.equal(await reads(),1);
+  await page.evaluate(() => {
+    window.saved.title = 'Latest';
+    window.selectRecord(old => ({...old,title:'Revising'}));
+  });
+  await expect(selected).toHaveText('Latest');
+  await expect.poll(reads).toBeGreaterThanOrEqual(3);
+  assert.equal(await reads(),3);
+  await select(null);
+  await expect(button).toBeDisabled();
+  assert.equal(starts.length,0);
+});
+
 test('a completed answer is read after refresh without a new chat or a second start', async t => {
   const {page,button,dialog,select,starts,sockets,emit,errors} = await startRecordFixture(t);
   const row = {entry_id:'private-id',title:'Private draft',count:1,closed:false,updated_at:'2026-12-18T05:20:26.503+00:00'};
@@ -188,12 +228,20 @@ test('a completed answer is read after refresh without a new chat or a second st
   await expect(page.getByText('View last answer',{exact:true})).toBeAttached();
   const storage = await page.evaluate(() => JSON.stringify(sessionStorage));
   assert.doesNotMatch(storage,/private-id|Private draft|changed|viewer/);
-  // No programmatic reselection or modal click after refresh. The authorized
+  // No user selection or modal click after refresh. The authorized
   // list returns two similar rows and MongoDB's longer UTC spelling.
   const rows = [{...row,entry_id:'decoy',title:'Another draft'},
     {...row,updated_at:'2026-12-18T05:20:26.503000+00:00'}];
   await page.route('**/rows', route => route.fulfill({json:rows}));
+  // The page hides its details while reloading the same rows after selection.
+  const echo = await page.addInitScript(() => {
+    window.listRows = () => {
+      delete window.listRows;
+      return fetch('/rows').then(r => r.json());
+    };
+  });
   await page.reload();
+  await echo.dispose();
   await expect(page.getByTestId('selection')).toHaveText(row.title);
   await expect(dialog.getByRole('region',{name:'Last answer'})).toContainText('Review the changed claim.');
   assert.equal(reads.length,1);
@@ -225,8 +273,12 @@ test('a completed answer is read after refresh without a new chat or a second st
   await previous.click();
   await expect(dialog.getByRole('alert')).toContainText('unavailable');
   await expect(dialog).not.toContainText(serverAnswer);
-  await page.evaluate(() => { window.viewer = 'other'; });
+  // Model the host rerender when its viewer changes, independently of any selection.
+  await page.evaluate(() => { window.viewer = 'other'; window.replaceRows([]); });
+  await expect(button).toBeDisabled();
+  await expect(dialog).toHaveCount(0);
   await select({...row});
+  await expect(button).toBeEnabled();
   await expect(dialog).toHaveCount(0);
   await expect(previous).toHaveCount(0);
   assert.equal(starts.length,1);
@@ -273,6 +325,7 @@ test('selection restoration ignores missing, ambiguous and unauthorized rows and
   await expectNoSelection(0);
   await page.goto('http://localhost/');
   await expect(selected).toHaveText(row.title);
+  await select({...row});
   await page.evaluate(fresh => window.replaceRows([fresh]), {...row,title:'Updated'});
   await expect(selected).toHaveText('Updated');
   await page.evaluate(() => window.replaceRows([]));

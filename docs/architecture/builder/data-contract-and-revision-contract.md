@@ -414,9 +414,13 @@ split's per-user collections declare. DesignDocs save clears any other
 `search_by` to null and records the change in `field_normalizations`; a
 recorded design is compiled as saved and is not re-checked.
 For a Mongo-backed record with no declared entity ID or `id`, an abbreviated
-entity ID can carry the exact same identity as `_id`. It must be the unique
-`search_by`, a required non-null string with an empty default and no enum,
-and a suffix of the full entity ID at a word boundary. The explicit module
+entity ID can carry the exact same identity as `_id`. It must be uniquely
+indexed in scope, a required non-null string without an enum, and a suffix
+of the full entity ID at a word boundary. An empty default requires that
+field as `search_by`. The exact default `"server-assigned"` also permits
+an unset `search_by` when only one field declares that marker. In that case
+get requests keep using `_id`. Assignment replaces only a missing field or
+its own declared placeholder on insert. The explicit module
 writes must include create and exclude that field from every client input.
 Scope and owner fields never qualify. For example, a `ProjectTask` may declare
 `task_id` this way. Mongo assigns both values at insert. Existing records
