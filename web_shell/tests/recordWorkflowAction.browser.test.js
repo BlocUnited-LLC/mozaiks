@@ -42,6 +42,7 @@ async function renderBundle() {
       import ${JSON.stringify(path.join(ui, 'styles/chatShell.css'))};
       function Example() {
         const [rows,setRows] = useState([]);
+        const [reloading,setReloading] = useState(false);
         const [selection,select] = useRecordSelection(rows,'entry_id','notes.entries');
         window.selectRecord = select;
         window.replaceRows = setRows;
@@ -54,9 +55,14 @@ async function renderBundle() {
           if (!selection || !window.listRows) return;
           const fresh = window.listRows();
           if (!fresh) return;
-          setRows(fresh);
-          select(fresh.find(row => row.entry_id === selection.entry_id) ?? null);
+          setReloading(true);
+          Promise.resolve(fresh).then(list => {
+            setRows(list);
+            select(list.find(row => row.entry_id === selection.entry_id) ?? null);
+            setReloading(false);
+          });
         },[selection,select]);
+        if (reloading) return <span>Reloading list</span>;
         return <>
           <span data-testid="selection">{selection?.title}</span>
           <RecordWorkflowAction workflow="Summarize" label="Summarize record"
@@ -227,13 +233,13 @@ test('a completed answer is read after refresh without a new chat or a second st
   const rows = [{...row,entry_id:'decoy',title:'Another draft'},
     {...row,updated_at:'2026-12-18T05:20:26.503000+00:00'}];
   await page.route('**/rows', route => route.fulfill({json:rows}));
-  // Simulate a list echo while the open answer's digest is still pending.
-  const echo = await page.addInitScript(saved => {
+  // The page hides its details while reloading the same rows after selection.
+  const echo = await page.addInitScript(() => {
     window.listRows = () => {
       delete window.listRows;
-      return saved;
+      return fetch('/rows').then(r => r.json());
     };
-  },rows);
+  });
   await page.reload();
   await echo.dispose();
   await expect(page.getByTestId('selection')).toHaveText(row.title);

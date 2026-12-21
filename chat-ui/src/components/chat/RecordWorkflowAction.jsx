@@ -132,10 +132,7 @@ function useAnswerReference(scope, setView) {
         const saved = JSON.parse(sessionStorage.getItem(key));
         if (active && typeof saved?.chatId === 'string' && /^[a-f0-9]{64}$/.test(saved.hash)) {
           setReference({ ...saved, key });
-          if (pendingAnswer === key) {
-            pendingAnswer = null;
-            setView(view => view ?? 'previous');
-          }
+          if (pendingAnswer === key) setView(view => view ?? 'previous');
         }
       } catch {
         // Restricted storage must not prevent a fresh workflow.
@@ -164,6 +161,9 @@ function PreviousAnswer({ appId, workflow, userId, reference }) {
   useEffect(() => {
     const controller = new AbortController();
     async function read() {
+      // A selection-triggered reload can unmount the details before the
+      // dialog commits. Consume the marker only when its read really starts.
+      if (pendingAnswer === reference.key) pendingAnswer = null;
       try {
         const path = '/api/chats/answer/' + [appId, workflow, reference.chatId].map(encodeURIComponent).join('/');
         const response = await authFetch(path, {
