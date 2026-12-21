@@ -7,26 +7,57 @@ import { studioFetch } from './studioApi.js'
 // A private advisor is text-only. It has no artifact canvas.
 function textOnly() {}
 
+export function advisorReady(advisor) {
+  return Boolean(advisor?.workflow && advisor.appId && advisor.projectRegistryId)
+}
+
+async function readSessions(dashboardAppId, signal) {
+  const response = await studioFetch('/api/studio/apps/' + encodeURIComponent(dashboardAppId) + '/advisor/sessions',
+    { signal, cache: 'no-store' })
+  if (!response.ok) throw new Error()
+  const { sessions } = await response.json()
+  if (!Array.isArray(sessions) || sessions.some(row => !row?.chat_id || typeof row.chat_id !== 'string'
+    || typeof row.label !== 'string')) throw new Error()
+  return sessions
+}
+
 function ChatHistory({ dashboardAppId, name, select, close }) {
   const [result, setResult] = useState(null)
   const [attempt, setAttempt] = useState(0)
+  const pending = useRef(null)
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    studioFetch('/api/studio/apps/' + encodeURIComponent(dashboardAppId) + '/advisor/sessions', { signal, cache: 'no-store' })
-      .then(async response => {
-        if (!response.ok) throw new Error()
-        const { sessions } = await response.json()
-        if (!Array.isArray(sessions) || sessions.some(row => !row?.chat_id || typeof row.chat_id !== 'string'
-          || typeof row.label !== 'string')) throw new Error()
-        if (!signal.aborted) setResult({ sessions })
-      })
+    readSessions(dashboardAppId, signal)
+      .then(sessions => { if (!signal.aborted) setResult({ sessions }) })
       .catch(() => { if (!signal.aborted) setResult({ error: true }) })
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      pending.current?.abort()
+    }
   }, [dashboardAppId, attempt])
-  return <Modal open title="Chat history" onClose={close}>
+  async function openSession(id) {
+    if (pending.current) return
+    const controller = new AbortController()
+    pending.current = controller
+    setResult({ checking: true })
+    try {
+      // The list can stay open across a project transfer. Never start replay from a stale list.
+      const sessions = await readSessions(dashboardAppId, controller.signal)
+      if (!sessions.some(row => row.chat_id === id)) throw new Error()
+      if (!controller.signal.aborted) select(id)
+    } catch {
+      if (!controller.signal.aborted) setResult({ error: true })
+    } finally {
+      pending.current = null
+    }
+  }
+  return <Modal open title="Chat history" onClose={() => {
+    pending.current?.abort()
+    close()
+  }}>
     <p className="mb-3 break-words text-sm text-muted-foreground">{name}</p>
-    {!result ? <p role="status">Loading chats…</p>
+    {!result || result.checking ? <p role="status">{result ? 'Checking access…' : 'Loading chats…'}</p>
       : result.error ? <p role="alert">Couldn’t load previous chats.{' '}
         <button type="button" className="min-h-11 text-primary underline" onClick={() => {
           setResult(null)
@@ -35,7 +66,7 @@ function ChatHistory({ dashboardAppId, name, select, close }) {
       </p>
         : !result.sessions.length ? <p>Your first message will start a saved chat.</p>
           : result.sessions.map(row => <button type="button" key={row.chat_id}
-            onClick={() => select(row.chat_id)}
+            onClick={() => openSession(row.chat_id)}
             className="block min-h-12 w-full rounded-lg px-3 py-2 text-left hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary">
             <span className="block truncate font-medium">{row.label}</span>
             <span className="text-xs text-muted-foreground">{new Date(row.updated_at).toLocaleDateString()}</span>
@@ -83,12 +114,27 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
   const [thread, setThread] = useState(null)
   const [history, showHistory] = useState(false)
   const [answer, setAnswer] = useState('')
-  const ready = Boolean(advisor?.workflow && advisor.appId && advisor.projectRegistryId)
-  function choose(id) {
+  const activeSession = useRef(null)
+  const historyButton = useRef(null)
+  const conversation = useRef(null)
+  const ready = advisorReady(advisor)
+  function closeHistory() {
     showHistory(false)
-    if (id && id === thread?.id) return
+    requestAnimationFrame(() => historyButton.current?.focus())
+  }
+  function choose(id) {
+    if (id && (id === activeSession.current || id === thread?.id)) {
+      closeHistory()
+      return
+    }
+    activeSession.current = null
+    showHistory(false)
     setAnswer('')
     setThread(id ? { id } : null)
+    requestAnimationFrame(() => {
+      const panel = conversation.current
+      if (panel) (panel.querySelector('textarea:enabled') || panel).focus()
+    })
   }
   return <>
     <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-1 border-b border-border px-3 sm:px-5">
@@ -97,7 +143,7 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
       </span>
       <div className="flex flex-wrap items-center gap-1 text-sm">
         {chatAction?.(answer)}
-        {ready && historyEnabled && <button type="button" aria-haspopup="dialog" aria-label="Chat history" title="Chat history"
+        {ready && historyEnabled && <button ref={historyButton} type="button" aria-haspopup="dialog" aria-label="Chat history" title="Chat history"
           onClick={() => showHistory(true)} className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg hover:bg-muted sm:px-2">
           <History size={18} aria-hidden /><span className="hidden sm:inline">History</span>
         </button>}
@@ -109,13 +155,15 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
     </div>
     {chatNotice}
     {!ready ? <p role="status" className="p-5 text-muted-foreground">Chat will be available when this app is linked to a project.</p>
-      : <div className="h-[clamp(15rem,calc(100dvh-33rem),40rem)] min-w-0 sm:h-[clamp(20rem,calc(100dvh-30rem),44rem)]">
+      : <div ref={conversation} tabIndex={-1} role="group" aria-label="Private chat"
+        className="h-[clamp(15rem,calc(100dvh-33rem),40rem)] min-w-0 sm:h-[clamp(20rem,calc(100dvh-30rem),44rem)]">
         {thread ? <WorkflowChat key={thread.id || 'new'} workflow={advisor.workflow} appId={advisor.appId}
           userId={actorId} existingChatId={thread.id} freshSession={!thread.id} initialMessage={thread.message}
           initialContext={{ project_registry_id: advisor.projectRegistryId }} getAccessToken={advisor.getAccessToken}
           presentation="studio" showHeader={false} backgroundImage={null} onArtifact={textOnly}
           brandName="Mozaiks" assistantLabel="Mozaiks" composerLabel="Ask about this app"
           transcriptLabel="Private app conversation"
+          onSessionChange={id => { activeSession.current = id }}
           onLatestMessage={message => {
             if (!chatAction && !replyActions) return
             const reply = message?.sender === 'assistant' && !message.isStreaming
@@ -126,6 +174,7 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
           : <FirstQuestion name={name} disabled={checking} onSend={message => setThread({ message })} />}
       </div>}
     {answer && replyActions?.(answer)}
-    {history && !checking && <ChatHistory {...{ dashboardAppId, name }} select={choose} close={() => showHistory(false)} />}
+    {history && ready && historyEnabled && !checking &&
+      <ChatHistory {...{ dashboardAppId, name }} select={choose} close={closeHistory} />}
   </>
 }

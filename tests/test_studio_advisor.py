@@ -265,7 +265,8 @@ def advisor_sessions(monkeypatch):
     monkeypatch.setitem(studio.app.dependency_overrides, studio.require_user_scope, lambda: actor)
     state = studio.app.state
     monkeypatch.setattr(state, "loaded_app_id", "studio", raising=False)
-    for key in ("list_studio_app_bindings", "resolve_studio_dashboard_app_id", "studio_dashboard_advisor_workflow"):
+    for key in ("list_studio_app_bindings", "resolve_studio_dashboard_app_id", "studio_dashboard_advisor_workflow",
+                "verify_studio_advisor_owner"):
         monkeypatch.setattr(state, key, None, raising=False)
 
     async def lookup(*, owner_user_id, app_id=None, build_registry_id=None):
@@ -380,3 +381,113 @@ def test_advisor_history_empty_project_does_not_read_streams_or_start_a_chat(adv
     assert p.client.get(LOCAL_PATH).json() == {"sessions": []}
     p.events.aggregate.assert_not_called()
     p.sessions.insert_one.assert_not_called()
+
+
+@pytest.fixture
+def saved_advisor(advisor_sessions, monkeypatch):
+    from mozaiksai.core.runtime.composition.platform_hooks import PlatformHookRegistry
+    from mozaiksai.core.session import router
+    from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+    from mozaiksai.hosts import studio
+
+    p = advisor_sessions
+    p.hooks = PlatformHookRegistry()
+    studio.register_studio_platform_hooks(p.hooks)
+    monkeypatch.setattr(PlatformHookRegistry, "_instance", p.hooks)
+    p.router = router.SessionRouter(persistence=_PERSISTENCE_MANAGER)
+    monkeypatch.setattr(router, "_router", p.router)
+    p.chat = {"_id": "saved", "app_id": "studio", "user_id": "owner", "workflow_name": WORKFLOW,
+              "project_registry_id": "registry-1"}
+
+    async def find_one(query, projection):
+        if all(p.chat.get(key) == value for key, value in query.items()):
+            return {key: value for key, value in p.chat.items() if key == "_id" or key in projection}
+
+    p.sessions.find_one = AsyncMock(side_effect=find_one)
+    return p
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mapped", [False, True])
+async def test_advisor_revocation_stops_socket_and_explicit_replay(saved_advisor, monkeypatch, mapped):
+    from mozaiksai.core.transport.run_replay import WorkflowRunReplayer
+    from mozaiksai.core.transport.simple_transport import SimpleTransport
+    from mozaiksai.hosts import platform
+
+    p = saved_advisor
+    if mapped:
+        # The host can verify a dashboard owner even before a build is linked.
+        p.state.studio_dashboard_advisor_workflow = "DashboardAdvisor"
+        p.state.verify_studio_advisor_owner = AsyncMock(return_value=True)
+        p.chat.update(workflow_name="DashboardAdvisor", project_registry_id="selected-app")
+    workflow = p.chat["workflow_name"]
+    socket = SimpleNamespace(query_params={}, close=AsyncMock())
+    conn = {"websocket": socket, "user_id": "owner", "app_id": "studio", "workflow_name": workflow}
+    transport = SimpleNamespace(connections={"saved": conn}, send_event_to_ui=AsyncMock(), handle_websocket=AsyncMock())
+    replay = AsyncMock(return_value={})
+    monkeypatch.setattr(WorkflowRunReplayer, "handle_resume_request", replay)
+    await SimpleTransport._handle_resume_request(transport, "saved", -1, socket)
+    replay.assert_awaited_once()
+    p.sessions.find_one.assert_awaited_with(
+        {"_id": "saved", "app_id": "studio", "user_id": "owner", "workflow_name": workflow},
+        {"project_registry_id": 1},
+    )
+    if mapped:
+        p.state.verify_studio_advisor_owner.assert_awaited_once_with(
+            host_app_id="studio", owner_user_id="owner", dashboard_app_id="selected-app",
+        )
+        p.state.verify_studio_advisor_owner.return_value = False
+    else:
+        p.record["owner_user_id"] = "new-owner"
+
+    # A second replay on the original socket must recheck the project.
+    with pytest.raises(ValueError, match="Workflow session is unavailable"):
+        await SimpleTransport._handle_resume_request(transport, "saved", -1, socket)
+    replay.assert_awaited_once()
+
+    # A fresh connection must fail before resolving another chat or emitting metadata.
+    monkeypatch.setattr(platform.runtime_app, "_chat_coll", AsyncMock(return_value=p.sessions))
+    monkeypatch.setattr(platform.runtime_app, "simple_transport", transport)
+    monkeypatch.setattr(platform, "authenticate_websocket_with_path_binding", AsyncMock(return_value=p.actor))
+    monkeypatch.setattr(platform, "get_ordered_workflow_names", lambda: [workflow])
+    monkeypatch.setattr(platform, "is_runnable_workflow_name", lambda name: name == workflow)
+    monkeypatch.setattr(p.router, "resolve_resume", AsyncMock())
+    await platform.websocket_endpoint(socket, workflow, "studio", "saved", "owner")
+    socket.close.assert_awaited_once_with(code=1011, reason="Session validation failed")
+    p.router.resolve_resume.assert_not_awaited()
+    transport.send_event_to_ui.assert_not_awaited()
+    transport.handle_websocket.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selection", [None, ["selected-app"], "bad id"])
+async def test_advisor_resume_refuses_invalid_stored_project_before_host_lookup(saved_advisor, selection):
+    from mozaiksai.core.session import get_session_router_for_chat
+
+    p = saved_advisor
+    p.state.studio_dashboard_advisor_workflow = "DashboardAdvisor"
+    p.state.verify_studio_advisor_owner = AsyncMock(return_value=True)
+    p.chat.update(workflow_name="DashboardAdvisor", project_registry_id=selection)
+    with pytest.raises(ValueError, match="Advisor conversation is unavailable"):
+        await get_session_router_for_chat(app_id="studio", user_id="owner", chat_id="saved")
+    p.state.verify_studio_advisor_owner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mapped_resume_requires_explicit_current_ownership(saved_advisor, mapped_advisor):
+    from mozaiksai.core.session import get_session_router_for_chat
+
+    p = saved_advisor
+    p.chat.update(workflow_name="DashboardAdvisor", project_registry_id="selected-app")
+    for verify in (None, AsyncMock(return_value=1), AsyncMock(return_value=None)):
+        p.state.verify_studio_advisor_owner = verify
+        with pytest.raises(ValueError, match="Advisor conversation is unavailable"):
+            await get_session_router_for_chat(app_id="studio", user_id="owner", chat_id="saved")
+
+
+@pytest.mark.asyncio
+async def test_advisor_guard_does_not_require_a_saved_chat_at_launch_or_query_other_workflows(saved_advisor):
+    p = saved_advisor
+    await p.hooks.call_chat_session_fields("studio", "owner", WORKFLOW, "new", phase="prepare")
+    await p.hooks.call_chat_session_fields("studio", "owner", "OtherWorkflow", "other", phase="resume")
+    p.sessions.find_one.assert_not_awaited()

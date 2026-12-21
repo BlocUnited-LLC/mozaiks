@@ -4,6 +4,8 @@
 
 **Docs** lists recent saved versions. Select one to open that exact version in **Project**. **All versions** opens the full project history. Switching tabs keeps the chat and unsent text in place.
 
+Opening the current chat from History keeps an unsent follow-up. Press Escape to return to History’s button. Selecting another conversation checks access again before opening it. A queued Ask message stays in its original conversation. When the project advisor is unavailable, the general assistant stays accessible where the host enables it.
+
 ## Reuse in Studio hosts
 
 Use the named `PrivateAppOverview` export from `@mozaiks/factory-app-ui` inside an existing authorized owner route. The first-party `StudioPrivateOverview` adapter uses the verified registry entry for the selected app. Keep the separate metrics view free of private content.
@@ -19,5 +21,7 @@ Use the named `PrivateAppOverview` export from `@mozaiks/factory-app-ui` inside 
 Local Studio uses `StudioAdvisor` with the selected Factory build registry ID. It reads verified project facts and can summarize the saved brief and available metrics. It cannot edit or launch an app.
 
 A host supplying `app.state.list_studio_app_bindings` must set `app.state.studio_dashboard_advisor_workflow` to the workflow that persists its verified dashboard ID in `project_registry_id`. An absent or ambiguous binding blocks history. Neither the workflow nor the authenticated owner comes from the history query.
+
+Provide an async `app.state.verify_studio_advisor_owner` callback accepting the named arguments `host_app_id`, `owner_user_id` and `dashboard_app_id`. Return `True` only for the current owner of that project on that host. This lets the server recheck access when connecting or resuming a chat, including projects that do not yet have a linked build.
 
 The shared `WorkflowChat` accepts `initialMessage` for a fresh user-initiated session or `existingChatId` for replay. Replay takes precedence and never submits an initial message. A failed send keeps the question available for manual retry.

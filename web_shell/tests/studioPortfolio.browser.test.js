@@ -258,6 +258,7 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
       'function View() {',
       '  const [project, setProject] = useState("lesson-ledger")',
       '  window.changeApp = setProject',
+      '  if (project === "unlinked") return <PrivateAppOverview actorId="owner" dashboardAppId={project} />',
       '  if (project === "reply-actions") return <PrivateAppOverview actorId="owner" dashboardAppId={project}',
       '    advisor={{ workflow: "StudioAdvisor", replyAgent: "AdvisorAgent", appId: "studio", projectRegistryId: "build" }}',
       '    replyActions={reply => <p data-reply="">{reply}</p>} />',
@@ -275,7 +276,10 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
         resolveDir: shell, loader: 'jsx', contents: [
           'const setPageHasAssistant = active => { window.assistant = active }',
           'export const useChatUI = () => ({ user: {id: "owner"}, setPageHasAssistant })',
-          'export const WorkflowChat = props => { window.latest = props.onLatestMessage; return <output>{JSON.stringify(props)}</output> }',
+          'export const WorkflowChat = props => {',
+          '  window.started = props.onSessionChange; window.latest = props.onLatestMessage',
+          '  return <><output>{JSON.stringify(props)}</output><input aria-label="Next question" /></>',
+          '}',
         ].join('\n'),
       }))
     } }],
@@ -285,6 +289,7 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
   page.setDefaultTimeout(4000)
   const errors = [], requests = []
+  let revoked = false
   page.on('pageerror', error => errors.push(error.message))
   await page.route('**/*', async route => {
     const request = route.request()
@@ -299,7 +304,10 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
       ],
     } })
     if (url.pathname === '/api/studio/apps/lesson-ledger/advisor/sessions') return route.fulfill({ json: {
-      sessions: [{ chat_id: 'prior', label: 'How is my app doing?', updated_at: '2026-01-02T10:00:00Z' }],
+      sessions: revoked ? [] : [
+        { chat_id: 'prior', label: 'How is my app doing?', updated_at: '2026-01-02T10:00:00Z' },
+        { chat_id: 'current', label: 'My current chat', updated_at: '2026-01-03T10:00:00Z' },
+      ],
     } })
     return route.abort()
   })
@@ -330,9 +338,34 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
   assert.equal(first.initialMessage, 'What’s next?')
   assert.equal(first.freshSession, true)
   assert.deepEqual(first.initialContext, { project_registry_id: 'registry-lesson-ledger' })
-  await page.getByRole('button', { name: 'Chat history' }).click()
-  await page.getByRole('button', { name: /How is my app doing/ }).click()
+  await page.evaluate(() => window.started('current'))
+  const draft = page.getByRole('textbox', { name: 'Next question' })
+  await draft.fill('Do not lose this follow-up')
+  const history = page.getByRole('button', { name: 'Chat history' })
+  await history.press('Enter')
+  const prior = page.getByRole('button', { name: /How is my app doing/ })
+  await prior.press('Escape')
+  await expect(page.getByRole('dialog', { name: 'Chat history' })).toHaveCount(0)
+  await expect(history).toBeFocused()
+  await history.press('Enter')
+  await page.getByRole('button', { name: 'My current chat' }).press('Enter')
+  await expect(page.getByRole('dialog', { name: 'Chat history' })).toHaveCount(0)
+  await expect(history).toBeFocused()
+  await expect(draft).toHaveValue('Do not lose this follow-up')
+  assert.equal(JSON.parse(await workflow.innerText()).existingChatId, undefined)
+  await history.press('Enter')
+  await expect(prior).toBeVisible()
+  revoked = true
+  await prior.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('Couldn’t load')
+  assert.equal(JSON.parse(await workflow.innerText()).existingChatId, undefined)
+  revoked = false
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await prior.press('Enter')
   await expect(workflow).toContainText('prior')
+  await expect(page.getByRole('group', { name: 'Private chat' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(draft).toBeFocused()
   const resumed = JSON.parse(await workflow.innerText())
   assert.equal(resumed.existingChatId, 'prior')
   assert.equal(resumed.initialMessage, undefined)
@@ -354,11 +387,14 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
     await page.evaluate(message => window.latest(message), { ...final, ...invalid })
     await expect(reply).toHaveCount(0)
   }
+  await page.evaluate(() => window.changeApp('unlinked'))
+  await expect(page.getByText(/Chat will be available/)).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.assistant)).toBe(false)
   await page.evaluate(() => window.changeApp(null))
   await expect.poll(() => page.evaluate(() => window.assistant)).toBe(false)
   assert.deepEqual(requests, [
     ['/api/studio/build/history?build_registry_id=registry-lesson-ledger&limit=100', 'Bearer fixture-owner'],
-    ['/api/studio/apps/lesson-ledger/advisor/sessions', 'Bearer fixture-owner'],
+    ...Array.from({ length: 7 }, () => ['/api/studio/apps/lesson-ledger/advisor/sessions', 'Bearer fixture-owner']),
   ])
   assert.deepEqual(errors, [])
 })

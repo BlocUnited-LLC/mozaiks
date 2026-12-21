@@ -5,7 +5,7 @@ import { useChatUI } from '@mozaiks/chat-ui'
 import { fetchOverviewDocuments } from './projectRoomApi.js'
 import { documentName, projectDocumentPath } from './projectRoomModel.js'
 import { getStudioAccessToken } from './studioApi.js'
-import PrivateAgentChat from './PrivateAgentChat.jsx'
+import PrivateAgentChat, { advisorReady } from './PrivateAgentChat.jsx'
 
 function RecentDocuments({ dashboardAppId, targetAppId, buildRegistryId }) {
   const [result, setResult] = useState(null)
@@ -62,10 +62,12 @@ function PrivatePanels({ dashboardAppId, targetAppId, buildRegistryId, actorId, 
   const prefix = useId()
   const [current, select] = useState('agent')
   const { setPageHasAssistant } = useChatUI()
+  const hasAssistant = !checking && advisorReady(advisor)
   useEffect(() => {
+    if (!hasAssistant) return
     setPageHasAssistant?.(true)
     return () => setPageHasAssistant?.(false)
-  }, [setPageHasAssistant])
+  }, [setPageHasAssistant, hasAssistant])
 
   function move(event) {
     if (!['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
@@ -105,7 +107,7 @@ export function PrivateAppOverview(props) {
   const { actorId, dashboardAppId, targetAppId, buildRegistryId, advisor } = props
   if (!actorId || !dashboardAppId) return null
   const scope = JSON.stringify([actorId, dashboardAppId, targetAppId, buildRegistryId,
-    advisor?.workflow, advisor?.appId, advisor?.projectRegistryId])
+    advisor?.workflow, advisor?.appId, advisor?.projectRegistryId, advisor?.replyAgent])
   return <PrivatePanels key={scope} {...props} />
 }
 
