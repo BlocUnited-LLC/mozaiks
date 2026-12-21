@@ -23,6 +23,15 @@ function savedKey(record, field) {
   return Number.isFinite(value) || (typeof value === 'string' && value.trim()) ? value : null;
 }
 
+// A list refresh can return the same JSON record with fresh references and
+// reordered keys. Compare every field so edits to the same ID still propagate.
+function sameRecord(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameRecord(a[key], b[key]));
+}
+
 // Consume the refresh marker once per document, including when the record
 // disappeared or the next navigation was to a different page.
 const OPEN_ANSWER = 'mozaiks:open-answer';
@@ -53,16 +62,19 @@ export function useRecordSelection(rows, recordKeyField, collection) {
     const id = savedKey(current.row, recordKeyField);
     const matches = rows?.filter(row => savedKey(row, recordKeyField) === id);
     const fresh = matches?.length === 1 ? matches[0] : null;
-    if (fresh !== current.row && JSON.stringify(fresh) !== JSON.stringify(current.row)) {
+    if (!sameRecord(fresh, current.row)) {
       setChoice({ scope, row: fresh, restored: true });
     }
   }
 
   const select = useCallback(next => {
-    pendingAnswer = null;
     setChoice(last => {
       const row = last?.scope === scope ? last.row : null;
-      return { scope, row: typeof next === 'function' ? next(row) : next };
+      const selected = typeof next === 'function' ? next(row) : next;
+      // Preserve both reference and restoration state on a list echo. A
+      // clear must still cancel a pending lookup even before a row arrives.
+      if (row && sameRecord(row, selected)) return last;
+      return { scope, row: selected };
     });
   }, [scope]);
 
@@ -89,6 +101,7 @@ export function useRecordSelection(rows, recordKeyField, collection) {
 
   useEffect(() => {
     if (!scope || !current || current.restored) return;
+    pendingAnswer = null;
     let active = true;
     async function persist() {
       const id = savedKey(current.row, recordKeyField);
