@@ -2166,6 +2166,52 @@ for (const [revenue, cost] of [[100, 40], [null, 40], [100, null], [0, 0]]) {
   });
 }
 
+test('Overview keeps Metrics focused through refresh and clears failed analytics until retry', async ({ page }) => {
+  await mockOverviewProgress(page, { lifecycle: 'active', currentBuildRun: null, revenue: 42, cost: 3 });
+  await page.goto(`/apps/${APP_ID}/overview`);
+  const metrics = page.locator('main').getByRole('button', { name: 'Metrics', exact: true });
+  await metrics.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Metrics', exact: true });
+  const refresh = dialog.getByRole('button', { name: 'Refresh', exact: true });
+  const mrr = dialog.getByText('MRR', { exact: true }).locator('..');
+  await expect(mrr).toContainText('$42.00');
+  await expect(refresh).toBeEnabled();
+
+  // Keep the real app data hook pending after analytics fails. A loading
+  // replacement would unmount the dialog and throw away keyboard focus.
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/studio/overview?**', async route => {
+    await pending;
+    await route.fallback();
+  }, { times: 1 });
+  await page.route('**/api/studio/analytics/apps/**', route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  try {
+    await refresh.focus();
+    await page.keyboard.press('Space');
+    await expect(dialog.getByText('Updating metrics…')).toBeVisible();
+    await expect(dialog.getByRole('alert')).toContainText('could not be updated');
+    await expect(mrr).toContainText('Unavailable');
+    await expect(dialog.getByText('$42.00')).toHaveCount(0);
+    await expect(refresh).toBeFocused();
+    await expect(refresh).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(refresh).toBeEnabled();
+  await expect(refresh).toBeFocused();
+  await expect(dialog.getByText('Runtime cost', { exact: true }).locator('..')).toContainText('$3.00');
+  await page.keyboard.press('Enter');
+  await expect(mrr).toContainText('$42.00');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await expect(refresh).toBeEnabled();
+  await expect(refresh).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(metrics).toBeFocused();
+});
+
 test('app project route stays responsive across desktop and mobile widths', async ({ page }, testInfo) => {
   // The onboarding tour would cover the document cards on mobile.
   await page.route('**/api/modules/user_onboarding/get_onboarding_status**', (route) => route.fulfill({
