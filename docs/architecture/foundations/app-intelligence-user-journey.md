@@ -421,6 +421,25 @@ worker restart or cache eviction, Factory exercises the verified baseline
 again before comparing it to the candidate. It never loads observations
 from a bundle or a caller-provided validation result.
 
+#### Running affected checks first during a repair
+
+When validation consumes a saved repair, the repair policy records its saved
+paths for that pass. With a complete accepted baseline and an impact
+selection, Factory first runs journeys the graph links to those paths.
+Journeys affected only by earlier edits run with the remaining checks.
+Both groups keep their catalog order. For example, a change confined
+to a search filter can move the search journey ahead of create and edit.
+The baseline itself always runs in catalog order. Missing evidence, a
+rejected repair, an unrelated change or a later validation with only repair
+history uses the normal order.
+
+The first failed assertion in a prioritized run produces an
+`APP_GENERATOR_REPAIR_JOURNEY` log entry after preview cleanup. Its archive
+digest and zero-based catalog index identify the check without logging
+fixture data. Validation stays pending until the remaining checks finish
+or the existing timeout applies. Ordering cannot grant acceptance, schedule
+another task or turn an incomplete run into passing coverage.
+
 #### Comparing predictions with actual results
 
 For each observed candidate, read `impact` beside `selection` in the
@@ -444,10 +463,15 @@ affect that journey. A selected journey can pass.
   `imports` shows direct file imports touching those paths in the candidate,
   from importing source to imported target. Each journey records its reason,
   matched nodes and relationships, outcome and elapsed time.
+- `execution_order` lists the candidate check IDs as run. Outcome lists
+  and the catalog digest remain in declaration order. When a check fails,
+  `first_failure_ms` sums preview time through the first failed check.
+  This measures time to feedback. The full run still includes every check.
 - `candidate_ms` sums the candidate previews, including startup and teardown.
   `outside_selection_ms` measures time spent on checks outside a complete
-  prediction. Both exclude baseline collection. No time is saved during this
-  measurement. The browser run cannot attribute generation tokens or model
+  prediction. All three durations exclude baseline collection. Earlier
+  feedback does not reduce the number of previews or establish a saving
+  in total runtime. The browser run cannot attribute generation tokens or model
   charges to an individual check.
 
 A report keeps at most 16 changed files and 16 direct imports. It drops

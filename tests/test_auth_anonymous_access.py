@@ -1712,6 +1712,7 @@ def test_direct_studio_routes_classify_app_ownership_authority() -> None:
         "GET /api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/observations": "resolve_value_engine_concept",
         "POST /api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/observations": "resolve_value_engine_concept",
         "GET /api/studio/apps/{dashboard_app_id}/branding": "_get_owned_dashboard_app_record",
+        "GET /api/studio/apps/{dashboard_app_id}/advisor/sessions": "_get_owned_dashboard_app_record",
         "POST /api/studio/apps/{dashboard_app_id}/refinement/pause": "_get_owned_dashboard_app_record",
         "POST /api/studio/apps/{dashboard_app_id}/refinement/return-to-saved": "_get_owned_dashboard_app_record",
         "GET /api/studio/apps/{dashboard_app_id}/launch": "_get_owned_dashboard_app_record",
@@ -1773,8 +1774,10 @@ def test_direct_studio_routes_classify_app_ownership_authority() -> None:
         | peer_routes
         | routes_without_app_scope
     )
-    assert len(direct_route_list) == len(direct_routes) == 56
+    assert len(direct_route_list) == len(direct_routes) == 57
     assert direct_routes.keys() == classified
+    history = direct_routes["GET /api/studio/apps/{dashboard_app_id}/advisor/sessions"]
+    assert studio.require_studio_user in {dep.call for dep in history.dependant.dependencies}
     assert len(owned_app_routes) == 8
     for key in owned_app_routes:
         assert "_resolve_owned_app_scope" in named_calls(direct_routes[key].endpoint, awaited_only=True), key

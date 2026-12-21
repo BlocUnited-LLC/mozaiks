@@ -259,6 +259,10 @@ def prepare_bundle_repair(
         "selected_task_ids": sorted(tried | ({chosen["task_id"]} if chosen else set())),
         "retried_task_ids": sorted(retried | ({chosen["task_id"]} if chosen and "previous_rejection" in chosen else set())),
     }
+    # Only this validation consumed the saved response. History survives
+    # later validations (including export) and cannot identify a fresh repair.
+    if scan.get("passed") and active.get("status") == "responded" and active.get("request_id"):
+        result["repaired_paths"] = active.get("saved_paths") or []
     for suffix, value in {
         "status": status, "target": result["target_agent"], "attempt_count": attempts,
         "max_attempts": max_attempts, "request": request, "errors": errors,

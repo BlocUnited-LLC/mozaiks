@@ -11,6 +11,7 @@ import { useAppStudioData } from './useAppStudioData.js'
 import { useAppAnalytics } from './useStudioAnalytics.js'
 import { studioFetch } from './studioApi.js'
 import { useStudioSessionKey } from './useStudioSessionKey.js'
+import { StudioPrivateOverview } from './PrivateAppOverview.jsx'
 import AppOverviewFrame from './AppOverviewFrame.jsx'
 
 function metricValue(analytics, id) {
@@ -96,11 +97,14 @@ function SelectedAppOverview({ dashboardAppId, targetAppId, buildRegistryId }) {
     setMetricsOpen(false)
     requestAnimationFrame(() => metricsButton.current?.focus())
   }
-  const summary = <>
+  const refreshStatus = <>
     {refreshing && <p role="status" className="text-sm text-muted-foreground">Updating metrics…</p>}
     {analyticsError && !analyticsLoading && <p role="alert" className="text-sm text-warning">
       Revenue and active users could not be updated. Try refreshing again.
     </p>}
+  </>
+  const summary = <>
+    {refreshStatus}
     <SummaryStrip items={items} />
     {unpriced && <p className="text-sm text-muted-foreground">Runtime cost is unavailable because some recorded models have no price.</p>}
     {run?.updated_at && <p className="text-sm text-muted-foreground">Build updated {formatDateTimeLabel(run.updated_at)}.</p>}
@@ -113,10 +117,22 @@ function SelectedAppOverview({ dashboardAppId, targetAppId, buildRegistryId }) {
     <div className="flex flex-wrap items-center gap-2">{status}</div>
     {summary}
   </div>
+  const privateApp = dataMode === 'live' && data.registeredApp?.app_id === dashboardAppId
+  const highlights = privateApp && <div className="grid grid-cols-2 gap-1 sm:grid-cols-4 border-t border-white/15 bg-slate-950/60 p-2">
+    {items.filter(item => ['revenue', 'users', 'cost', 'tokens'].includes(item.id)).map(item =>
+      <Link key={item.id} to={root + ({ revenue: '/revenue', users: '/audience', cost: '/usage', tokens: '/usage' })[item.id]}
+        className="rounded-lg px-2 py-1 text-center hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-cyan-300">
+        <span className="block text-xs text-slate-300">{item.label}</span>
+        <strong className="text-sm sm:text-base">{item.value}</strong>
+      </Link>)}
+  </div>
   return <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
     <OverviewIdentity appId={dashboardAppId} live={dataMode === 'live'} name={name}
-      description={app.description} status={status} metricsButton={metricsButton} onMetrics={() => setMetricsOpen(true)} />
-    {summary}
+      description={app.description} status={status} highlights={highlights} metricsButton={metricsButton} onMetrics={() => setMetricsOpen(true)} />
+    {privateApp && !metricsOpen && refreshStatus}
+    {privateApp
+      ? <StudioPrivateOverview {...{ dashboardAppId, name }} registeredApp={data.registeredApp} />
+      : summary}
     {metricsOpen && <Modal open title="Metrics" size="large" onClose={closeMetrics}>
       <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center justify-between gap-2">

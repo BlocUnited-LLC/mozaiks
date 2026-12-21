@@ -94,7 +94,9 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
                     block += (
                         "\nImport { RecordWorkflowAction, useRecordSelection } from '@mozaiks/chat-ui'. "
                         "For page-owned selection replace useState(null) with this hook. Pass freshly authorized, "
-                        "complete saved rows. Preserve equivalent route-controlled selection."
+                        "complete saved rows. Preserve equivalent route-controlled selection. "
+                        "Drive list effects with stable query inputs and scalar keys. Keep the rows and selected "
+                        "objects they replace out of effect and loader dependencies."
                         f"\nconst [selectedRecord, setSelectedRecord] = useRecordSelection(rows, {json.dumps(row_key)}, "
                         f"{json.dumps(collection)});"
                         "\nRender this button with a product-specific label. Keep the literal key on the row, "

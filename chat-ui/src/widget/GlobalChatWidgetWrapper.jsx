@@ -51,6 +51,7 @@ const GlobalChatWidgetWrapper = () => {
     isChatOverlayOpen,
     setIsChatOverlayOpen,
     activeWorkflowName,
+    pageHasAssistant,
   } = useChatUI();
 
   const matchedPage = useMemo(() => {
@@ -93,7 +94,7 @@ const GlobalChatWidgetWrapper = () => {
   // This keeps the persistent widget available across module/admin/discovery pages
   // without any per-page opt-in.
   useEffect(() => {
-    if (!isAppRoute) {
+    if (!isAppRoute || pageHasAssistant) {
       if (isWidgetVisible) setIsWidgetVisible(false);
       if (isChatOverlayOpen) setIsChatOverlayOpen(false);
       return;
@@ -104,29 +105,24 @@ const GlobalChatWidgetWrapper = () => {
     if (!isWidgetVisible) {
       setIsWidgetVisible(true);
     }
-  }, [isAppRoute, isInWidgetMode, isWidgetVisible, isChatOverlayOpen,
+  }, [isAppRoute, pageHasAssistant, isInWidgetMode, isWidgetVisible, isChatOverlayOpen,
     setIsInWidgetMode, setIsWidgetVisible, setIsChatOverlayOpen]);
 
-  // Chat and unresolved/redirecting routes have no app-page widget owner.
-  if (!isAppRoute) {
-    return null;
-  }
-
-  // Don't render if not in widget mode or widget is hidden
-  if (!isInWidgetMode || !isWidgetVisible) {
+  // An eligible page can own its own assistant while the global Ask
+  // connection and its pending sends stay mounted across navigation.
+  if (!isAppRoute || !isInWidgetMode) {
     return null;
   }
 
   return (
-    <>
-      <PersistentChatWidget
-        workflowName={activeWorkflowName}
-        pageContext={pageContext}
-        pagePath={pagePath}
-        freshStartPath={freshStartPath}
-        supportModule={navigation?.support_module ?? null}
-      />
-    </>
+    <PersistentChatWidget
+      suppressed={pageHasAssistant || !isWidgetVisible}
+      workflowName={activeWorkflowName}
+      pageContext={pageContext}
+      pagePath={pagePath}
+      freshStartPath={freshStartPath}
+      supportModule={navigation?.support_module ?? null}
+    />
   );
 };
 
