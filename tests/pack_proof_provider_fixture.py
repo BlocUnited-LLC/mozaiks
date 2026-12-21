@@ -203,9 +203,13 @@ async def run_provider_probe(app_root: Path, *, mongo_uri: str, pack_id: str, mo
     receipt = next(row for row in events if row.get("event") == "provider_fixture")
     expected = set(CLOUD_ROUTES) if pack_id == "mozaiks_cloud" else {"subscription", "usage", "review"}
     if pack_id == "mozaikspay":
-        # The sweep calls public list_plans. The role smoke drives a validated
-        # decision with fixture inputs and must submit it exactly once.
-        expected.add("decision" if mode == "smoke" else "catalog")
+        # Both modes read the live catalog: the sweep through public list_plans,
+        # the role smoke through get_my_subscription, which names the member's
+        # own plan from it. The role smoke also drives a validated decision with
+        # fixture inputs and must submit it exactly once.
+        expected.add("catalog")
+        if mode == "smoke":
+            expected.add("decision")
         assert sum(row["route"] == "decision" for row in receipt["calls"]) == int(mode == "smoke"), receipt
     assert {row["route"] for row in receipt["calls"]} == expected, receipt
     assert all(row["accepted"] for row in receipt["calls"]), receipt
