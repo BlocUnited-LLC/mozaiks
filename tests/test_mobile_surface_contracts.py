@@ -282,6 +282,8 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
     assert console_components == (route_components - APP_AUTH_COMPONENTS) | {
         "AppStudioChrome",
         "AppOverviewFrame",
+        "PrivateAgentChat",
+        "PrivateAppOverview",
         "CreateAppRedirectPage",
         "RefinementControls",
         "SettingsRefinement",
@@ -333,6 +335,8 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/workflows/AgentGenerator/ui/WorkflowPlanReview.jsx",
         "factory_app/app/admin/pages/AppStudioChrome.jsx",
         "factory_app/app/admin/pages/AppOverviewFrame.jsx",
+        "factory_app/app/admin/pages/PrivateAgentChat.jsx",
+        "factory_app/app/admin/pages/PrivateAppOverview.jsx",
         "factory_app/app/admin/pages/CreateAppRedirectPage.jsx",
         "factory_app/app/admin/pages/RefinementControls.jsx",
         "factory_app/app/admin/pages/SettingsRefinement.jsx",

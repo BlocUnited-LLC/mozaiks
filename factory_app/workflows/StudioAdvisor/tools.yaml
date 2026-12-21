@@ -1,0 +1,16 @@
+tools:
+  - agent: OpenChatAgent
+    file: tools/overview.py
+    function: await_question
+    description: Wait for the owner's first question without invoking a model.
+    tool_type: Agent_Tool
+  - agent: ProjectFactsAgent
+    file: tools/overview.py
+    function: read_project_facts
+    description: Read the app owner's current project status and available metrics.
+    tool_type: Agent_Tool
+  - agent: UnavailableAgent
+    file: tools/overview.py
+    function: explain_unavailable
+    description: Explain how to reopen the app when its status cannot be verified.
+    tool_type: Agent_Tool

@@ -15,7 +15,7 @@ function historyUrl(buildRegistryId, params) {
 }
 
 async function readVersions(buildRegistryId, params, signal, targetAppId = null) {
-  const response = await studioFetch(historyUrl(buildRegistryId, params), { signal })
+  const response = await studioFetch(historyUrl(buildRegistryId, params), { signal, cache: 'no-store' })
   if (!response?.ok) throw new Error(`Saved documents unavailable: ${response?.status ?? 'no response'}`)
   const body = await response.json()
   if (targetAppId && (body?.app_id !== targetAppId || !Array.isArray(body.artifact_versions))) {
@@ -24,12 +24,26 @@ async function readVersions(buildRegistryId, params, signal, targetAppId = null)
   return Array.isArray(body?.artifact_versions) ? body.artifact_versions : []
 }
 
-function firstPage(buildRegistryId, signal) {
-  return readVersions(buildRegistryId, { limit: String(HISTORY_PAGE_LIMIT) }, signal)
+export async function fetchOverviewDocuments(buildRegistryId, targetAppId, signal) {
+  if (!buildRegistryId || !targetAppId) throw new Error('A linked app is required.')
+  const { versions, unknownFamilies } = await fetchProjectVersions(buildRegistryId, { signal, targetAppId })
+  if (unknownFamilies.length || versions.some(row => row?.app_id !== targetAppId)) {
+    throw new Error('Could not verify the selected app’s documents.')
+  }
+  // A new brief at v1 can be more recent than a design at v8.
+  const unique = [...new Map(versions.map(row => [row.id, row])).values()]
+  return unique.filter(row => PROJECT_DOCUMENT_FAMILIES.includes(row.build_family)
+    && row.lifecycle_status !== 'deleted' && typeof row.id === 'string' && row.id.trim())
+    .sort((left, right) => (Date.parse(right.created_at) || 0) - (Date.parse(left.created_at) || 0))
+    .slice(0, 6)
 }
 
-function familyPage(buildRegistryId, family, signal) {
-  return readVersions(buildRegistryId, { build_family: family, limit: String(FAMILY_PAGE_LIMIT) }, signal)
+function firstPage(buildRegistryId, signal, targetAppId) {
+  return readVersions(buildRegistryId, { limit: String(HISTORY_PAGE_LIMIT) }, signal, targetAppId)
+}
+
+function familyPage(buildRegistryId, family, signal, targetAppId) {
+  return readVersions(buildRegistryId, { build_family: family, limit: String(FAMILY_PAGE_LIMIT) }, signal, targetAppId)
 }
 
 /**
@@ -42,10 +56,10 @@ function familyPage(buildRegistryId, family, signal) {
  * its own.
  * A failed first request throws; a failed follow-up leaves its family unknown.
  */
-export async function fetchProjectVersions(buildRegistryId, { signal } = {}) {
-  const first = await firstPage(buildRegistryId, signal)
+export async function fetchProjectVersions(buildRegistryId, { signal, targetAppId } = {}) {
+  const first = await firstPage(buildRegistryId, signal, targetAppId)
   const missing = familiesToFollowUp(first, PROJECT_DOCUMENT_FAMILIES, HISTORY_PAGE_LIMIT)
-  const results = await Promise.allSettled(missing.map((family) => familyPage(buildRegistryId, family, signal)))
+  const results = await Promise.allSettled(missing.map((family) => familyPage(buildRegistryId, family, signal, targetAppId)))
   const unknownFamilies = missing.filter((_, index) => results[index].status === 'rejected')
   const followUps = results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
   return {
