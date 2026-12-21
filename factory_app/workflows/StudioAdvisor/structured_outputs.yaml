@@ -1,0 +1,7 @@
+schema_version: mozaiks.structured_outputs.v1
+registry:
+  OpenChatAgent: null
+  ProjectFactsAgent: null
+  AdvisorAgent: null
+  UnavailableAgent: null
+models: {}

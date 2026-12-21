@@ -293,6 +293,7 @@ const ModernChatInterface = ({
       if (e.key.length !== 1) return;                  // skip non-printable keys
       if (isComposerDisabled) return;
       const active = document.activeElement;
+      if (transcriptLabel && (active?.closest('button, a, [role="dialog"]') || !textareaRef.current?.getClientRects().length)) return;
       if (
         active &&
         (active.tagName === 'INPUT' ||
@@ -306,7 +307,7 @@ const ModernChatInterface = ({
     };
     document.addEventListener('keydown', handleGlobalKeyDown);
     return () => document.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [isComposerDisabled]);
+  }, [isComposerDisabled, transcriptLabel]);
 
   // Chat flow UI tool event handling
   // This keeps the main chat interface clean and avoids hook violations.
@@ -376,7 +377,7 @@ const ModernChatInterface = ({
     ? 'Choose an action to continue...'
     : (pendingComposerInputToolCall || pendingComposerReply)
       ? 'Reply to continue the workflow...'
-      : 'Message the agent\u2026';
+      : composerLabel ? composerLabel + '\u2026' : 'Message the agent\u2026';
 
   // Agent action handler - used by UI tool event responses
   const handleAgentAction = (action) => {
@@ -491,6 +492,17 @@ const ModernChatInterface = ({
       };
     }
   }, []);
+
+  // Keep a followed transcript in view as the panel wraps or returns from another tab.
+  useEffect(() => {
+    const log = chatContainerRef.current;
+    if (!transcriptLabel || readFinalAnswer || !log || typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(() => {
+      if (log.clientHeight && followingRef.current) log.scrollTop = log.scrollHeight;
+    });
+    observer.observe(log);
+    return () => observer.disconnect();
+  }, [transcriptLabel, readFinalAnswer]);
 
   const handleModeToggle = () => {
     if (!onConversationModeChange) {

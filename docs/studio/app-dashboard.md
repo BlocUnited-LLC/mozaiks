@@ -81,6 +81,10 @@ app-owned modules and routes. A host product can expose admin review or
 moderation summaries through module or custom dashboard panels without copying
 those product semantics into the generic Factory/Studio defaults.
 
+## Private workspace
+
+See [Agent Chat and Docs](private-overview.md) for the shared owner view and its access rules.
+
 ## Project
 
 **Route:** `/apps/:appId/building`
