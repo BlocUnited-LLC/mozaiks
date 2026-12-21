@@ -132,6 +132,7 @@ def test_list_read_replacing_its_own_effect_dependency_returns_to_the_page(body)
     ("useState(null)", "row", "setRow(result.items.length);", "reload()"),
     ("useState(null)", "row", f"if (row) return; {RESELECT}", "reload()"),
     ("useState(null)", "row", RESELECT, "registerClick(reload)"),
+    ("useState(null)", "row", RESELECT, "function reload() {} reload()"),
 ])
 def test_safe_list_reads_remain_valid(state, deps, write, effect):
     result = _validate_loader(f"""

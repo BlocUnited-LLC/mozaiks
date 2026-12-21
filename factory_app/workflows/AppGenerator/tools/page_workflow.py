@@ -59,9 +59,10 @@ def _calls_in_loader(function):
         if node.type == "call_expression":
             target = node.child_by_field_name("function")
             if target is not None:
-                yield target.text, node
                 if target.text in local:
-                    yield from _calls_in_loader(local.pop(target.text))
+                    yield from _calls_in_loader(local[target.text])
+                else:
+                    yield target.text, node
         elif node.type in {"function_declaration", "variable_declarator"}:
             name = node.child_by_field_name("name")
             value = node.child_by_field_name("value") or node
