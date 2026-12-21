@@ -44,6 +44,106 @@ def _literal(node):
     return None
 
 
+def _calls_in_loader(function):
+    """Only follow immediate calls and invoked local loaders, never event registrations."""
+    body = function.child_by_field_name("body")
+    params = function.child_by_field_name("parameters")
+    if body is None or params is None or params.named_child_count:
+        return  # Loader parameters can shadow the component's setter.
+    pending = [body]
+    local = {}
+    while pending:
+        node = pending.pop()
+        if node.type in {"if_statement", "return_statement", "throw_statement"}:
+            return  # A guard may stop the next read.
+        if node.type == "call_expression":
+            target = node.child_by_field_name("function")
+            if target is not None:
+                if target.text in local:
+                    yield from _calls_in_loader(local[target.text])
+                else:
+                    yield target.text, node
+        elif node.type in {"function_declaration", "variable_declarator"}:
+            name = node.child_by_field_name("name")
+            value = node.child_by_field_name("value") or node
+            if name and value.type in {"function_declaration", "function_expression", "arrow_function"}:
+                local[name.text] = value
+            elif value.type == "await_expression":
+                pending.append(value)
+        elif node.type in {"statement_block", "expression_statement", "await_expression", "try_statement",
+                           "lexical_declaration", "unary_expression"}:
+            pending.extend(reversed(node.named_children))
+
+
+def _list_setters(function):
+    """Match direct replacements from a list response, excluding scalar reads and updater functions."""
+    responses = set()
+    for target, call in _calls_in_loader(function):
+        args = [a for a in call.child_by_field_name("arguments").named_children if a.type != "comment"]
+        if (target == b"moduleAction" and len(args) >= 2 and (_literal(args[1]) or "").startswith("list_")
+                and call.parent.type == "await_expression" and call.parent.parent.type == "variable_declarator"):
+            declaration = call.parent.parent
+            responses.add((declaration.parent.parent, declaration.child_by_field_name("name").text))
+        if not responses or not args or call.parent.type != "expression_statement":
+            continue
+        value = args[0]
+        if value.type == "binary_expression" and value.child_by_field_name("operator").text in {b"||", b"??"}:
+            value = value.child_by_field_name("left")
+        if value.type == "call_expression":
+            method = value.child_by_field_name("function")
+            if method.type != "member_expression" or method.child_by_field_name("property").text != b"find":
+                continue
+            value = method.child_by_field_name("object")
+        if (value.type == "member_expression" and value.child_by_field_name("property").text == b"items"
+                and (call.parent.parent, value.child_by_field_name("object").text) in responses):
+            yield target
+
+
+def _reload_cycle(source: str, path: str) -> str | None:
+    """Check direct useState feedback. Shared selection hooks can retain equivalent rows."""
+    if "moduleAction" not in source or "useEffect" not in source or "useState" not in source:
+        return None
+    states: dict[tuple[object, bytes], bytes] = {}
+    callbacks, effects = {}, []
+    for call in jsx_nodes(source, tsx=path.endswith(".tsx"), kinds=("call_expression",)):
+        target = call.child_by_field_name("function")
+        if not target:
+            continue
+        hook = target.text.removeprefix(b"React.")
+        owner = call.parent
+        if owner.type == "variable_declarator":
+            name = owner.child_by_field_name("name")
+            scope = owner.parent.parent
+            if hook == b"useState" and name.type == "array_pattern" and name.named_child_count == 2:
+                state, setter = name.named_children
+                states[scope, setter.text] = state.text
+            if hook != b"useCallback":
+                continue
+        elif hook == b"useEffect" and owner.type == "expression_statement":
+            scope = owner.parent
+        else:
+            continue
+        args = [a for a in call.child_by_field_name("arguments").named_children if a.type != "comment"]
+        if len(args) != 2 or args[1].type != "array":
+            continue
+        deps = [dep.text for dep in args[1].named_children if dep.type == "identifier"]
+        if hook == b"useCallback":
+            callbacks[scope, name.text] = (args[0], deps)
+        else:
+            effects.append((scope, args[0], deps))
+
+    for scope, effect, deps in effects:
+        invoked = {effect.text} if effect.type == "identifier" else {name for name, _ in _calls_in_loader(effect)}
+        loaders = [(effect, deps)]
+        loaders.extend(callbacks[scope, name] for name in deps if name in invoked and (scope, name) in callbacks)
+        for function, inputs in loaders:
+            for setter in _list_setters(function):
+                state = states.get((scope, setter))
+                if state and state in inputs:
+                    return state.decode()
+    return None
+
+
 def _matches_action(node, workflow: str, fields: list[str], row_key: str) -> bool:
     props = {}
     for attr in node.children_by_field_name("attribute"):
@@ -87,6 +187,7 @@ def validate_page_workflows(files: dict[str, str], workflows: list[dict]) -> lis
         return []
     routes = _page_files(files)
     failures = []
+    checked_loaders: set[str] = set()
     try:
         data = json.loads(files.get("data/contract.json", "{}"))
     except (TypeError, ValueError):
@@ -105,6 +206,16 @@ def validate_page_workflows(files: dict[str, str], workflows: list[dict]) -> lis
             })
             continue
         if path and _renders_action(files[path], path, name, fields, row_key):
+            if path in checked_loaders:
+                continue
+            checked_loaders.add(path)
+            if state := _reload_cycle(files[path], path):
+                failures.append({
+                    "test": "workflow_page_reload", "path": path,
+                    "error": f"The list effect can reload repeatedly because it replaces its own dependency {state}.",
+                    "fix_suggestion": "Drive reloads with stable query inputs and scalar keys. "
+                                      "Keep returned rows out of effect and loader dependencies.",
+                })
             continue
         failures.append({
             "test": "workflow_page_input",
