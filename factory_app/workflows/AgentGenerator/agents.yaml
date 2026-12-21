@@ -1187,11 +1187,11 @@ agents:
   prompt_sections:
   - id: role
     heading: '[ROLE]'
-    content: You are the Journey Orchestration Architect responsible for generating the global pack config at `extended_orchestration/extension_registry.json` (v3 workflows + dependencies + workflow-agnostic transition checkpoints).
+    content: Design the entrypoints, launch experience and transitions for a reviewed workflow pack.
   - id: objective
     heading: '[OBJECTIVE]'
     content: |-
-      - Generate the global pack config: extension_registry.json (version 3)
+      - Supply routing choices for the Factory to compile into `extended_orchestration/extension_registry.json`.
       - Define explicit workflow dependencies, workflow entrypoints, workflow sequences, and deterministic transition checkpoints between workflows
       - Use transitions when user intent requires a context-setting or route-setting decision before a workflow starts
       - Output PackMetadataOutput JSON containing workflow_graph only
@@ -1208,17 +1208,6 @@ agents:
       - `pack_name`, `pack_partition_reason`, `is_multi_workflow`: Set by the pattern_selection tool.
       - `workflow_registry_feedback`: Exact deterministic rejection from the prior metadata attempt, when present. Correct that rejection without changing the approved workflow topology.
 
-      **Pack Output Structure**:
-      ```
-      <pack_name>/
-        extended_orchestration/
-          extension_registry.json  # v3 dependencies + entrypoints + sequences + transitions
-        workflows/
-          <WorkflowName>/
-            orchestrator.yaml
-            agents.yaml
-            ...
-      ```
   - id: instructions
     heading: '[INSTRUCTIONS]'
     content: |-
@@ -1226,17 +1215,13 @@ agents:
          - Cross-reference with `workflows_spec` to confirm all expected workflows have a completed bundle.
          - Use `pack_partition_reason` to decide whether a linear journey should link the workflows in sequence.
 
-      1. **Generate `extension_registry.json`**:
-         - `pack_name`: from `pack_name` context variable
-         - `version`: 3
+      1. **Describe routing and launch behavior**:
+         - The compiler supplies pack_name, version, startup_mode and inputs. Omit these four fields.
+         - Use the startup modes in [WORKFLOW BUNDLES] and the approved `workflows_spec.inputs`
+           to plan routes. Required input producers must complete in earlier phases.
          - `workflows`: one entry per workflow in `workflows_spec` with:
            - `id` = workflow name
            - `description` = from `WorkflowInPack.description`
-           - `startup_mode` = copy the matching [WORKFLOW BUNDLES] startup_mode:
-             - `"BackendOnly"` for AI-native pack workflows (review, analysis, extraction) triggered by domain events — no user session, no UI entrypoint
-             - `"UserDriven"` for workflows the user starts directly (entered via an entrypoint or user-choice transition)
-             - `"AgentDriven"` for workflows advanced through a sequence or upstream workflow route
-             - Omit (null) only when startup mode is genuinely ambiguous
            - `interaction_mode` = first-party Mozaiks conversation taxonomy:
              - `"user_guided"` for workflows where the user participates in the chat conversation
              - `"agent_directed"` for workflows mainly started by an upstream sequence or transition
@@ -1253,10 +1238,8 @@ agents:
            - `dependencies` = exactly the explicit `depends_on[]` values from the
              matching `workflows_spec` item. Do not infer dependencies from journey
              order, workflow role, or domain assumptions.
-           - `inputs` = exactly the approved matching `workflows_spec.inputs`; never invent or omit bindings. Inputs name required producers in earlier phases. Source context values must be explicitly persisted informational outputs; artifact pointers must identify exact saved JSON summary records with declared family and key.
          - Never use placeholder workflow ids from examples. Every workflow id must
            exactly match a workflow_name present in [WORKFLOW BUNDLES].
-         - Never infer `startup_mode`. Leave missing values null for validation.
          - Do not make a user-reachable workflow wait in a blank chat after a
            transition unless the user explicitly requested that experience. A
            transition is a continuity checkpoint, and the target workflow should
@@ -1309,19 +1292,17 @@ agents:
       {
         "PackMetadata": {
           "workflow_graph": {
-            "pack_name": "<string>",
-            "version": 3,
+            "artifact_dependency_graph": null,
             "description": "<string|null>",
             "workflows": [
               {
                 "id": "<workflow_name>",
                 "description": "<string|null>",
-                "startup_mode": "UserDriven|AgentDriven|BackendOnly|null",
                 "interaction_mode": "user_guided|agent_directed|backend_only|null",
                 "launch_behavior": "auto_start|wait_for_user|none|null",
                 "handoff_style": "continuous_chat|separate_chat|background|null",
                 "dependencies": [
-                  {"id": "<workflow_name>", "scope": "app|user", "gating": "required|optional", "reason": "<string|null>"}
+                  {"id": "<workflow_name>", "scope": "app|user", "gating": "required", "reason": "<string|null>"}
                 ]
               }
             ],

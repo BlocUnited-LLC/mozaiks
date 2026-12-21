@@ -1495,12 +1495,6 @@ models:
         - none
         description: 'Interaction surface: inline (chat), artifact (panel), none
           (backend).'
-  PackGraphStartupMode:
-    type: literal
-    values:
-    - UserDriven
-    - AgentDriven
-    - BackendOnly
   PackGraphInteractionMode:
     type: literal
     values:
@@ -1523,11 +1517,6 @@ models:
   PackGraphWorkflow:
     type: model
     fields:
-      inputs:
-        type: list
-        items: WorkflowInputBinding
-        default: []
-        description: Exact approved workflows_spec inputs; consumers project these from the router-owned workflow_inputs root.
       id:
         type: str
         description: Workflow id (must match workflow folder name)
@@ -1537,18 +1526,6 @@ models:
         - str
         - 'null'
         description: Human-readable description
-      startup_mode:
-        type: union
-        variants:
-        - PackGraphStartupMode
-        - 'null'
-        description: >
-          How this workflow is started. UserDriven = user session initiates it and
-          it may appear in workflow_sequences and entrypoints. AgentDriven = triggered
-          by an upstream workflow sequence or route, not a direct user action. BackendOnly =
-          triggered exclusively by domain events; MUST NOT appear in workflow_sequences
-          or entrypoints. Read from the workflow bundle's orchestrator.yaml workflow_startup_mode
-          field. Leave null only when startup mode is genuinely ambiguous.
       interaction_mode:
         type: union
         variants:
@@ -1838,14 +1815,6 @@ models:
   WorkflowGraph:
     type: model
     fields:
-      pack_name:
-        type: str
-        description: Pack name
-      version:
-        type: literal
-        values:
-        - 3
-        description: Pack graph schema version
       description:
         type: union
         variants:
@@ -1880,7 +1849,7 @@ models:
         description: Pack graph config (v3 workflows + dependencies + optional workflow sequences) for extended_orchestration/extension_registry.json
   PackMetadataOutput:
     type: model
-    description: Output for pack workflow graph metadata
+    description: Routing and launch choices for the approved workflows. The compiler supplies registry identity, version, startup modes and input bindings.
     fields:
       PackMetadata:
         type: PackMetadata

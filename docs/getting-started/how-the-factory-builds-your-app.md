@@ -33,7 +33,7 @@ AG2 runs the Factory’s agents and their tools. Within `AgentGenerator`, those 
 | `InterviewAgent` and `PatternAgent` | The interviewer clarifies missing automation requirements. The pattern agent follows the approved workflow scope in the design and chooses an AG2 execution pattern for each planned workflow. |
 | `ProjectOverviewAgent` and `PackBuildCoordinator` | The first presents the proposed workflow diagram for review. For an approved, nonempty plan, the coordinator starts a separate build task for each workflow. |
 | `WorkflowBundleBuilderAgent` | Each worker receives one workflow brief. It produces the declarations for its agents, tools, typed outputs and handoffs, with Python or React where that workflow requires it. |
-| `WorkflowBundleCheckAgent`, `PackMetadataAgent` and `DownloadAgent` | The Factory checks the complete workflow set locally and sends only failed workflows back for repair. The metadata agent describes routing and dependencies across the generated workflows. The download agent requests checks and export of the workflow bundle. |
+| `WorkflowBundleCheckAgent`, `PackMetadataAgent` and `DownloadAgent` | The Factory checks the complete workflow set locally and sends only failed workflows back for repair. The metadata agent designs routing and launch behavior. The Factory fills in the pack name, registry version, startup modes and approved data handoffs, then checks the dependencies. The download agent requests checks and export of the workflow bundle. |
 
 ## Who builds the pages, data and backend?
 

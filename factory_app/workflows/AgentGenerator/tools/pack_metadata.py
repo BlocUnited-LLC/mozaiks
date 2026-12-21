@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from graphlib import TopologicalSorter
 from typing import Any
 
@@ -11,11 +12,13 @@ import yaml
 
 from mozaiksai.core.session.workflow_inputs import validate_workflow_input_contracts
 from mozaiksai.core.workflow.context.frozen import detach
+from mozaiksai.core.workflow.declarative.contracts import OrchestratorConfig
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 from mozaiksai.core.workflow.pack.schema import normalize_step_groups, parse_global_pack_graph
 
-from .pattern_selection import selection_fingerprint
+from .pattern_selection import page_requests, selection_fingerprint, workflow_dispatch_specs
 from .workflow_quality_gate import (
+    expected_repair_specs,
     expected_workflows_from_context,
     materialize_bundle_entries,
     merge_workflow_bundle_repair_results,
@@ -59,6 +62,35 @@ def registry_sha256(registry: dict[str, Any]) -> str:
     return hashlib.sha256(registry_content(registry).encode("utf-8")).hexdigest()
 
 
+def bundle_startup_mode(name: str, files: list[Any] | tuple[Any, ...]) -> str | None:
+    sources = [
+        item.get("content") for item in files
+        if isinstance(item, Mapping) and item.get("filename") == "orchestrator.yaml"
+    ]
+    if len(sources) != 1 or not isinstance(sources[0], str):
+        return None
+    try:
+        config = OrchestratorConfig.model_validate(yaml.safe_load(sources[0]))
+    except (ValueError, yaml.YAMLError):
+        # Leave malformed bundles to the existing quality gate and its repair budget.
+        return None
+    return config.workflow_startup_mode if config.workflow_name == name else None
+
+
+def _registry_sources(
+    bundle_entries: list[dict[str, Any]], workflows_spec: Any, pack_name: str,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    if not isinstance(pack_name, str) or not pack_name.strip():
+        raise ValueError("Pack metadata requires the approved pack_name")
+    if not isinstance(workflows_spec, list) or not workflows_spec:
+        raise ValueError("Pack metadata requires the approved workflows_spec")
+    expected = {item["name"]: item for item in workflows_spec if isinstance(item, dict) and item.get("name")}
+    entries = {item["workflow_name"]: item for item in bundle_entries if item.get("workflow_name")}
+    if len(expected) != len(workflows_spec) or len(entries) != len(bundle_entries) or entries.keys() != expected.keys():
+        raise ValueError("Pack metadata must name exactly the approved generated workflows")
+    return expected, entries
+
+
 def validate_workflow_registry(
     registry: Any, *, bundle_entries: list[dict[str, Any]], workflows_spec: Any, pack_name: str,
 ) -> dict[str, Any]:
@@ -69,14 +101,10 @@ def validate_workflow_registry(
     graph = parse_global_pack_graph(raw)
     if graph.pack_name != pack_name:
         raise ValueError("Pack metadata pack_name differs from the approved workflow plan")
-    if not isinstance(workflows_spec, list) or not workflows_spec:
-        raise ValueError("Pack metadata requires the approved workflows_spec")
-    expected = {item["name"]: item for item in workflows_spec if isinstance(item, dict) and item.get("name")}
-    entries = {item.get("workflow_name"): item for item in bundle_entries}
+    expected, entries = _registry_sources(bundle_entries, workflows_spec, pack_name)
     registered = {entry.id: entry for entry in graph.workflows}
     configs = {}
-    if (len(expected) != len(workflows_spec) or len(entries) != len(bundle_entries)
-            or set(registered) != set(expected) or set(entries) != set(expected)):
+    if len(registered) != len(graph.workflows) or registered.keys() != expected.keys():
         raise ValueError("Pack metadata must name exactly the approved generated workflows")
     for name, entry in registered.items():
         declared_dependencies = expected[name].get("depends_on") or []
@@ -93,11 +121,7 @@ def validate_workflow_registry(
 
         if actual_inputs != [WorkflowInputBinding.model_validate(value).model_dump(mode="json") for value in approved_inputs]:
             raise ValueError(f"Pack metadata inputs for {name!r} differ from the approved workflow plan")
-        orchestrators = [item for item in files if item.get("filename") == "orchestrator.yaml"]
-        if len(orchestrators) != 1:
-            raise ValueError(f"Pack metadata requires one orchestrator.yaml for {name!r}")
-        orchestrator = yaml.safe_load(orchestrators[0]["content"])
-        if not isinstance(orchestrator, dict) or entry.startup_mode != orchestrator.get("workflow_startup_mode"):
+        if not entry.startup_mode or entry.startup_mode != bundle_startup_mode(name, files):
             raise ValueError(f"Pack metadata startup_mode for {name!r} differs from its generated orchestrator")
         if entries[name].get("page_input") and entry.launch_behavior != "auto_start":
             raise ValueError(f"Pack metadata for page request {name!r} requires launch_behavior auto_start")
@@ -130,9 +154,17 @@ def compile_pack_metadata(
     models, _ = load_workflow_structured_outputs("AgentGenerator")
     payload = models["PackMetadataOutput"].model_validate(detach(output)).model_dump(mode="json", exclude_none=True)
     raw = payload["PackMetadata"]["workflow_graph"]
-    page_requests = {item["workflow_name"] for item in bundle_entries if item.get("page_input")}
+    expected, entries = _registry_sources(bundle_entries, workflows_spec, pack_name)
+    raw.update(pack_name=pack_name, version=3)
     for workflow in raw["workflows"]:
-        if workflow["id"] in page_requests:
+        name = workflow["id"]
+        if name not in expected:
+            raise ValueError(f"Unapproved workflow in pack metadata: {name!r}")
+        mode = bundle_startup_mode(name, entries[name].get("files") or [])
+        if mode is None:
+            raise ValueError(f"Pack metadata requires one valid matching orchestrator.yaml for {name!r}")
+        workflow.update(startup_mode=mode, inputs=detach(expected[name].get("inputs", [])))
+        if entries[name].get("page_input"):
             workflow.setdefault("launch_behavior", "auto_start")
     raw["artifact_dependency_graph"] = _decode_object(raw.get("artifact_dependency_graph"), "artifact_dependency_graph")
     for entrypoint in raw["entrypoints"]:
@@ -153,33 +185,16 @@ def confirm_workflow_batch(context_variables: Any) -> str:
     review = detach(context_variables.get("workflow_plan_review")) or {}
     if (not selection or review.get("status") != "approved"
             or review.get("selection_hash") != selection_fingerprint(selection)
-            or selection.get("pack_name") != context_variables.get("pack_name")):
+            or selection.get("pack_name") != context_variables.get("pack_name")
+            or review.get("page_requests", {}) != page_requests(selection["workflows"], context_variables)):
         raise ValueError("Workflow dispatch requires the current approved plan")
     specs = detach(context_variables.get("workflows_spec")) or []
-    approved = {item["name"]: item for item in selection["workflows"]}
-    names = [item["name"] for item in specs]
-    repairing = context_variables.get("workflow_bundle_repair_active") is True
-    expected = detach(context_variables.get("workflow_bundle_repair_failed_workflows")) if repairing else list(approved)
-    if (not names or names != expected or len(set(names)) != len(names)
-            or (repairing and context_variables.get("workflow_bundle_repair_status") != "needs_revision")):
-        raise ValueError("Workflow dispatch differs from the reviewed batch")
-    for spec in specs:
-        source = approved.get(spec["name"])
-        if not source:
-            raise ValueError("Unreviewed workflow in repair batch")
-        # The planner enriches briefs and repair dispatch waits only on failed predecessors.
-        dependencies = source.get("depends_on") or []
-        if repairing:
-            dependencies = [name for name in dependencies if name in names]
-        brief = source["initial_message"].strip()
-        prompt = spec["initial_message"].strip()
-        if (spec.get("initial_agent") != "WorkflowBundleBuilderAgent"
-                or not brief or not (prompt == brief or prompt.startswith(brief + "\n"))
-                or (spec.get("depends_on") or []) != dependencies
-                or any(spec.get(key) != value for key, value in source.items()
-                       if key not in {"initial_message", "depends_on", "context_variables"})):
-            raise ValueError("Workflow task differs from the approved plan")
-    return f"Generating {len(names)} workflow {'bundle' if len(names) == 1 else 'bundles'}."
+    approved = workflow_dispatch_specs(selection, context_variables)
+    expected = (expected_repair_specs(context_variables, approved)
+                if context_variables.get("workflow_bundle_repair_active") is True else approved)
+    if not specs or specs != expected:
+        raise ValueError("Workflow dispatch differs from the approved plan")
+    return f"Generating {len(specs)} workflow {'bundle' if len(specs) == 1 else 'bundles'}."
 
 
 def _check_bundles(context_variables: Any) -> tuple[list[dict[str, Any]], str]:

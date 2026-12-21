@@ -6,25 +6,8 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-import yaml
-
 from factory_app.workflows._shared.hook_utils import update_agent_section
-from mozaiksai.core.workflow.declarative.contracts import OrchestratorConfig
-
-
-def _startup_mode(name: str, files: list[Any] | tuple[Any, ...]) -> str | None:
-    sources = [
-        item.get("content") for item in files
-        if isinstance(item, Mapping) and item.get("filename") == "orchestrator.yaml"
-    ]
-    if len(sources) != 1 or not isinstance(sources[0], str):
-        return None
-    try:
-        config = OrchestratorConfig.model_validate(yaml.safe_load(sources[0]))
-    except (ValueError, yaml.YAMLError):
-        # Leave malformed bundles to the existing quality gate and its repair budget.
-        return None
-    return config.workflow_startup_mode if config.workflow_name == name else None
+from factory_app.workflows.AgentGenerator.tools.pack_metadata import bundle_startup_mode
 
 
 def inject_bundle_summary(agent: Any, messages: list[dict[str, Any]]) -> None:
@@ -42,7 +25,7 @@ def inject_bundle_summary(agent: Any, messages: list[dict[str, Any]]) -> None:
             rows.append({
                 "workflow_name": name,
                 "file_count": len(files),
-                "startup_mode": _startup_mode(name, files),
+                "startup_mode": bundle_startup_mode(name, files),
             })
     summary = {"workflows": sorted(rows, key=lambda row: row["workflow_name"])}
     update_agent_section(agent, "[WORKFLOW BUNDLES]", json.dumps(summary, separators=(",", ":")))

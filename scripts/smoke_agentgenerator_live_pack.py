@@ -255,6 +255,7 @@ def build_seeded_pack_context(
                 transition_hint=item.get("transition_hint"),
             ),
             "depends_on": list(item.get("depends_on") or []),
+            "inputs": [],
             "context_variables": {
                 "expected_workflow_startup_mode": item["startup_mode"],
                 "expected_human_in_the_loop": bool(item["human_in_the_loop"]),
@@ -699,12 +700,14 @@ async def _export_workflow_bundle(
     try:
         with _patched_download_tool() as download_module:
             stdout_buffer = io.StringIO()
+            export_context = _Context(context)
             with redirect_stdout(stdout_buffer):
                 result = await download_module.generate_and_download(
                     DownloadRequest={"confirmation_only": False, "storage_backend": "none"},
                     agent_message="Workflow bundle ready.",
-                    context_variables=_Context(context),
+                    context_variables=export_context,
                 )
+            context.update(export_context.to_dict())
             if result.get("status") != "success":
                 print(
                     json.dumps(
@@ -862,9 +865,9 @@ async def run_live_agentgenerator_pack_smoke(
                     agent=metadata_agents["PackMetadataAgent"],
                     prompt=(
                         "Generate PackMetadata for the completed workflow_bundle_results in context. "
-                        f"Pack name must be {context['pack_name']!r}. "
                         f"Workflow ids must exactly match: {', '.join(expected_names)}. "
-                        "Use these exact startup modes and dependencies: "
+                        "Use these startup modes to plan routes and retain the exact dependencies. "
+                        "The compiler supplies startup_mode, inputs, pack_name and version. Omit those fields. "
                         f"{json.dumps(expected_metadata_payload, sort_keys=True)}. "
                         "Do not use placeholder or example workflow names. Do not infer dependencies."
                     ),
@@ -948,7 +951,7 @@ async def run_live_agentgenerator_pack_smoke(
             if int(initial_trace.get("max_overlap") or 0) < 2:
                 validation_errors.append("task batch worker AG2 calls did not overlap")
 
-        metadata_graph = ((metadata_output.get("PackMetadata") or {}).get("workflow_graph") or {})
+        metadata_graph = context["workflow_registry"]
         metadata_workflows = [
             item for item in metadata_graph.get("workflows", []) if isinstance(item, dict)
         ]

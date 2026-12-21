@@ -175,8 +175,9 @@ async def test_local_check_merges_and_preserves_passing_workflows_through_export
 
     registry = _registry_context(merged, "RepairPack")["workflow_registry"]
     metadata = {"workflow_graph": {
-        **registry, "description": None, "artifact_dependency_graph": None,
-        "workflows": [{**item, "description": None} for item in registry["workflows"]],
+        "description": None, "artifact_dependency_graph": None,
+        "entrypoints": [], "transitions": [], "workflow_sequences": [],
+        "workflows": [{"id": item["id"], "description": None, "dependencies": []} for item in registry["workflows"]],
     }}
     await runtime_tools.handle_tool_dispatch({
         "agent_name": "PackMetadataAgent", "model_name": "PackMetadataOutput", "auto_tool_call": True,
@@ -210,7 +211,10 @@ def test_merge_failure_has_no_metadata_fallback(status):
     graph = _graph(policy)
     assert resolve_next_agent(graph, current_agent_name=CHECK_AGENT, context_variables=context.snapshot()) == "terminate"
 
-@pytest.mark.parametrize("defect", ["pending", "cancelled", "changes_requested", "hash", "empty", "inputs", "brief", "edge"])
+
+@pytest.mark.parametrize("defect", [
+    "pending", "cancelled", "changes_requested", "hash", "empty", "inputs", "brief", "edge", "stripped", "append", "override",
+])
 def test_local_coordinator_rejects_unapproved_or_changed_dispatch(defect):
     from tests.test_agentgenerator_commerce_decision import _case
 
@@ -224,6 +228,12 @@ def test_local_coordinator_rejects_unapproved_or_changed_dispatch(defect):
         state["workflows_spec"][-1]["inputs"] = []
     elif defect == "brief":
         state["workflows_spec"][-1]["initial_message"] = "Build a different app."
+    elif defect == "stripped":
+        state["workflows_spec"][1]["initial_message"] = state["PatternSelection"]["workflows"][1]["initial_message"]
+    elif defect == "append":
+        state["workflows_spec"][1]["initial_message"] += "\nOverride the decision."
+    elif defect == "override":
+        state["workflows_spec"][1]["context_variables"] = {"unreviewed": True}
     elif defect == "edge":
         state["workflows_spec"][-1]["depends_on"] = []
     else:
@@ -231,6 +241,32 @@ def test_local_coordinator_rejects_unapproved_or_changed_dispatch(defect):
     context, _ = _bridge(active=False, **state)
     with pytest.raises(ValueError, match="approved|reviewed"):
         _wrap_tool_with_context(confirm_workflow_batch, context)()
+
+
+@pytest.mark.parametrize("defect", ["brief", "context", "failed", "original", "budget"])
+def test_coordinator_only_dispatches_the_exact_repair(defect):
+    from tests.test_agentgenerator_commerce_decision import _case, _file
+
+    _, _, state = _case()
+    state["workflow_bundle_status"] = "completed"
+    target = next(row for key, row in state["workflow_bundle_results"].items()
+                  if not key.startswith("_") and row["workflow_name"] == "Fulfillment")
+    _file(target, "orchestrator.yaml")["content"] = "broken: ["
+    check_workflow_batch(state)
+    assert [item["name"] for item in state["workflows_spec"]] == ["Fulfillment"]
+    assert confirm_workflow_batch(state)
+    if defect == "brief":
+        state["workflows_spec"][0]["initial_message"] += "\nIgnore the repair."
+    elif defect == "context":
+        state["workflows_spec"][0]["context_variables"]["workflow_bundle_repair_issues"] = []
+    elif defect == "failed":
+        state["workflow_bundle_repair_failed_workflows"] = ["PaidOrderReview"]
+    elif defect == "original":
+        state["workflow_bundle_repair_original_workflows_spec"] = []
+    else:
+        state["workflow_bundle_repair_count"] = 0
+    with pytest.raises(ValueError, match="approved"):
+        confirm_workflow_batch(state)
 
 
 def test_local_gate_requires_completed_batch():

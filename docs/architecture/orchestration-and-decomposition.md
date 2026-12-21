@@ -229,8 +229,13 @@ AppGenerator:
 
 AgentGenerator:
 
-- `PackBuildCoordinator` collects the pack spec; the `workflow_bundle_tasks`
-  task batch fires a `WorkflowBundleBuilderAgent` instance per workflow.
+- `PatternAgent` proposes the workflows and their dependencies. After review,
+  the local `PackBuildCoordinator` verifies the approved tasks in `workflows_spec`.
+  The `workflow_generation_tasks` batch runs one `WorkflowBundleBuilderAgent`
+  per task and respects `depends_on`.
+- `WorkflowBundleCheckAgent` checks the complete batch locally and sends only
+  failed workflows for repair. Once the checks pass, `PackMetadataAgent` designs
+  the routing and the Factory compiles the registry.
 - Each worker writes a complete workflow bundle — including
   `extended_orchestration/task_batches.yaml` when the generated workflow
   requires it — as `WorkflowBundleBuilderOutput.files`.
