@@ -1,0 +1,141 @@
+name: Optional raster preflight
+
+on:
+  push:
+    branches: [codex/optional-raster-check-1222]
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Build and inspect wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel
+          python scripts/package_content_guard.py dist/*.whl
+      - name: Install base wheel in a clean environment
+        id: base
+        run: |
+          python -m venv "$RUNNER_TEMP/runtime"
+          source "$RUNNER_TEMP/runtime/bin/activate"
+          echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
+          python -m pip install --upgrade pip 'setuptools>=83.0.0'
+          python -m pip install dist/*.whl
+          python -m pip check
+      - name: Import installed Studio without either image backend
+        run: |
+          cd "$RUNNER_TEMP"
+          python -I - <<'PY'
+          import sys
+          from importlib.util import find_spec
+          from pathlib import Path
+
+          for module in ("PIL", "pyvips"):
+              assert find_spec(module) is None, f"Unexpected base dependency {module}"
+          from mozaiksai.core.media.raster import raster_available
+          from mozaiksai.core.profile import media
+          from mozaiksai.hosts import platform, studio, studio_branding
+          from factory_app.workflows._shared import theme_background
+
+          for module in (media, platform, studio, studio_branding, theme_background):
+              assert Path(module.__file__).resolve().is_relative_to(sys.prefix), module.__file__
+          assert raster_available() is False
+          print("Studio and image modules loaded from the base wheel without a raster backend")
+          PY
+      - name: Audit installed base environment
+        if: "!cancelled() && steps.base.outcome == 'success'"
+        run: |
+          python -m pip install --upgrade 'setuptools>=83.0.0' pip-audit
+          python -m pip_audit --progress-spinner off
+      - name: Install images extra from the same wheel
+        if: "!cancelled() && steps.base.outcome == 'success'"
+        id: images
+        run: |
+          python -m pip install "$(realpath dist/*.whl)[images]"
+          python -m pip check
+      - name: Exercise real image conversion outside the checkout
+        if: "!cancelled() && steps.images.outcome == 'success'"
+        run: |
+          cd "$RUNNER_TEMP"
+          python -I - <<'PY'
+          from importlib.util import find_spec
+          import pyvips
+          from mozaiksai.core.media.raster import raster_available
+          from mozaiksai.core.profile.media import normalize_profile_image
+
+          assert find_spec("PIL") is None
+          assert raster_available() is True
+          source = pyvips.Image.black(31, 17, bands=3).copy(interpretation="srgb")
+          jpeg = normalize_profile_image(source.write_to_buffer(".png"), "avatar")
+          assert jpeg.startswith(b"\xff\xd8\xff")
+          decoded = pyvips.Image.new_from_buffer(jpeg, "", fail_on="error").copy_memory()
+          assert (decoded.width, decoded.height) == (31, 17)
+          print("Wheel with images extra converted PNG to JPEG")
+          PY
+      - name: Audit installed images environment
+        if: "!cancelled() && steps.images.outcome == 'success'"
+        run: python -m pip_audit --progress-spinner off
+
+  development:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Install development dependencies as in CI
+        id: dev
+        run: |
+          python -m pip install --upgrade pip 'setuptools>=83.0.0'
+          python -m pip install -e '.[dev]'
+          python -m pip install --upgrade 'setuptools>=83.0.0' pip-audit
+          python -m pip check
+      - name: Verify native image backend without Pillow
+        run: |
+          python - <<'PY'
+          from importlib.util import find_spec
+          import pyvips
+          from mozaiksai.core.media.raster import raster_available
+
+          assert find_spec("PIL") is None
+          assert raster_available() is True
+          assert pyvips.Image.black(3, 2).write_to_buffer(".webp")[8:12] == b"WEBP"
+          print("libvips", ".".join(str(pyvips.version(i)) for i in range(3)))
+          PY
+      - name: Lint Python sources and tests
+        if: "!cancelled() && steps.dev.outcome == 'success'"
+        run: ruff check . --output-format=github
+      - name: Run focused image and fallback tests
+        if: "!cancelled() && steps.dev.outcome == 'success'"
+        env:
+          ENV: test
+          AUTH_ENABLED: 'false'
+          OPENAI_API_KEY: sk-test-placeholder
+        run: |
+          python -m pytest -q -rs --no-cov --reruns 0 \
+            tests/test_factory_auto_tool_acceptance.py \
+            tests/test_optional_raster.py \
+            tests/test_profile_media.py \
+            tests/test_social_messaging_journey.py \
+            tests/test_studio_branding.py \
+            tests/test_theme_background_assets.py \
+            tests/test_theme_no_images.py
+      - name: Audit installed development environment
+        if: "!cancelled() && steps.dev.outcome == 'success'"
+        run: python -m pip_audit --progress-spinner off
+      - name: Audit dependencies resolved from requirements.txt
+        if: "!cancelled() && steps.dev.outcome == 'success'"
+        run: python -m pip_audit --progress-spinner off -r requirements.txt
