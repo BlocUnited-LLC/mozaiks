@@ -1615,8 +1615,12 @@ async def test_guided_price_and_rename_reach_a_fresh_review_after_an_invalid_dra
 
 @pytest.mark.asyncio
 async def test_label_edit_recompiles_the_reviewed_csv_plan_without_regenerating_its_terms(monkeypatch):
-    from factory_app.workflows._shared.subscription_contract_context import inject_subscription_action_inventory
-    from factory_app.workflows.SubscriptionContractDesigner.tools import save_subscription_contract as module
+    from factory_app.workflows._shared.subscription_contract_context import (
+        inject_subscription_action_inventory,
+    )
+    from factory_app.workflows.SubscriptionContractDesigner.tools import (
+        save_subscription_contract as module,
+    )
     from mozaiksai.core.workflow.context.structured_output_overlay import StructuredOutputOverlay
     from mozaiksai.core.workflow.validation.tool_outcomes import wrap_tool_outcome
 
@@ -1687,7 +1691,9 @@ async def test_label_edit_recompiles_the_reviewed_csv_plan_without_regenerating_
     assert paid["price"] == {"amount_cents": 1700, "currency": "usd", "interval": "month", "display": "$17/month"}
     assert "feature." + export in paid["capabilities"] and "feature." + export not in free["capabilities"]
     paid["label"] = "Studio"
-    assert yaml.safe_load(after["yaml_preview"]) == expected
+    actual = yaml.safe_load(after["yaml_preview"])
+    assert actual == expected
+    await _check_csv_access(SubscriptionsConfig.model_validate(actual), "feature." + export)
     assert after["module_contract_updates"] == before["module_contract_updates"]
     assert any(gate["action_id"] == "export_list_items" and gate["entitlement_gate"] == "feature." + export
                for gate in after["module_contract_updates"])
@@ -1701,9 +1707,27 @@ async def test_label_edit_recompiles_the_reviewed_csv_plan_without_regenerating_
     persist.assert_not_awaited()
 
 
+async def _check_csv_access(config, capability):
+    from mozaiksai.core.runtime.app.entitlements import ConfiguredEntitlementAdapter
+
+    async def find_one(query, projection):
+        if query.get("user_id") == "subscriber":
+            return {"plan_id": "pro", "status": "active"}
+        return None
+
+    assignments = SimpleNamespace(find_one=find_one)
+    reader = ConfiguredEntitlementAdapter(config=config, collection_resolver=lambda alias: assignments)
+    paid = await reader.check(capability, app_id="app_test", user_id="subscriber")
+    free = await reader.check(capability, app_id="app_test", user_id="free-user")
+    assert paid.granted and paid.reason == "active_subscription"
+    assert not free.granted and free.reason == "no_grant"
+
+
 @pytest.mark.asyncio
 async def test_label_edit_requires_the_same_review_and_cannot_replace_a_plan(monkeypatch):
-    from factory_app.workflows.SubscriptionContractDesigner.tools import save_subscription_contract as module
+    from factory_app.workflows.SubscriptionContractDesigner.tools import (
+        save_subscription_contract as module,
+    )
     from mozaiksai.core.workflow.context.structured_output_overlay import StructuredOutputOverlay
 
     review = AsyncMock(return_value={
@@ -1732,7 +1756,21 @@ async def test_label_edit_requires_the_same_review_and_cannot_replace_a_plan(mon
         blueprint=None, monetization_enabled=False, output=change, chat_id="another-chat",
     )
     assert (await module.save_subscription_contract(other))["review_status"] == "changes_requested"
+    another_build = _live_designer_context_with(
+        {"subscription_contract_edit_base": base.snapshot()["subscription_contract_edit_base"],
+         "run_build_binding": {**base.snapshot()["run_build_binding"], "build_id": "another-build"}},
+        blueprint=None, monetization_enabled=False, output=change,
+    )
+    assert (await module.save_subscription_contract(another_build))["review_status"] == "changes_requested"
     assert review.await_count == 1
+
+    persist = AsyncMock(return_value=SimpleNamespace(id="approved-test-terms"))
+    monkeypatch.setattr(module, "persist_summary_artifact", persist)
+    review.return_value = {"action": "confirm", "approved": True}
+    result = await module.save_subscription_contract(StructuredOutputOverlay(base, change))
+    assert result["review_status"] == "confirmed"
+    assert base.get("subscription_contract_edit_base") is None
+    persist.assert_awaited_once()
 
 
 @pytest.mark.asyncio
