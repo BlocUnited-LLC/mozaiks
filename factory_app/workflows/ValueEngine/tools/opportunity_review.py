@@ -3,6 +3,7 @@
 import re
 from typing import Any
 
+from factory_app.workflows._shared.benchmarks import BenchmarkSpec
 from factory_app.workflows._shared.platform.build_target import require_build_binding
 from mozaiksai.core.runtime.composition.platform_hooks import get_platform_hooks
 from mozaiksai.core.workflow.context.frozen import detach
@@ -14,17 +15,24 @@ def _reference(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
 
 
-def validated_market_evidence(value: Any) -> dict[str, str]:
+def validated_market_evidence(value: Any) -> dict[str, Any]:
     """Only the host's bounded report snapshot may travel with the proposal."""
     data = detach(value)
-    if (not isinstance(data, dict) or set(data) != {"report_id", "summary"}
+    if (not isinstance(data, dict) or set(data) - {"report_id", "summary", "benchmark_suggestion"}
+            or "report_id" not in data or "summary" not in data
             or not _reference(data["report_id"]) or not isinstance(data["summary"], str)
             or not data["summary"].strip() or len(data["summary"]) > 6000):
         raise ValueError("Invalid market evidence")
-    return {"report_id": data["report_id"], "summary": data["summary"]}
+    report: dict[str, Any] = {"report_id": data["report_id"], "summary": data["summary"]}
+    if "benchmark_suggestion" in data:
+        suggested = BenchmarkSpec.model_validate(data["benchmark_suggestion"])
+        if suggested.journey_id:
+            raise ValueError("Only the owner can bind a journey")
+        report["benchmark_suggestion"] = suggested.model_dump(mode="json", exclude_none=True)
+    return report
 
 
-async def _selected_report(context: Any, review: dict[str, Any]) -> dict[str, str] | None:
+async def _selected_report(context: Any, review: dict[str, Any]) -> dict[str, Any] | None:
     app_id, user_id, chat_id = (context.get(key) for key in ("app_id", "user_id", "chat_id"))
     if context.get("workflow_name") != "ValueEngine" or not all(
         isinstance(value, str) and value.strip() for value in (app_id, user_id, chat_id)
@@ -70,7 +78,7 @@ async def _selected_report(context: Any, review: dict[str, Any]) -> dict[str, st
 
 def validated_opportunity(value: Any) -> dict[str, Any]:
     models, _ = load_workflow_structured_outputs("ValueEngine")
-    review = models["OpportunityReview"].model_validate(detach(value)).model_dump(mode="json")
+    review: dict[str, Any] = models["OpportunityReview"].model_validate(detach(value)).model_dump(mode="json")
     alternatives = review["alternatives"]
     perspectives = review["peer_hypotheses"]
     if not alternatives or not perspectives:

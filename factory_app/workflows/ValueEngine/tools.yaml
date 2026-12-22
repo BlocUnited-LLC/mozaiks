@@ -127,6 +127,28 @@ tools:
           approved: {type: boolean, const: true}
           review_id: {type: string}
           rationale: {type: string}
+          benchmark:
+            type: object
+            required: [task, fixture, metric, max_value]
+            properties:
+              schema_version: {type: string, const: mozaiks.benchmark.v1}
+              task: {type: string, minLength: 1, maxLength: 500, pattern: '\S'}
+              fixture: {type: string, minLength: 1, maxLength: 500, pattern: '\S'}
+              metric: {type: string, enum: [actions, reentries, errors, seconds, absolute_error]}
+              max_value: {type: integer, minimum: 0, maximum: 1000000}
+              journey_id:
+                type: string
+                maxLength: 120
+                pattern: '^(@unique-(create|edit|search)|[A-Za-z0-9][A-Za-z0-9_.-]*-(create|search|edit-[A-Za-z0-9_.-]+))$'
+            if: {required: [journey_id]}
+            then:
+              properties:
+                metric: {const: actions}
+                fixture: {const: mozaiks.record-pair.v1}
+            else:
+              properties:
+                fixture: {not: {const: mozaiks.record-pair.v1}}
+            additionalProperties: false
         additionalProperties: false
     - id: request_changes
       label: Request Changes

@@ -292,6 +292,8 @@ agents:
       explain uncertainty or conflicts. It cannot establish user demand,
       originality, an observed outcome, permission or approval. Keep the test
       independent. Continue from the private comparison if there is no report.
+      Ignore market_evidence.benchmark_suggestion. Only the owner can choose
+      a benchmark at concept review. Never include it in the generated blueprint.
   - id: role
     heading: '[ROLE]'
     content: You are the Gap Analysis Agent. You synthesize the interview + research into a clear, build-ready ConceptBlueprint.

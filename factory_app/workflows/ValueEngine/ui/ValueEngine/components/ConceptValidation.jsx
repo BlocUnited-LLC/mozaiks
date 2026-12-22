@@ -2,6 +2,7 @@ import { Component, Suspense, useEffect, useRef, useState } from 'react'
 import { getComponent } from '@mozaiks/chat-ui/registry/componentRegistry.js'
 import { fetchConceptEvidence } from '../../../../../app/admin/pages/projectRoomApi.js'
 import { InvitePeer } from '../../../../../app/admin/pages/ValuePeerReviewPage.jsx'
+import { BenchmarkSummary, MeasurementEditor, OwnerResult, ownerMeasurement } from './ConceptBenchmark.jsx'
 
 const fields = [
   ['assumption', 'What needs to be true'],
@@ -107,12 +108,15 @@ function readDraft(scope) {
       if (scope.observations.some(row => row.id === draft.id)) {
         delete draft.observation
         delete draft.assessment
+        delete draft.measurement
         delete draft.id
       }
       if (scope.concept.status !== 'draft') {
         delete draft.feedback
         delete draft.reviewOpen
+        delete draft.benchmark
       }
+      if (draft.measurement?.protocol_id !== scope.benchmark_protocol_id) delete draft.measurement
       return draft
     }
     sessionStorage.removeItem(draftKey(scope))
@@ -124,7 +128,7 @@ function persistDraft(scope, draft) {
   if (!scope) return
   try {
     const key = draftKey(scope)
-    if (!draft.feedback && !draft.observation && !draft.assessment && !draft.reviewOpen) sessionStorage.removeItem(key)
+    if (!draft.feedback && !draft.observation && !draft.assessment && !draft.reviewOpen && !draft.benchmark && !draft.measurement) sessionStorage.removeItem(key)
     else sessionStorage.setItem(key, JSON.stringify({ expires: Date.now() + 60 * 60 * 1000, draft }))
   } catch { /* Keep editing in memory when storage is unavailable. */ }
 }
@@ -172,19 +176,23 @@ export function useConceptValidation({ appId, targetAppId, buildRegistryId, chat
 
   async function save() {
     if (!draft.observation?.trim() || pending.current || !scope?.can_record) return
+    const measurement = ownerMeasurement(draft.measurement, scope.benchmark_protocol_id)
+    if (draft.measurement && !measurement) return
     pending.current = true
     setSaving(true)
     setError('')
     const id = draft.id || crypto.randomUUID()
     update({ id })
     try {
-      const result = await verify({ id, observation: draft.observation, assessment: draft.assessment || undefined })
+      const result = await verify({ id, observation: draft.observation, assessment: draft.assessment || undefined, measurement: measurement || undefined })
       if (!result.observations.some(row => row.id === id && row.observation === draft.observation.trim()
+          && (!measurement || (row.benchmark_result?.protocol_id === measurement.protocol_id
+            && row.benchmark_result.value === measurement.value && row.benchmark_result.correct === measurement.correct))
           && (row.assessment || '') === (draft.assessment || ''))) {
         throw new Error('Observation unconfirmed.')
       }
       setScope(result)
-      update({ id: undefined, observation: '', assessment: '' })
+      update({ id: undefined, observation: '', assessment: '', measurement: undefined })
     } catch {
       setError('Could not confirm this result. Your note is still here. Check this concept before retrying.')
     } finally {
@@ -249,6 +257,7 @@ export default function ConceptValidation({ state, plan, descriptor, navigate, r
           ))}
         </dl>
       </>}
+      {scope?.benchmark_protocol_id && <BenchmarkSummary spec={scope.concept.benchmark} />}
       {scope?.can_record && <InvitePeer key={scope.artifact_version_id} scope={scope}
         question={scope.concept.opportunity_review?.peer_question || 'If the app you use for this task could do one more thing, what would you choose? What happened the last time you needed it?'}
         refresh={retry}/>}
@@ -267,6 +276,7 @@ export default function ConceptValidation({ state, plan, descriptor, navigate, r
             {observations.map(row => <li key={row.id} className="rounded-lg border border-border p-3">
               <time className="text-xs text-muted-foreground" dateTime={row.recorded_at}>{new Date(row.recorded_at).toLocaleString()}</time>
               <p className="mt-1 whitespace-pre-wrap text-foreground">{row.observation}</p>
+              {row.benchmark_result && <OwnerResult result={row.benchmark_result} />}
               {row.assessment && <p className="mt-1 text-xs text-muted-foreground">Your assessment · {assessments[row.assessment]}</p>}
             </li>)}
           </ol>
@@ -281,6 +291,8 @@ export default function ConceptValidation({ state, plan, descriptor, navigate, r
               placeholder="What did people do? Include examples or counts."
               className="block w-full rounded-lg border border-border bg-background p-3 text-sm font-normal text-foreground" />
           </label>
+          {scope.benchmark_protocol_id && <MeasurementEditor scope={scope} draft={draft.measurement} disabled={saving}
+            onChange={measurement => update({ measurement, id: undefined })} />}
           {plan && <label className="block space-y-1.5 font-medium">
             <span>How did it compare? (optional)</span>
             <select className="block w-full max-w-full rounded-lg border border-border bg-background p-2 text-sm text-foreground"
@@ -290,7 +302,8 @@ export default function ConceptValidation({ state, plan, descriptor, navigate, r
             </select>
           </label>}
           <p className="text-xs text-muted-foreground">Saving records a result for this idea. Approval is a separate decision.</p>
-          <button type="button" onClick={save} disabled={saving || !draft.observation?.trim()}
+          <button type="button" onClick={save} disabled={saving || !draft.observation?.trim()
+            || Boolean(draft.measurement && !ownerMeasurement(draft.measurement, scope.benchmark_protocol_id))}
             className="rounded-lg border border-border bg-background px-4 py-2 font-medium text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50">
             {saving ? 'Saving…' : 'Save observation'}
           </button>

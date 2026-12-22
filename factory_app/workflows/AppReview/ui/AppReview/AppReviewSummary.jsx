@@ -29,6 +29,38 @@ function ValidationRow({ label, status }) {
   );
 }
 
+function BenchmarkResult({ trial }) {
+  if (trial?.source !== 'factory' || trial.metric !== 'actions' || !trial.build_id
+    || typeof trial.journey_id !== 'string' || !Number.isSafeInteger(trial.max_value)) return null;
+  const measured = Number.isSafeInteger(trial.value) && typeof trial.correct === 'boolean';
+  const comparison = trial.comparison;
+  const journey = ({
+    '@unique-create': 'Record creation',
+    '@unique-search': 'Record search',
+    '@unique-edit': 'Record edit',
+  })[trial.journey_id] || trial.journey_id;
+  return (
+    <div className="mb-4 break-words rounded-lg border border-border/40 px-4 py-3 text-sm">
+      <p className="font-medium text-foreground">Value Engine benchmark · {journey}</p>
+      <p className="mt-1 text-muted-foreground">
+        {measured && trial.correct
+          ? `${trial.value} actions · Limit ${trial.max_value} · Target ${trial.target === 'met' ? 'met' : 'missed'}`
+          : trial.correct === false ? 'The record check failed. Review correctness before comparing action counts.'
+          : 'No verified action count for this task on this build.'}
+      </p>
+      {measured && trial.correct && comparison && (
+        <p className="mt-1 text-muted-foreground">
+          {comparison.verdict === 'unchanged' ? 'Same action count as the previous build.'
+            : ['improved', 'regressed'].includes(comparison.verdict) && Number.isSafeInteger(comparison.delta)
+            ? `${Math.abs(comparison.delta)} ${comparison.delta < 0 ? 'fewer' : 'more'} ${Math.abs(comparison.delta) === 1 ? 'action' : 'actions'} than the previous build.`
+            : 'No matching trial on the previous build.'}
+        </p>
+      )}
+      <p className="mt-1 text-xs text-muted-foreground">Advisory check with two sample records. Request a change in chat to try a refinement.</p>
+    </div>
+  );
+}
+
 export default function AppReviewSummary({ payload = {} }) {
   const [promoting, setPromoting] = useState(false);
   const [promoted, setPromoted] = useState(false);
@@ -114,6 +146,7 @@ export default function AppReviewSummary({ payload = {} }) {
               : 'Required checks are incomplete or failed. Review the check results before activating this version.'}
       </p>
 
+      {!updatingDraft && <BenchmarkResult trial={payload.benchmark} />}
       <details className="mb-4 rounded-lg border border-border/40 bg-muted/30 px-4 py-3">
         <summary className="cursor-pointer text-sm font-medium text-foreground">Check results</summary>
         <div className="mt-2">
