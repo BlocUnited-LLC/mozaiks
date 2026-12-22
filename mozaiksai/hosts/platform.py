@@ -755,12 +755,15 @@ async def upload_profile_image(
     from hashlib import sha256
     from urllib.parse import quote
 
+    from mozaiksai.core.media.raster import raster_available
     from mozaiksai.core.media.store import get_media_content_store
     from mozaiksai.core.profile.media import MAX_UPLOAD_BYTES, normalize_profile_image
 
     if kind not in {"avatar", "cover"}:
         raise HTTPException(status_code=404, detail="Unknown profile image")
     app_id, user_id = _resolve_profile_scope(principal)
+    if not raster_available():
+        raise HTTPException(status_code=503, detail="Profile image uploads are unavailable")
     chunks = bytearray()
     async for chunk in request.stream():
         if len(chunks) + len(chunk) > MAX_UPLOAD_BYTES:

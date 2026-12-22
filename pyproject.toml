@@ -38,7 +38,6 @@ dependencies = [
     "pymongo>=4.5.0",
     "dnspython>=2.4.0",
     "python-multipart>=0.0.6",
-    "Pillow>=12.0.0",
     "pydantic>=2.5.0",
     "PyJWT[crypto]>=2.8.0",
     "jinja2",
@@ -57,6 +56,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+images = [
+    "pyvips[binary]==3.2.0",
+    "pyvips-binary==8.18.8",
+]
 gemini = [
     "ag2[gemini]==1.4.1",
 ]
@@ -76,6 +79,9 @@ azure = [
     "azure-keyvault-secrets>=4.7.0",
 ]
 dev = [
+    # Exercise the images extra in the normal test and dependency audit environment.
+    "pyvips[binary]==3.2.0",
+    "pyvips-binary==8.18.8",
     # pytest 9.2.0 restores a monkeypatched instance attribute from the instance
     # __dict__, so undo deletes attributes Starlette State keeps outside it
     # (platform.app.state) and breaks later tests in the same process.
