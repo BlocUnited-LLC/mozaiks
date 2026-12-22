@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cache
+from importlib import import_module
 from types import ModuleType
 from zlib import crc32
 
@@ -22,7 +23,7 @@ class Raster:
 @cache
 def _backend() -> ModuleType | None:
     try:
-        import pyvips
+        pyvips = import_module("pyvips")
     except (ImportError, OSError):
         return None
     # Re-encoding requires metadata stripping via the "keep" flag. Do not enable
