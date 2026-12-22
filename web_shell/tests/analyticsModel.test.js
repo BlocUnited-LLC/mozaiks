@@ -12,6 +12,7 @@ import {
   buildTrendPoints,
   formatMetricValue,
   formatPercent,
+  overviewMetric,
   resolvePortfolioColumns,
   sortPortfolioRows,
 } from '../../factory_app/app/admin/pages/analyticsModel.js';
@@ -19,6 +20,19 @@ import {
 const CURRENCY_DEF = { unit: 'currency_usd', polarity: 'higher_is_better', label: 'MRR', short_label: 'MRR' };
 const PERCENT_DEF = { unit: 'percent', polarity: 'higher_is_better', label: 'NRR' };
 const CHURN_DEF = { unit: 'percent', polarity: 'lower_is_better', label: 'Churn' };
+
+test('Overview displays measured zero and omits unusable amounts', () => {
+  const read = (value, available = true, error = null) => overviewMetric({
+    registry: { mrr: CURRENCY_DEF }, metrics: { mrr: { available, value } }, error,
+  }, 'mrr');
+  assert.equal(read(0), formatMetricValue(CURRENCY_DEF, 0));
+  assert.equal(read(0, false), null);
+  const metrics = { mrr: { available: true, value: 100 } };
+  assert.equal(overviewMetric({ metrics }, 'mrr'), null);
+  assert.equal(overviewMetric({ metrics, registry: { mrr: PERCENT_DEF } }, 'mrr'), null);
+  assert.equal(read(99, true, 'unavailable'), null);
+  for (const value of [null, '', true, Infinity, NaN]) assert.equal(read(value), null);
+});
 
 test('formatMetricValue routes by unit and keeps pending fallback', () => {
   assert.equal(formatMetricValue(CURRENCY_DEF, null), 'Pending');

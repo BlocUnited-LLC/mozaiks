@@ -88,6 +88,16 @@ export function formatMetricValue(definition, value, fallback = 'Pending') {
   return formatCount(value, fallback);
 }
 
+// An absent reading is different from a measured zero. The summary can show
+// the gap explicitly while the compact Overview only shows measured values.
+export function overviewMetric(analytics, id) {
+  const metric = analytics?.metrics?.[id];
+  if (analytics?.error || metric?.available !== true || !Number.isFinite(metric.value)) return null;
+  const definition = analytics.registry?.[id];
+  if (id === 'mrr' && definition?.unit !== 'currency_usd') return null;
+  return formatMetricValue(definition, metric.value, null);
+}
+
 // ── Deltas ───────────────────────────────────────────────────────────────────
 
 function deltaTone(definition, rawDelta) {

@@ -6,20 +6,15 @@ import { WorkspaceLayout } from '@mozaiks/chat-ui/workspace'
 import { StatusPill, StudioErrorState, StudioLoadingState } from '../../ui/components/StudioShared.jsx'
 import { formatCompactNumber, formatCurrencyValue, formatDateTimeLabel } from './AppStudioChrome.jsx'
 import { getAppLifecycleLabel } from './appStudioModel.js'
-import { DEFAULT_ANALYTICS_PERIOD, formatMetricValue } from './analyticsModel.js'
+import { DEFAULT_ANALYTICS_PERIOD, overviewMetric } from './analyticsModel.js'
 import { useAppStudioData } from './useAppStudioData.js'
 import { useAppAnalytics } from './useStudioAnalytics.js'
 import { studioFetch } from './studioApi.js'
 import { useStudioSessionKey } from './useStudioSessionKey.js'
-import { StudioPrivateOverview } from './PrivateAppOverview.jsx'
+import { OverviewHighlights, StudioPrivateOverview } from './PrivateAppOverview.jsx'
 import AppOverviewFrame from './AppOverviewFrame.jsx'
 
-function metricValue(analytics, id) {
-  const metric = analytics?.metrics?.[id]
-  return metric?.available ? formatMetricValue(analytics?.registry?.[id], metric.value, 'Unavailable') : 'Unavailable'
-}
-
-const tool = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/30 bg-slate-950/70 px-3 text-sm font-semibold hover:bg-slate-950 focus-visible:outline-2 focus-visible:outline-cyan-300'
+const tool = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-border bg-card px-3 text-sm font-semibold hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary'
 
 function OverviewIdentity({ appId, live, onMetrics, metricsButton, ...frame }) {
   const [images, setImages] = useState(null)
@@ -55,7 +50,7 @@ function SelectedAppOverview({ dashboardAppId, targetAppId, buildRegistryId }) {
   // Selection changes remount this component. Keep same-selection controls in
   // place during refresh, but never display figures from a failed analytics read.
   const refreshing = loading || analyticsLoading
-  const analytics = analyticsError ? null : figures
+  const analytics = analyticsError || (figures?.app?.app_id && figures.app.app_id !== appId) ? null : figures
   if (loading && !data?.summary) return <StudioLoadingState label="Loading App Overview." />
   if (error || !data?.summary) return <StudioErrorState title="App Overview Unavailable" message={error || 'No summary returned.'} />
   const app = data.summary.app || {}
@@ -64,14 +59,17 @@ function SelectedAppOverview({ dashboardAppId, targetAppId, buildRegistryId }) {
   const phaseLabel = phase === 'genesis' ? 'Genesis Build' : phase === 'refinement' ? 'Refinement Run' : phase
   const stepLabel = typeof run?.active_workflow_id === 'string'
     ? run.active_workflow_id.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replaceAll('_', ' ') : null
-  const usage = data.usage
+  const usage = data.usage?.app_id && data.usage.app_id !== appId ? null : data.usage
   const unpriced = usage?.pricing_health?.status === 'unpriced_models'
     || (usage?.cost_source === 'not_configured' && Number(usage?.totals?.llm_calls || 0) > 0)
+  const totals = usage?.totals
+  const tokens = Number.isFinite(totals?.total_tokens) ? formatCompactNumber(totals.total_tokens) : null
+  const cost = !unpriced && Number.isFinite(totals?.estimated_cost_usd) ? formatCurrencyValue(totals.estimated_cost_usd) : null
   const items = [
-    { id: 'revenue', label: 'MRR', value: metricValue(analytics, 'mrr'), detail: 'App customer revenue' },
-    { id: 'users', label: 'Active users', value: metricValue(analytics, 'active_users') },
-    { id: 'cost', label: 'Runtime cost', value: formatCurrencyValue(unpriced ? null : usage?.totals?.estimated_cost_usd, 'Unavailable') },
-    { id: 'tokens', label: 'Tokens', value: formatCompactNumber(usage?.totals?.total_tokens, 'Unavailable') },
+    { id: 'revenue', label: 'MRR', value: overviewMetric(analytics, 'mrr') ?? 'Unavailable', detail: 'Monthly recurring revenue' },
+    { id: 'users', label: 'Active users', value: overviewMetric(analytics, 'active_users') ?? 'Unavailable', detail: 'Last 30 days' },
+    { id: 'cost', label: 'Runtime cost', value: cost ?? 'Unavailable', detail: 'Estimated across up to 500 recent events' },
+    { id: 'tokens', label: 'Tokens', value: tokens ?? 'Unavailable', detail: 'Up to 500 recent events' },
     { id: 'chats', label: 'Chats', value: formatCompactNumber(data.runs?.total, 'Unavailable') },
   ]
   const name = app.name || app.app_name || appId
@@ -118,20 +116,17 @@ function SelectedAppOverview({ dashboardAppId, targetAppId, buildRegistryId }) {
     {summary}
   </div>
   const privateApp = dataMode === 'live' && data.registeredApp?.app_id === dashboardAppId
-  const highlights = privateApp && <div className="grid grid-cols-2 gap-1 sm:grid-cols-4 border-t border-white/15 bg-slate-950/60 p-2">
-    {items.filter(item => ['revenue', 'users', 'cost', 'tokens'].includes(item.id)).map(item =>
-      <Link key={item.id} to={root + ({ revenue: '/revenue', users: '/audience', cost: '/usage', tokens: '/usage' })[item.id]}
-        className="rounded-lg px-2 py-1 text-center hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-cyan-300">
-        <span className="block text-xs text-slate-300">{item.label}</span>
-        <strong className="text-sm sm:text-base">{item.value}</strong>
-      </Link>)}
-  </div>
+  const highlights = privateApp && <OverviewHighlights {...{ dashboardAppId, analytics }}
+    usageItems={[
+      { label: 'Tokens', detail: 'Tokens in up to 500 recent events', value: tokens, to: root + '/usage' },
+      { label: 'Est. cost', detail: 'Est. cost • Runtime cost in up to 500 recent events', value: cost, to: root + '/usage' },
+    ]} />
   return <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
     <OverviewIdentity appId={dashboardAppId} live={dataMode === 'live'} name={name}
       description={app.description} status={status} highlights={highlights} metricsButton={metricsButton} onMetrics={() => setMetricsOpen(true)} />
     {privateApp && !metricsOpen && refreshStatus}
     {privateApp
-      ? <StudioPrivateOverview {...{ dashboardAppId, name }} registeredApp={data.registeredApp} />
+      ? <StudioPrivateOverview {...{ dashboardAppId, name, lifecycle }} registeredApp={data.registeredApp} />
       : summary}
     {metricsOpen && <Modal open title="Metrics" size="large" onClose={closeMetrics}>
       <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
