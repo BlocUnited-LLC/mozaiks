@@ -622,6 +622,17 @@ generation. Repairs retain the latest owner instruction, and a failed repair
 shows a category-specific message without copying the owner's text into
 the failure display.
 
+An explicit edit keeps the last validated input terms in the current chat's
+tool-owned `subscription_contract_edit_base`. The designer sees the proposed
+catalog with selectable feature IDs. For a display-name-only request it emits
+`plan_label_change` with the stable `plan_id` and a new `label`, leaving
+`subscription_config_file` null. The save tool applies this to the reviewed
+inputs, recompiles grants and gates against the approved inventory, validates
+the full contract, and opens a new review. Changing other terms still needs a
+full proposal. A new chat cannot apply an edit to another chat's review.
+Provider-specific exclusions become a generic prohibition. Plan data and
+generator instructions still have to pass the provider-neutrality check.
+
 DesignDocs defaults `coding_participation` to `guided`. Brownfield and refinement
 sequences that do not visit the participation selector therefore keep these
 reviews; an explicit upstream `autonomous` choice is preserved by context relay.
