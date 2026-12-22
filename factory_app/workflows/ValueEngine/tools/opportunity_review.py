@@ -18,12 +18,24 @@ def _reference(value: Any) -> bool:
 def validated_market_evidence(value: Any) -> dict[str, Any]:
     """Only the host's bounded report snapshot may travel with the proposal."""
     data = detach(value)
-    if (not isinstance(data, dict) or set(data) - {"report_id", "summary", "benchmark_suggestion"}
+    if (not isinstance(data, dict) or set(data) - {"report_id", "summary", "benchmark_suggestion", "market_decision"}
             or "report_id" not in data or "summary" not in data
             or not _reference(data["report_id"]) or not isinstance(data["summary"], str)
             or not data["summary"].strip() or len(data["summary"]) > 6000):
         raise ValueError("Invalid market evidence")
     report: dict[str, Any] = {"report_id": data["report_id"], "summary": data["summary"]}
+    if "market_decision" in data:
+        # A selected report can recommend a direction. It cannot supply an
+        # assessment, an owner action, or instructions for the builder.
+        advice = data["market_decision"]
+        if (not isinstance(advice, dict) or set(advice) != {"decision", "baseline"}
+                or advice["decision"] not in ("try_existing", "compare", "verify")):
+            raise ValueError("Invalid market recommendation")
+        name = advice["baseline"]
+        if (not isinstance(name, str) or not 1 <= len(name) <= 160 or not name.isprintable()
+                or not re.fullmatch(r"\w(?:[\w &+(),–—-]|\.(?=\d)|(?<=\w)['’/](?=\w))*", name.strip())):
+            raise ValueError("Invalid market comparison name")
+        report["market_decision"] = {"decision": advice["decision"], "baseline": name.strip()}
     if "benchmark_suggestion" in data:
         suggested = BenchmarkSpec.model_validate(data["benchmark_suggestion"])
         if suggested.journey_id:

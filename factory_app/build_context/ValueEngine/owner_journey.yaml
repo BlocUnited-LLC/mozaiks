@@ -12,6 +12,10 @@ intake:
       an existing concept, a saved build or outside research. State what remains uncertain.
       For an existing app, start with the discovered journey. For a feature, identify
       the step the owner wants to improve.
+      Distinguish personal use, an internal team and a commercial audience from
+      the owner's intent. Recommend one direction tied to their desired outcome.
+      Treat a general interest as a starting point and check one concrete use
+      before assuming they want an app. Respect corrections and exclusions.
 market:
   - id: focus
     label: What could this app do that existing solutions can't?
@@ -44,6 +48,10 @@ market:
       If the approaches look equivalent, recommend reuse. Missing evidence leaves the gap
       uncertain. Identify the step someone could newly complete, why they might switch,
       the strongest objection and the smallest fair test.
+      Lead with a recommendation and explain what would change it. For a weak
+      benefit, say why the current option may be enough. For a promising gap,
+      identify the smallest difference worth testing. Avoid a generic market
+      rating or unsupported forecasts.
 validation:
   - id: comparison
     label: Compare like tasks

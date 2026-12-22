@@ -4,6 +4,7 @@ import { Check, ChevronDown, PencilLine, X } from 'lucide-react';
 import { workflowSurfaceStyles } from '@mozaiks/chat-ui/platform/workflowSurfaceStyles.js';
 import { normalizePrimitiveActions } from '@mozaiks/chat-ui/core/ui/workflowPrimitiveUtils.js';
 import ConceptValidation, { ConceptComparison, useConceptValidation } from './ConceptValidation.jsx';
+import ValueRecommendation from './ValueRecommendation.jsx';
 import { BenchmarkEditor, BenchmarkSummary, benchmarkSpec } from './ConceptBenchmark.jsx';
 
 const asText = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -108,6 +109,11 @@ const ConceptBlueprintContent = ({ payload = {}, onResponse, toolCallId, sourceW
         <h2 className="break-words font-sans text-xl font-semibold leading-snug">{appName || asText(payload.title) || 'Your app concept'}</h2>
         {benefit && <p className="line-clamp-2 text-sm leading-relaxed text-muted-foreground">{benefit}</p>}
       </header>
+
+      <div className="px-5 pt-3">
+        <ValueRecommendation compact concept={blueprint} scope={validation.scope}
+          historical={submitted === 'cancel' || submitted === 'request_changes'} />
+      </div>
 
       {onResponse && payload.review_id && reviewActions.length > 0 && (
         <section aria-label="Concept review" className="space-y-3 px-5 pt-4">

@@ -17,15 +17,6 @@ const assessments = {
   reconsider: 'The current approach did as well or better',
   unclear: 'Too early to tell',
 }
-const guidance = {
-  no_plan: 'Define a task and a result that would make switching worthwhile.',
-  run_test: 'Try the same task both ways. Record what changed and what stayed the same.',
-  interpret: 'Compare the saved results with the criteria. Record how you interpret them before drawing a conclusion.',
-  mixed: 'Your observations disagree. Check who benefited and repeat the comparison for the group that did not.',
-  reconsider: 'Keep the current approach for now. Identify the part it still cannot handle before proposing another change.',
-  inconclusive: 'The advantage is still uncertain. Repeat the comparison with the same task and measure.',
-  supported: 'Your observations favor the proposed change. Review the smallest change that delivers that benefit.',
-}
 
 const focusQuestions = {
   new_app: 'Why would people choose this app?',
@@ -49,7 +40,6 @@ export function ConceptComparison({ comparison, suggestions, opportunity, market
   return <section aria-label="Compare existing solutions" className="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4 text-sm [overflow-wrap:anywhere]">
     <h3 className="text-base font-semibold text-foreground">{focusQuestions[opportunity?.decision_focus] || 'What could this app do better?'}</h3>
     {opportunity && <>
-      <p className="text-base">{opportunity.switching_reason}</p>
       <p className="text-muted-foreground">{opportunity.industry} · {opportunity.task}</p>
       <details className="space-y-2">
         <summary className="cursor-pointer font-medium">Simulated peer perspectives</summary>
@@ -66,6 +56,7 @@ export function ConceptComparison({ comparison, suggestions, opportunity, market
           <p>Possible gap · {item.limitation}</p>
         </div>)}
         <p><strong>What may still be missing</strong> · {opportunity.unmet_need}</p>
+        <p><strong>Why someone might switch</strong> · {opportunity.switching_reason}</p>
         <p><strong>What to check next</strong> · {opportunity.next_check}</p>
       </details>
     </>}
@@ -79,7 +70,7 @@ export function ConceptComparison({ comparison, suggestions, opportunity, market
       })}
     </details>}
     {ready ? <>
-      <p className="text-xs text-muted-foreground">{labels[comparison.basis] || 'Working assumption'} · Needs a comparison test</p>
+      <p className="text-xs text-muted-foreground">{labels[comparison.basis] || 'Working assumption'}</p>
       <dl className="space-y-3">{rows.map(([label, value]) => <div key={label}>
         <dt className="font-medium text-foreground">{label}</dt>
         <dd className="mt-1 leading-relaxed text-muted-foreground">{value}</dd>
@@ -245,9 +236,6 @@ export default function ConceptValidation({ state, plan, descriptor, navigate, r
     <section aria-label="Test the idea" className="space-y-4 border-t border-border py-5 text-sm [overflow-wrap:anywhere]">
       {plan && <>
         <h3 className="font-sans text-base font-semibold text-foreground">Test the idea</h3>
-        {scope?.can_record && guidance[scope.next_step] && <p role="status" className="leading-relaxed">
-          <strong>Suggested next step</strong> · {guidance[scope.next_step]}
-        </p>}
         <dl className="space-y-3">
           {fields.map(([key, label]) => typeof plan[key] === 'string' && (
             <div key={key}>

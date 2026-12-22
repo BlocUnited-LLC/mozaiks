@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useChatUI } from '@mozaiks/chat-ui/context/ChatUIContext'
 import ConceptValidation, { ConceptComparison, useConceptValidation } from '../../../workflows/ValueEngine/ui/ValueEngine/components/ConceptValidation.jsx'
+import ValueRecommendation from '../../../workflows/ValueEngine/ui/ValueEngine/components/ValueRecommendation.jsx'
 
 import {
   ActionButton, LinkButton, StatusPill, StudioInlineEmptyState, StudioLoadingState, SurfaceCard,
@@ -97,6 +98,8 @@ function Concept({ descriptor, appId, buildRegistryId, versions, selectVersion }
         <h3 className="text-sm font-semibold text-muted-foreground">Who it helps</h3>
         <p className="mt-1 text-foreground">{audience || 'No intended user recorded.'}</p>
       </div>
+      <ValueRecommendation concept={concept} scope={validation.scope}
+        historical={version.lifecycle_status !== 'current' || version.validation_status === 'failed'} />
       <ConceptComparison comparison={concept.comparison} suggestions={concept.unique_differentiators} opportunity={concept.opportunity_review} marketEvidence={concept.market_evidence} />
       <Swot concept={concept} />
       {jobs.length + scope.length > 0 && (
@@ -146,8 +149,8 @@ function FirstInterview({ idea }) {
       {idea.description && <p className="whitespace-pre-wrap">{idea.description}</p>}
       <p className="text-sm text-muted-foreground">
         {idea.started ? 'Pick up where you left off in your Value Engine chat.'
-          : idea.description ? 'First, explore what potential users might ask for. Compare similar apps and their workarounds, then test whether the difference matters.'
-          : 'Start with a problem or a task. Value Engine will help you compare existing options and find what people still need.'}
+          : idea.description ? 'Start by checking whether a tool people already use could solve this. Value Engine will compare the options and recommend what to try first.'
+          : 'Share an interest, a task or a frustration. Value Engine will suggest a direction and explain whether it’s worth building.'}
       </p>
       {idea.description && !idea.started && <details className="text-sm">
         <summary className="cursor-pointer font-medium">Already asked potential users? Add their feedback</summary>

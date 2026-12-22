@@ -17,6 +17,48 @@ const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.dirname(shell);
 const component = path.join(root, 'factory_app/workflows/ValueEngine/ui/ValueEngine/components/ConceptBlueprint.js');
 
+test('Value Engine recommendations reflect intent, selected research and current owner evidence', async () => {
+  const compiled = await build({
+    entryPoints: [path.join(path.dirname(component), 'ValueRecommendation.jsx')],
+    bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic', external: ['react/jsx-runtime'],
+  });
+  const module = { exports: {} };
+  new Function('module', 'exports', 'require', compiled.outputFiles[0].text)(module, module.exports, createRequire(import.meta.url));
+  const recommendation = module.exports.default;
+  const review = {decision_focus: 'feature', task: 'Schedule a repair', switching_reason: 'Avoid a second visit.',
+    peer_question: 'Where did you get stuck?', next_check: 'Count the trips.', unmet_need: 'Too many visits.'};
+  const concept = {opportunity_review: review, comparison: {basis: 'owner_report', current_approach: 'Phone',
+    proposed_difference: 'Show available parts.'}, validation_plan: {success_criteria: 'One visit.'}};
+  const show = (scope, patch, options) => renderToStaticMarkup(createElement(recommendation, {
+    concept: {...concept, ...patch}, scope, ...options,
+  }));
+  for (const [focus, heading] of [['new_app', 'reason to switch'], ['existing_app', 'current app'], ['feature', 'before adding it']]) {
+    const markup = show(null, {opportunity_review: {...review, decision_focus: focus}});
+    assert.ok(markup.includes(heading) && markup.includes(review.next_check) && markup.includes(review.switching_reason));
+  }
+  const selected = decision => ({market_evidence: {market_decision: {decision, baseline: 'Parts book'}}});
+  assert.match(show(null, selected('try_existing')), /Try Parts book first/);
+  assert.match(show(null, selected('compare')), /Compare with Parts book/);
+  assert.match(show(null, selected('verify')), /Where did you get stuck/);
+  assert.doesNotMatch(show(null, {market_evidence: {summary: 'Try Parts book first'}}), /Parts book/);
+  assert.match(show(null, {comparison: {basis: 'hypothesis'}}), /Possible gap/);
+  assert.match(show(null, {comparison: {basis: 'app_context', current_approach: 'Parts lookup'}, unique_differentiators: []}), /Try the current app first/);
+  assert.match(show(null, {unique_differentiators: []}), /Try the existing approach first/);
+  assert.match(show(null, {validation_plan: {reconsideration_criteria: 'More return trips.'}}), /More return trips/);
+  assert.match(show(null, null, {compact: true}), /<summary[^>]*>Recommendation/);
+  assert.equal(show(null, null, {historical: true}), '');
+  assert.equal(show({can_record: false, next_step: 'supported'}), '');
+  const scope = {can_record: true, next_step: 'supported', benchmark_protocol_id: 'current'};
+  const missed = {benchmark_result: {protocol_id: 'current', target: 'missed', correct: true}};
+  assert.match(show({...scope, observations: [missed]}), /Recheck the missed target/);
+  assert.match(show({...scope, observations: [{benchmark_result: {...missed.benchmark_result, correct: false}}]}), /Fix the failed task/);
+  assert.match(show({...scope, observations: [{...missed, kind: 'peer_reply'}, {benchmark_result: {...missed.benchmark_result, protocol_id: 'old'}}]}), /Worth pursuing/);
+  for (const [next_step, expected] of [['reconsider', 'Keep the current approach'], ['mixed', 'observations disagree'],
+      ['inconclusive', 'still unclear'], ['interpret', 'observations to assess'], ['supported', 'Show available parts']]) {
+    assert.ok(show({...scope, next_step}, selected('try_existing')).includes(expected));
+  }
+});
+
 test('benchmark suggestions require opt-in and measurements stay on the approved protocol', async () => {
   const compiled = await build({
     entryPoints: [path.join(path.dirname(component), 'ConceptBenchmark.jsx')],
