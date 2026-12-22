@@ -89,7 +89,8 @@ export function BenchmarkEditor({ blueprint, draft, onChange, disabled }) {
           <span className={hint}>Examples include customers-create, customers-search or customers-edit-name.</span>
         </label>}
         <p className={hint}>When preview checks are enabled, Factory counts actions on a scripted public page
-          using two sample records. Disabled checks and missing or ambiguous matches cannot verify this step.</p>
+          using two sample records. It measures only the selected step.
+          Disabled checks and missing or ambiguous matches cannot verify this step.</p>
       </> : <>
         <label className={label}>Starting conditions and sample inputs
           <textarea className={input} maxLength={500} rows={2} value={fields.fixture}

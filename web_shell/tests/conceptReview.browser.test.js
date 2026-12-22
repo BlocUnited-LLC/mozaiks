@@ -78,6 +78,8 @@ test('benchmark suggestions require opt-in and measurements stay on the approved
   for (const limit of ['', '-1', '1.2', '1000001']) assert.equal(benchmarkSpec({...chosen, limit}), null);
   assert.equal(benchmarkSpec({...chosen, enabled: false}), null);
   const bound = {...chosen, metric: 'actions', automatic: true, journey: 'customers-search'};
+  const preview = renderToStaticMarkup(createElement(BenchmarkEditor, {blueprint, draft: {...bound, preview: '@unique-search'}, onChange() {}}));
+  assert.match(preview, /It measures only the selected step/);
   assert.equal(benchmarkSpec({...bound, journey: 'customers-list'}), null);
   assert.equal(benchmarkSpec(bound).fixture, 'mozaiks.record-pair.v1');
   for (const preview of ['@unique-create', '@unique-edit', '@unique-search']) {
