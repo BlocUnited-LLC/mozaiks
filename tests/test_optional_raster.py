@@ -1,5 +1,7 @@
 """Behavior shared by the framework's opt-in image entry points."""
 
+import sys
+from types import SimpleNamespace
 from zlib import crc32
 
 import pytest
@@ -8,6 +10,13 @@ from factory_app.workflows._shared import theme_background
 from mozaiksai.core.media import raster
 from mozaiksai.hosts.studio_branding import preview_images
 from tests.raster_fixtures import decode_image, solid_image
+
+
+def test_old_or_incomplete_system_library_disables_generation(monkeypatch):
+    for version, available in [((8, 14), True), ((8, 18), False)]:
+        library = SimpleNamespace(version=version.__getitem__, type_find=lambda *_, ok=available: ok)
+        monkeypatch.setitem(sys.modules, "pyvips", library)
+        assert raster._backend.__wrapped__() is None
 
 
 def test_without_images_studio_does_not_read_assets(monkeypatch):

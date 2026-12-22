@@ -25,7 +25,10 @@ def _backend() -> ModuleType | None:
         import pyvips
     except (ImportError, OSError):
         return None
-    # A partial system install must not enable generation without the required codecs.
+    # Re-encoding requires metadata stripping via the "keep" flag. Do not enable
+    # generation with a stale system library or an incomplete codec build.
+    if (pyvips.version(0), pyvips.version(1)) < (8, 15):
+        return None
     if not all(pyvips.type_find("VipsOperation", operation) for operation in (
         "jpegload_buffer", "pngload_buffer", "webpload_buffer",
         "jpegsave_buffer", "pngsave_buffer", "webpsave_buffer",
