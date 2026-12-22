@@ -4868,6 +4868,52 @@ async def _app_contract_revision_inputs(source: BuildRecord, *, user_id: str, bu
     }
 
 
+async def _genesis_subscription_design_id(
+    sessions: Any, *, source: dict[str, Any], binding: RunBuildBinding, app_id: str, user_id: str,
+) -> str:
+    """Recover the reviewed input of a failed designer, never its failed proposal."""
+    from factory_app.workflows._shared.export_inputs import load_pinned_input_record
+    from factory_app.workflows.DesignDocs.tools.save_design_doc import verify_design_projections
+    from mozaiksai.core.multitenant import build_app_scope_filter
+
+    # Older manual retries lost both the parent edge and the design ID. In that
+    # case only a unique completed DesignDocs session in this build can supply it.
+    key = "design_docs_artifact_version_id"
+    scope = binding.model_dump()
+    query: dict[str, Any] = {
+        **build_app_scope_filter(app_id), "user_id": user_id, "workflow_name": "DesignDocs", "status": 1,
+        **{f"run_build_binding.{k}": v for k, v in scope.items()},
+    }
+    if source.get("journey_parent_chat_id") is not None:
+        query["_id"] = TypeAdapter(BuildIdentity).validate_python(source["journey_parent_chat_id"])
+    if source.get(key) is not None:
+        query[key] = TypeAdapter(BuildIdentity).validate_python(source[key])
+    parents = await sessions.find(
+        query, {"_id": 1, key: 1, "run_build_binding": 1, "created_at": 1, "completed_at": 1},
+    ).limit(2).to_list(length=2)
+    if len(parents) != 1 or parents[0].get("run_build_binding") != scope:
+        raise ValueError("Cannot identify one completed DesignDocs review for this build")
+    parent = parents[0]
+    design_id = parent.get(key)
+    if not isinstance(design_id, str) or not design_id.strip():
+        raise ValueError("The completed DesignDocs session has no saved design ID")
+    design = await load_pinned_input_record(
+        artifact_store=get_artifact_store(), family="design_docs", record_id=design_id,
+        app_id=binding.target_app_id, user_id=user_id,
+    )
+    started = _utc_instant(parent.get("created_at"))
+    saved = _utc_instant(design.created_at)
+    completed = _utc_instant(parent.get("completed_at"))
+    failed_session_start = _utc_instant(source.get("created_at"))
+    if (design.source_chat_id != parent["_id"] or design.lifecycle_status != ArtifactLifecycleStatus.CURRENT
+            or design.validation_status == ArtifactValidationStatus.FAILED
+            or started is None or saved is None or completed is None or failed_session_start is None
+            or not started <= saved <= completed <= failed_session_start):
+        raise ValueError("The saved design is not a current input from the completed DesignDocs session")
+    await verify_design_projections(design, user_id=user_id, build_id=binding.build_id)
+    return design.id
+
+
 async def _failed_workflow_retry_contribution(
     body: WorkflowTriggerRequest, *, principal: UserPrincipal, app_id: str, user_id: str,
 ) -> TriggerRoutingContribution:
@@ -4889,6 +4935,7 @@ async def _failed_workflow_retry_contribution(
          "revision_id": 1, "coding_participation": 1, "builder_options": 1, "workflow_name": 1, "created_at": 1,
          "session_router_session_id": 1, "journey_position": 1, "journey_key": 1,
          "journey_instance_id": 1, "journey_total_steps": 1, "journey_parent_chat_id": 1, "artifact_version_id": 1,
+         "design_docs_artifact_version_id": 1,
          "refinement_request_meta": 1, "revision_source_artifact_version_id": 1, "workflow_bundle_artifact_version_id": 1,
          "workflow_bundle_repair_result": 1, "workflow_bundle_export_outcome": 1, "workflow_bundle_validation_status": 1,
          "workflow_bundle_validation_errors": 1, "workflow_review_outcome": 1, "workflow_plan_review": 1, "PatternSelection": 1},
@@ -4908,7 +4955,11 @@ async def _failed_workflow_retry_contribution(
             {"_id": 1},
         ):
             raise ValueError("This generation already has a saved build for review")
-        seed = {}
+        seed: dict[str, Any] = {}
+        if body.workflow_id == "SubscriptionContractDesigner":
+            seed["design_docs_artifact_version_id"] = await _genesis_subscription_design_id(
+                sessions, source=source, binding=binding, app_id=app_id, user_id=user_id,
+            )
         if source.get("coding_participation") is not None:
             seed["coding_participation"] = TypeAdapter(Literal["guided", "autonomous"]).validate_python(
                 source["coding_participation"],

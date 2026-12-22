@@ -867,6 +867,221 @@ async def test_refinement_retry_uses_saved_request_and_baseline_with_fresh_execu
     assert "initial_agent_name_override" not in fresh
 
 
+def _project_retry_source(retry, monkeypatch):
+    # Match Mongo's inclusion projection so an omitted saved-intent field
+    # cannot pass merely because the in-memory collection returns whole rows.
+    find_one = retry.pm._default.find_one
+
+    async def projected_find_one(query, projection=None, **kwargs):
+        document = await find_one(query, **kwargs)
+        if document is not None and projection and any(projection.values()):
+            return {key: value for key, value in document.items()
+                    if projection.get(key) or (key == "_id" and projection.get("_id", 1))}
+        return document
+
+    monkeypatch.setattr(retry.pm._default, "find_one", projected_find_one)
+
+
+@pytest.fixture
+def subscription_retry(retry, monkeypatch):
+    from factory_app.workflows.DesignDocs.tools.save_design_doc import _experience_spec_to_yaml
+    from mozaiksai.core.workflow.generator_support.design_access_policy import (
+        access_policy_sha256,
+        explicit_module_writes,
+    )
+    from tests.factory_export_fixture import summary_record
+
+    now = datetime.now(UTC) - timedelta(minutes=1)
+    retry.source["run_build_binding"]["phase"] = "genesis"
+    retry.source.pop("change_request_id")
+    retry.source.update(
+        workflow_name="SubscriptionContractDesigner", build_mode="initial", coding_participation="guided",
+        trigger_meta={"trigger_source": "manual", "journey_id": "build"}, created_at=now + timedelta(seconds=3),
+        subscription_contract_review_attempts=3, subscription_contract_edit_base={"failed": True},
+    )
+    design = {"surfaces": [{
+        "surface_id": "owner_list", "surface_kind": "module", "owner": "app", "primary_entities": ["ListItem"],
+        "owned_mutations": ["create_list_item"], "custom_reads": ["export_list_items"],
+    }]}
+    data = {"version": "1", "surfaces": [{
+        "surface_id": "owner_list", "surface_kind": "module", "collections": [{
+            "name": "list_items", "entity": "ListItem", "tenancy": "per_user", "owner_field": "owner_id",
+            "scope": "app", "ownership": {"surface_id": "owner_list", "surface_kind": "module"},
+            "fields": [{"name": "owner_id", "type": "string", "required": True}, {"name": "title", "type": "string"}],
+            "lifecycle": {"write_mode": "module_action", "migration_policy": "additive_only",
+                          "module_writes": [{"operation": "create", "fields": ["title"]}]},
+        }],
+    }]}
+    experience = {"pages": []}
+    policy = {"roles": [], "grants": []}
+    receipt = {
+        "status": "approved", "target_app_id": "target", "build_id": "repair_build",
+        "review_id": "review-1", "reviewed_by": "owner",
+        "policy_sha256": access_policy_sha256(policy, experience, module_writes=explicit_module_writes(data)),
+    }
+    record = summary_record("design_docs", {
+        "surface_map": design, "data_contract": data, "experience_spec": experience,
+        "access_policy": policy, "access_policy_review": receipt,
+        "backend_markdown": "Backend", "frontend_markdown": "Frontend", "database_markdown": "Database",
+    }, app="target")
+    record.lifecycle_status = studio.ArtifactLifecycleStatus.CURRENT
+    record.validation_status = studio.ArtifactValidationStatus.SKIPPED
+    record.created_at = now + timedelta(seconds=1)
+    retry.store.get_build_record.return_value = record
+    monkeypatch.setattr("mozaiksai.core.artifacts.store.get_build_record_store", lambda: retry.store)
+    parent = {
+        "_id": record.source_chat_id, "app_id": "host", "user_id": "owner", "workflow_name": "DesignDocs",
+        "status": 1, "run_build_binding": deepcopy(retry.source["run_build_binding"]),
+        "created_at": now, "completed_at": now + timedelta(seconds=2), "design_docs_artifact_version_id": record.id,
+    }
+    coll = retry.pm._default
+    coll._docs[parent["_id"]] = parent
+    _project_retry_source(retry, monkeypatch)
+
+    def find(query, projection):
+        rows = [{k: v for k, v in row.items() if projection.get(k)}
+                for row in coll._docs.values() if coll._matches(row, query)]
+        return SimpleNamespace(limit=lambda n: SimpleNamespace(to_list=AsyncMock(return_value=rows[:n])))
+
+    monkeypatch.setattr(coll, "find", find, raising=False)
+    docs = [
+        {"kind": "frontend", "content": "Frontend"},
+        {"kind": "database", "content": "Database"},
+        {"kind": "backend", "content": "Backend", "surface_map": design,
+         "access_policy": policy, "access_policy_review": receipt},
+        {"kind": "ui_schema", "content": _experience_spec_to_yaml(experience, design),
+         "experience_spec": experience, "surface_map": design},
+    ]
+    for doc in docs:
+        doc.update(status="succeeded", user_id="owner", source={"workflow": "DesignDocs", "chat_id": record.source_chat_id})
+    monkeypatch.setattr("factory_app.workflows.DesignDocs.tools.save_design_doc.BuilderArtifactStore",
+                        lambda: SimpleNamespace(list_design_docs=AsyncMock(return_value=docs)))
+    retry.design, retry.parent, retry.docs = record, parent, docs
+    retry.inputs = {"design_surface_map": design, "data_contract": data, "experience_spec": experience}
+    return retry
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("linked", [False, True])
+async def test_subscription_retry_restores_only_the_reviewed_design_across_retries(subscription_retry, linked):
+    retry = subscription_retry
+    if linked:
+        retry.source.update(journey_parent_chat_id=retry.parent["_id"], design_docs_artifact_version_id=retry.design.id)
+    source_id = "failed"
+    for _ in range(2):
+        result = await launch(retry, workflow_id="SubscriptionContractDesigner", source_chat_id=source_id)
+        source_id = result["chat_id"]
+        fresh = retry.pm._default._docs[source_id]
+        assert fresh["design_docs_artifact_version_id"] == retry.design.id
+        assert fresh["coding_participation"] == "guided"
+        assert not {"subscription_contract_edit_base", "subscription_contract_review_attempts",
+                    "generated_files", "design_docs_build_artifact"}.intersection(fresh)
+        fresh.update(status=2, subscription_contract_review_attempts=3)
+        retry.record["active_chat_id"] = source_id
+    retry.store.get_change_request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "unfinished", "ambiguous", "build", "owner", "host", "pin", "parent", "later", "producer",
+    "manifest", "drift", "stale", "failed", "override",
+])
+async def test_subscription_retry_cannot_substitute_a_design(subscription_retry, case):
+    retry = subscription_retry
+    sessions = retry.pm._default._docs
+    changes = {}
+    if case == "unfinished":
+        retry.parent["status"] = 2
+    elif case == "ambiguous":
+        sessions["other"] = {**retry.parent, "_id": "other"}
+    elif case == "build":
+        retry.parent["run_build_binding"]["build_id"] = "other"
+    elif case == "owner":
+        retry.parent["user_id"] = "other"
+    elif case == "host":
+        retry.parent["app_id"] = "other"
+    elif case == "pin":
+        retry.source["design_docs_artifact_version_id"] = "other"
+    elif case == "parent":
+        retry.source["journey_parent_chat_id"] = "other"
+    elif case == "later":
+        retry.parent["completed_at"] = retry.source["created_at"] + timedelta(seconds=1)
+    elif case == "producer":
+        retry.parent["_id"] = "other"
+    elif case == "manifest":
+        retry.design.files_manifest[0].sha256 = "0" * 64
+    elif case == "drift":
+        retry.docs[0]["content"] = "Changed"
+    elif case == "stale":
+        retry.design.lifecycle_status = studio.ArtifactLifecycleStatus.STALE
+    elif case == "failed":
+        retry.design.validation_status = studio.ArtifactValidationStatus.FAILED
+    elif case == "override":
+        changes["context_variables"] = {"design_docs_artifact_version_id": retry.design.id}
+    before = set(sessions)
+    with pytest.raises(HTTPException) as exc:
+        await launch(retry, workflow_id="SubscriptionContractDesigner", **changes)
+    assert exc.value.status_code == 400
+    assert set(sessions) == before
+
+
+@pytest.mark.asyncio
+async def test_recovered_subscription_review_renames_only_the_plan_label(subscription_retry, monkeypatch):
+    from factory_app.workflows.SubscriptionContractDesigner.tools import (
+        save_subscription_contract as module,
+    )
+    from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
+    from mozaiksai.core.workflow.context.structured_output_overlay import StructuredOutputOverlay
+
+    retry = subscription_retry
+    review = AsyncMock(side_effect=[
+        {"action": "request_changes", "approved": False, "requested_changes": "Rename Pro to Studio."},
+        {"action": "confirm", "approved": True},
+    ])
+    persist = AsyncMock(return_value=SimpleNamespace(id="confirmed-terms"))
+    monkeypatch.setattr(module, "use_ui_tool", review)
+    monkeypatch.setattr(module, "persist_summary_artifact", persist)
+    create = "module.owner_list.create_list_item"
+    export = "module.owner_list.export_list_items"
+    price = {"amount_cents": 1700, "currency": "usd", "interval": "month", "display": "$17/month"}
+    draft = {
+        "contract_required": True, "app_name": "List", "metering_declarations": [],
+        "subscription_config_file": {
+            "schema_version": "mozaiks.subscriptions.v1", "label": "List plans", "default_plan_id": "free",
+            "plans": [
+                {"plan_id": "free", "label": "Free", "included_features": [create]},
+                {"plan_id": "pro", "label": "Pro", "included_features": [create, export], "price": price},
+            ],
+        },
+    }
+    # With the same data references but no trusted record the write guard must still reject this proposal.
+    unpinned = ContextVariablesBridge({
+        "run_build_binding": retry.source["run_build_binding"], "app_id": "host", "user_id": "owner",
+        "chat_id": "failed", "coding_participation": "guided", **retry.inputs,
+    })
+    save = module.save_subscription_contract
+    refused = await save(StructuredOutputOverlay(unpinned, draft))
+    assert "Explicit module writes require a reviewed DesignDocs artifact" in refused["error"]
+    review.assert_not_awaited()
+    persist.assert_not_awaited()
+
+    result = await launch(retry, workflow_id="SubscriptionContractDesigner")
+    fresh = retry.pm._default._docs[result["chat_id"]]
+    base = ContextVariablesBridge({**fresh, **retry.inputs})
+    assert (await save(StructuredOutputOverlay(base, draft)))["review_status"] == "review_changes"
+    persist.assert_not_awaited()
+    edit = {"contract_required": True, "plan_label_change": {"plan_id": "pro", "label": "Studio"}}
+    assert (await save(StructuredOutputOverlay(base, edit)))["review_status"] == "confirmed"
+    before, after = [yaml.safe_load(call.args[1]["yaml_preview"]) for call in review.await_args_list]
+    free, paid = before["plans"]
+    assert paid["plan_id"] == "pro" and paid["label"] == "Pro" and paid["price"] == price
+    assert "feature." + export in paid["capabilities"] and "feature." + export not in free["capabilities"]
+    paid["label"] = "Studio"
+    assert after == before
+    persist.assert_awaited_once()
+    assert persist.await_args.kwargs["canonical_inputs_version"] == {"design_docs": retry.design.id}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("workflow", "participation", "options"), [
     ("AppGenerator", "autonomous", None),
@@ -890,18 +1105,7 @@ async def test_genesis_retry_does_not_inherit_refinement_or_failed_output(
     retry.source["trigger_meta"] = {"trigger_source": "transition", "journey_id": "build"}
     if participation is not None:
         retry.source["coding_participation"] = participation
-    # Match Mongo's inclusion projection so an omitted saved-intent field
-    # cannot pass merely because the in-memory collection returns whole rows.
-    find_one = retry.pm._default.find_one
-
-    async def projected_find_one(query, projection=None, **kwargs):
-        document = await find_one(query, **kwargs)
-        if document is not None and projection and any(projection.values()):
-            return {key: value for key, value in document.items()
-                    if projection.get(key) or (key == "_id" and projection.get("_id", 1))}
-        return document
-
-    monkeypatch.setattr(retry.pm._default, "find_one", projected_find_one)
+    _project_retry_source(retry, monkeypatch)
     before = deepcopy(retry.source)
     result = await launch(retry, workflow_id=workflow)
     fresh = retry.pm._default._docs[result["chat_id"]]

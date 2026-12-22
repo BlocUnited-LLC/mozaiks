@@ -92,6 +92,17 @@ The operator's monetization setting is resolved afresh. Other failed-run state
 is not copied. Approved concept, design, theme and subscription inputs continue to
 resolve through the workflow's existing artifact references.
 
+For a failed genesis SubscriptionContractDesigner run, Studio also restores
+`design_docs_artifact_version_id`. A saved design ID and parent chat must
+agree with the completed DesignDocs session for the same host, owner and
+build. If an older retry lost both, exactly one such session must exist.
+Studio verifies that the session produced the current design before the
+failed chat started and checks the stored projections against its reviewed
+summary. Only the ID enters the retry. The designer loads and validates the
+record again when building the feature inventory and saving a proposal.
+Missing, ambiguous or conflicting evidence blocks the retry before launch.
+A failed proposal, owner edit state and repair attempts never cross chats.
+
 ThemeCapture's existing `before_chat` preloader also restores a missing concept
 for a bound greenfield genesis run. It reads only the newest CURRENT concept
 build record and requires an approved summary equal to the completed ValueEngine
