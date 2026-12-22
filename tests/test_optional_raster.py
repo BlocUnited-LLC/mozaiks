@@ -63,7 +63,17 @@ def test_still_image_preserves_alpha_and_discards_metadata():
         png[:33] + text + png[33:], output_format="PNG", expected_format="PNG", max_pixels=6, still=True,
     )
     assert b"untrusted-metadata" not in result.data
+    assert b"pHYs" not in result.data
     assert tuple(decode_image(result.data, "PNG").getpoint(1, 1)) == (42, 168, 90, 128)
+
+
+@pytest.mark.parametrize("output", ["PNG", "JPEG"])
+def test_image_resolution_is_not_preserved(output):
+    image = decode_image(solid_image(5, 3, (0, 128, 0)), "PNG")
+    inputs = [image.copy(xres=dpi, yres=dpi).pngsave_buffer() for dpi in (1.0, 3.0)]
+    assert inputs[0] != inputs[1]
+    a, b = [raster.normalize_raster(raw, output_format=output, max_pixels=15) for raw in inputs]
+    assert a == b
 
 
 def test_reject_animated_corrupt_mislabeled_and_non_raster_data():

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cache
+from importlib import import_module
 from types import ModuleType
 from zlib import crc32
 
@@ -22,7 +24,7 @@ class Raster:
 @cache
 def _backend() -> ModuleType | None:
     try:
-        import pyvips
+        pyvips = import_module("pyvips")
     except (ImportError, OSError):
         return None
     # Re-encoding requires metadata stripping via the "keep" flag. Do not enable
@@ -54,8 +56,8 @@ def _source_format(raw: bytes) -> str:
     raise ValueError(_INVALID)
 
 
-def _verify_png(raw: bytes, still: bool) -> None:
-    """Check chunk integrity and APNG before a decoder can flatten to frame one."""
+def _png_chunks(raw: bytes) -> Iterator[tuple[bytes, bytes]]:
+    """Validate lengths, checksums and the end marker while walking PNG chunks."""
     start = 8
     while start + 12 <= len(raw):
         size = int.from_bytes(raw[start:start + 4], "big")
@@ -63,8 +65,7 @@ def _verify_png(raw: bytes, still: bool) -> None:
         end = start + 8 + size
         if end + 4 > len(raw) or crc32(raw[start + 4:end]) != int.from_bytes(raw[end:end + 4], "big"):
             raise ValueError(_INVALID)
-        if still and kind in {b"acTL", b"fcTL", b"fdAT"}:
-            raise ValueError("Choose a still image")
+        yield kind, raw[start:end + 4]
         start = end + 4
         if kind == b"IEND":
             if size or start != len(raw):
@@ -85,7 +86,10 @@ def normalize_raster(
     if expected_format is not None and expected_format != source:
         raise ValueError(_INVALID)
     if source == "PNG":
-        _verify_png(raw, still)
+        # Check for APNG before a decoder can flatten to frame one.
+        for kind, _ in _png_chunks(raw):
+            if still and kind in {b"acTL", b"fcTL", b"fdAT"}:
+                raise ValueError("Choose a still image")
     try:
         loaders = {
             "JPEG": vips.Image.jpegload_buffer,
@@ -107,11 +111,17 @@ def normalize_raster(
             if scale < 1:
                 image = image.resize(scale)
         if output_format == "JPEG":
-            encoded = image.extract_band(0, n=3).jpegsave_buffer(Q=85, keep="none")
+            rgb = image.extract_band(0, n=3).copy(xres=1.0, yres=1.0)
+            encoded = rgb.jpegsave_buffer(Q=85, keep="none")
         elif output_format == "WEBP":
             encoded = image.webpsave_buffer(Q=85, keep="none")
         elif output_format == "PNG":
-            encoded = image.pngsave_buffer(keep="none")
+            # libvips writes physical resolution even with keep=none. Only pass
+            # through pixel-bearing chunks from the newly encoded image.
+            png = image.pngsave_buffer(keep="none")
+            encoded = png[:8] + b"".join(
+                chunk for kind, chunk in _png_chunks(png) if kind in {b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND"}
+            )
         else:
             raise ValueError(_INVALID)
         return Raster(bytes(encoded), image.width, image.height)
