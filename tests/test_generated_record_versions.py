@@ -295,3 +295,43 @@ def test_fixture_load_rejects_version_from_another_create_step(foreign):
     files[path] = yaml.safe_dump(document)
     with pytest.raises(ValueError, match="same record"):
         load_module_smoke_fixtures(files)
+
+
+def _dual_timestamp_files():
+    source = _sample()
+    fixture = source["module_contract"]["fixtures_yaml"]["fixtures"][0]
+    for action, step, producer in [("revise", fixture["setup"][1], "first"), ("approve", fixture, "changed")]:
+        _actions(source)[action]["input_schema"] = _inputs("task_id", "updated_at")
+        step["params"].append(_ref("updated_at", producer))
+    context = _context("revise", "approve")
+    files = extract_code_file_map_from_payload(close_module_actions(source, **context))
+    files["data/contract.json"] = json.dumps(context["data_contract"])
+    return files
+
+
+def test_service_and_runtime_timestamps_track_the_reviewed_row_at_each_step():
+    files = _dual_timestamp_files()
+    fixture = load_module_smoke_fixtures(files)[MODULE, "approve"]
+    for step, previous, stamp in [(fixture.setup[1], "first", "01"), (fixture, "changed", "02")]:
+        version = f"2026-01-01T00:00:{stamp}+00:00"
+        assert resolve_fixture_params(
+            step.params, responses={previous: {"item": {"task_id": "a", "updated_at": version}}},
+            actor_subject="tester", record=None, now=datetime.now(UTC),
+        ) == {"task_id": "a", "updated_at": version, VERSION: version}
+
+
+@pytest.mark.parametrize("field", ["updated_at", VERSION])
+@pytest.mark.parametrize("substitution", ["other_step", "literal"])
+def test_neither_required_timestamp_can_be_substituted(field, substitution):
+    files = _dual_timestamp_files()
+    document = yaml.safe_load(files[FIXTURES])
+    params = document["fixtures"][0]["params"]
+    stamp = next(p for p in params if p["field"] == field)
+    if substitution == "other_step":
+        stamp["step_id"] = "first"
+    else:
+        stamp.clear()
+        stamp.update(field=field, source="literal", value_json='"2026-01-01T00:00:00Z"')
+    files[FIXTURES] = yaml.safe_dump(document)
+    with pytest.raises(ValueError, match=f"bind {field} to the same record"):
+        load_module_smoke_fixtures(files)
