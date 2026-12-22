@@ -5731,6 +5731,8 @@ async def _open_saved_value_idea(
         if (not idea or idea.host_app_id != app_id or record["owner_user_id"] != user_id
                 or idea.build_registry_id != body.build_registry_id or idea.revision != body.trigger_payload["revision"]):
             raise changed
+        if peer_notes is not None and not idea.description:
+            raise HTTPException(400, "A saved brief is required to attach feedback before the interview.")
         return record, idea
 
     record, idea = await selected()
@@ -5763,7 +5765,8 @@ async def _open_saved_value_idea(
             if await published(record, idea):
                 return result
             model = await select_studio_model(principal, body.refinement_model)
-            seed = {"saved_idea": idea.description}
+            # Leave an empty draft unseeded so the normal Value Engine opener asks for direction.
+            seed = {"saved_idea": idea.description} if idea.description else {}
             if peer_notes is not None:
                 seed["peer_notes"] = peer_notes
             if validate_context_for_workflow("ValueEngine", seed) != seed:
@@ -5782,7 +5785,7 @@ async def _open_saved_value_idea(
                 binding = _document_session_binding(launch.session_fields, record)
                 if (not idea.started or not binding or binding.build_id != record["current_build_run"]["build_id"]
                         or binding.phase != "genesis" or launch.workflow_id != "ValueEngine" or launch.chat_id != chat_id
-                        or launch.validated_context.get("saved_idea") != idea.description
+                        or launch.validated_context.get("saved_idea") != (idea.description or None)
                         or launch.validated_context.get("peer_notes") != peer_notes):
                     raise changed
                 await launch_prepared_workflow(launch)

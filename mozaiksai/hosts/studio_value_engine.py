@@ -42,8 +42,12 @@ class SavedValueIdea(BaseModel):
         cls, record: dict[str, Any], *, dashboard_app_id: str, user_id: str,
         tenant_id: str | None, workspace_id: str | None,
     ) -> SavedValueIdea | None:
-        description = str(record.get("description") or "").strip()
-        if (not description or record.get("owner_user_id") != user_id or not record.get("chat_app_id")
+        brief = record.get("description")
+        if brief is not None and not isinstance(brief, str):
+            return None
+        description = (brief or "").strip()
+        if (record.get("owner_user_id") != user_id or not record.get("chat_app_id")
+                or record.get("name_source") == "imported_app"
                 or record.get("genesis_import") or record.get("artifact_version_id") or record.get("bundle_path")
                 or record.get("tenant_id") and record["tenant_id"] != tenant_id
                 or record.get("workspace_id") and record["workspace_id"] != workspace_id):
@@ -75,7 +79,7 @@ class SavedValueIdea(BaseModel):
         changed = HTTPException(409, "The original Value Engine conversation changed. Reopen this app.")
         if (not self.started or existing.get("app_id") != self.host_app_id
                 or existing.get("user_id") != record["owner_user_id"] or existing.get("status") != 0
-                or existing.get("workflow_name") != "ValueEngine" or existing.get("saved_idea") != self.description
+                or existing.get("workflow_name") != "ValueEngine" or existing.get("saved_idea") != (self.description or None)
                 or meta.get("action_id") != OPEN_VALUE_IDEA or meta.get("saved_idea_revision") != self.revision):
             raise changed
         if not existing.get("run_build_binding"):
