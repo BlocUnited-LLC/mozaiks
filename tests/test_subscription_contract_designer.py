@@ -1680,6 +1680,7 @@ async def test_label_edit_recompiles_the_reviewed_csv_plan_without_regenerating_
     assert review.await_count == 1
     await inject_subscription_action_inventory(agent, [])
     assert agent.system_message.count("[CURRENT PLAN REVIEW]") == 1
+    assert agent.system_message.count("[APPROVED PRICING FEATURE INVENTORY]") == 1
     assert agent.system_message.count("Rename Pro to Studio.") == 1
     assert (await save(context_variables=rename("pro")))["review_status"] == "review_changes"
     assert base.get(spec.attempts_key) == 1
@@ -1746,6 +1747,15 @@ async def test_label_edit_requires_the_same_review_and_cannot_replace_a_plan(mon
 
     await rejected(change)
     assert (await module.save_subscription_contract(context))["review_status"] == "review_changes"
+    saved = base.snapshot()["subscription_contract_edit_base"]
+    for invalid_terms in (None, {"subscription_config_file": None}):
+        malformed = _live_designer_context_with(
+            {"subscription_contract_edit_base": {**saved, "terms": invalid_terms}},
+            blueprint=None, monetization_enabled=False, output=change,
+        )
+        result = await module.save_subscription_contract(malformed)
+        assert result["review_status"] == "changes_requested"
+        assert "requires a current plan review" in result["error"]
     await rejected({**original, **change})
     await rejected({**change, "plan_label_change": {"plan_id": "pro", "label": "Studio", "price": None}})
     await rejected({**change, "plan_label_change": {"plan_id": "pro", "label": "   "}})

@@ -368,7 +368,10 @@ def reviewed_plan_terms(context: Any) -> dict[str, Any] | None:
     if (not isinstance(base, dict) or not base.get("chat_id") or base["chat_id"] != _context_value(context, "chat_id")
             or not base.get("run_build_binding") or base["run_build_binding"] != _context_value(context, "run_build_binding")):
         return None
-    return base["terms"]
+    terms = base.get("terms")
+    if not isinstance(terms, dict) or not isinstance(terms.get("subscription_config_file"), dict):
+        return None
+    return terms
 
 
 async def inject_subscription_action_inventory(agent: Any, messages: list[dict[str, Any]]) -> None:
@@ -378,12 +381,14 @@ async def inject_subscription_action_inventory(agent: Any, messages: list[dict[s
     data = await subscription_design_context(_context_data(agent))
     from factory_app.workflows._shared.subscription_revision import subscription_revision_prompt
 
+    trailing: list[str] = []
     revision = subscription_revision_prompt(_context_data(agent))
     if revision is not None:
-        update_agent_section(agent, "[SELECTED SUBSCRIPTION REVISION]", revision)
+        trailing.append("[SELECTED SUBSCRIPTION REVISION]\n" + revision)
     inventory = approved_feature_inventory(data)
     rendered = yaml.safe_dump(inventory, sort_keys=True).strip()
-    update_agent_section(agent, "[APPROVED PRICING FEATURE INVENTORY]", "\n".join([
+    trailing.append("\n".join([
+        "[APPROVED PRICING FEATURE INVENTORY]",
         "Select plans[].included_features only from these exact feature ids.",
         "Module features project approved app-owned writes, canonical writes, and declared custom_reads.",
         "Workflow features cannot be sold until workflow launch enforces subscription grants.",
@@ -423,19 +428,21 @@ async def inject_subscription_action_inventory(agent: Any, messages: list[dict[s
             else "Emit contract_required=true and a subscription_config_file plan design.",
             "The no-op contract is unavailable.",
         ]))
-    previous = getattr(agent, "_subscription_review_prefix", "")
+    # Replace only the text this hook added. Write the whole turn once, including
+    # on agents that expose just a public system_message attribute.
     current = getattr(agent, "system_message", "") or getattr(agent, "_system_message", "") or ""
-    if previous and current.startswith(previous):
-        current = current[len(previous):].lstrip()
-    prefix = "\n\n".join(leading)
-    agent._subscription_review_prefix = prefix
-    updated = f"{prefix}\n\n{current}".strip()
-    if hasattr(agent, "update_system_message"):
+    current = current.removeprefix(getattr(agent, "_subscription_review_prefix", "")).lstrip()
+    current = current.removesuffix(getattr(agent, "_subscription_review_suffix", "")).rstrip()
+    prefix, suffix = "\n\n".join(leading), "\n\n".join(trailing)
+    updated = "\n\n".join(part for part in (prefix, current, suffix) if part)
+    if callable(getattr(agent, "update_system_message", None)):
         agent.update_system_message(updated)
-    elif hasattr(agent, "_system_message"):
-        agent._system_message = updated
-    else:
+    elif hasattr(agent, "system_message"):
         agent.system_message = updated
+    else:
+        agent._system_message = updated
+    agent._subscription_review_prefix = prefix
+    agent._subscription_review_suffix = suffix
     agent._mozaiks_base_system_message = updated
     logger.info("SUBSCRIPTION_FEATURE_INVENTORY injected features=%d", len(inventory))
 
