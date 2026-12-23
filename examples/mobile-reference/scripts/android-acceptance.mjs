@@ -43,6 +43,123 @@ function safeFailureMessage(error, privateValues) {
     .slice(0, 240);
 }
 
+// Observe the second sign-in without taking over the bridge or reading callbacks.
+// All probes are optional. Only the original Chrome request and prompt gates decide success.
+function observeSecondSignIn({ page, browser, device, issuer }) {
+  const start = Date.now();
+  let priorState;
+  let armed = false;
+  const provider = new URL(issuer).origin;
+  const events = [];
+  const timers = [];
+  const listeners = [];
+  let stopped = false;
+  function record(kind, fields = {}) {
+    if (!stopped && (events.length < 31 || kind === 'end')) {
+      events.push({ ms: Date.now() - start, kind, ...fields });
+    }
+  }
+  function listen(target, name, handler) {
+    target.on(name, handler);
+    listeners.push(() => target.off(name, handler));
+  }
+
+  // Classify the existing SignInPage rejection inside the WebView. Never
+  // serialize the console message, error object, discovery URL or error details.
+  listen(page, 'console', async message => {
+    if (!armed || message.type() !== 'error') return;
+    const seen_ms = Date.now() - start;
+    const [label, error] = message.args();
+    if (!label || !error) return;
+    try {
+      if (!await label.evaluate(value => value === 'Sign-in could not start:')) return;
+      const reason = await error.evaluate(value => {
+        switch (value?.message) {
+          case 'Browser sign-in or sign-out was cancelled': return 'browser_finished';
+          case 'Invalid sign-in callback state': return 'callback_mismatch';
+          case 'A sign-in or sign-out is already in progress':
+          case 'Authorization is already in progress': return 'busy';
+          case 'Sign-in was cancelled. Restart sign-in.': return 'session_changed';
+          case 'Unable to display URL': return 'open_failed';
+          default: return 'other';
+        }
+      });
+      record('rejected', { reason, seen_ms });
+    } catch { record('error_probe_unavailable'); }
+  });
+  listen(page, 'framenavigated', frame => {
+    if (frame === page.mainFrame()) record('webview_navigation');
+  });
+  listen(browser, 'close', () => record('chrome_closed'));
+  let tracked = 0;
+  function trackTab(tab) {
+    if (stopped || ++tracked > 16) return;
+    function inspect() {
+      if (!armed) return;
+      let url;
+      try { url = new URL(tab.url()); } catch { return; }
+      if (url.origin !== provider ||
+          url.pathname !== '/realms/common-ground/protocol/openid-connect/auth') return;
+      const state = url.searchParams.get('state');
+      record('authorization_page', { fresh: Boolean(state && state !== priorState) });
+    }
+    listen(tab, 'framenavigated', frame => { if (frame === tab.mainFrame()) inspect(); });
+    inspect();
+  }
+  browser.pages().slice(-12).forEach(trackTab);
+  listen(browser, 'page', tab => { record('new_tab'); trackTab(tab); });
+
+  // Start before the signed-out API check. Never wait for a diagnostic on
+  // the click path, and do not confuse an activity in history with foreground.
+  page.evaluate(() => new Promise(resolve => {
+    document.addEventListener('click', e => resolve(Boolean(e.isTrusted &&
+      e.target?.closest?.('button')?.textContent.trim() === 'Sign in')),
+    { capture: true, once: true, passive: true, signal: AbortSignal.timeout(60_000) });
+  })).then(trusted => record('click', { trusted })).catch(() => record('click_probe_unavailable'));
+
+  function sample(phase) {
+    if (stopped) return;
+    const launched_ms = Date.now() - start;
+    device.shell('dumpsys activity activities').then(output => {
+      const resumed = output.toString().split('\n').filter(line => /(?:topResumedActivity|mResumedActivity)/.test(line));
+      record('foreground', { phase, launched_ms,
+        native: resumed.some(line => line.includes(`${appId}/.MainActivity`)),
+        controller: resumed.some(line => line.includes('BrowserControllerActivity')),
+        chrome: resumed.some(line => line.includes('com.android.chrome/')),
+      });
+    }).catch(() => record('activity_probe_unavailable', { phase }));
+    if (!page.url().startsWith(`${origin}/`)) return;
+    page.evaluate(() => ({
+      visible: document.visibilityState === 'visible',
+      alert: Boolean(document.querySelector('[role="alert"]')),
+      redirecting: [...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Redirecting…'),
+      pending: typeof window.mozaiksAuth?.hasPendingAuthorization === 'function'
+        ? window.mozaiksAuth.hasPendingAuthorization() === true : null,
+    })).then(flags => record('webview', { phase, launched_ms, ...flags })).catch(() => record('webview_probe_unavailable', { phase }));
+  }
+  sample('before');
+  return {
+    events,
+    arm(previous) {
+      priorState = previous;
+      armed = true;
+      record('before_click');
+    },
+    clicked() {
+      record('click_returned');
+      for (const delay of [0, 250, 1500, 5000]) timers.push(setTimeout(() => sample('after'), delay));
+    },
+    stop() {
+      if (stopped) return;
+      record('end');
+      stopped = true;
+      timers.forEach(clearTimeout);
+      listeners.forEach(remove => remove());
+    },
+  };
+}
+
+let secondSignInProbe;
 let device;
 let browser;
 let page;
@@ -229,6 +346,10 @@ try {
   await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
   assert.equal(await page.evaluate(() => window.mozaiksAuth.getAccessToken()), null);
   proof.checks.signed_out_document_ready = true;
+  secondSignInProbe = observeSecondSignIn({
+    page, browser, device, issuer: environment.auth_issuer,
+  });
+  proof.second_sign_in = secondSignInProbe.events;
   stage('logged-out-create-rejected');
   const afterLogout = await action('create_post', { body: 'Logged out native acceptance probe' }, false);
   assert.equal(afterLogout.status, 403);
@@ -238,8 +359,18 @@ try {
   stage('provider-session-cleared');
   priorAuthorizationState = latestAuthorizationState;
   const before = observed.authorizations;
+  secondSignInProbe.arm(priorAuthorizationState);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect.poll(() => observed.authorizations, { timeout: 45_000 }).toBeGreaterThan(before);
+  secondSignInProbe.clicked();
+  let confirmed = false;
+  try {
+    await expect.poll(() => observed.authorizations, { timeout: 45_000 }).toBeGreaterThan(before);
+    confirmed = true;
+  } finally {
+    // Freeze the original assertion window before any failure probes or teardown.
+    proof.second_sign_in_gate = { confirmed, request_delta: observed.authorizations - before };
+    secondSignInProbe.stop();
+  }
   const nextIdentity = await identityPage();
   await expect(nextIdentity.getByLabel('Username or email', { exact: true })).toBeVisible();
   await expect(nextIdentity.getByLabel('Password', { exact: true })).toBeVisible();
@@ -287,6 +418,7 @@ try {
     proof.bootstrap_failure = await page.evaluate(inspectBootstrapFailure).catch(() => ({ probe: 'unavailable' }));
     proof.failure_ui = await page.evaluate(async targetPost => ({
       has_auth_adapter: Boolean(window.mozaiksAuth),
+      sign_in_alert: Boolean(document.querySelector('[role="alert"]')),
       authenticated: Boolean(await window.mozaiksAuth?.getAccessToken?.()),
       has_post: [...document.querySelectorAll('[data-testid]')].some(element => element.dataset.testid === `post-${targetPost}`),
       has_textarea: Boolean(document.querySelector('textarea')),
@@ -302,6 +434,7 @@ try {
   console.error(JSON.stringify({ status: proof.status, stage: proof.stage, failure_type: proof.failure_type, failure_message: proof.failure_message }));
   process.exitCode = 1;
 } finally {
+  secondSignInProbe?.stop();
   proof.elapsed_seconds = Math.round((Date.now() - started) / 100) / 10;
   save();
   await browser?.close().catch(() => {});

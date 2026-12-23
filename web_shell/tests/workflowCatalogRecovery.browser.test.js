@@ -9,7 +9,7 @@ import { reactAlias } from './artifactPreviewFixture.js';
 const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = file => JSON.stringify(path.resolve(shell, '../chat-ui/src', file));
 
-async function chatBundle(configureApi) {
+async function chatBundle(configureApi, duringCommit = false) {
   const bundle = await build({
     stdin: { resolveDir: shell, loader: 'jsx', contents: `
       import React from 'react';
@@ -29,7 +29,13 @@ async function chatBundle(configureApi) {
       window.refreshCatalog = () => catalog.fetchWorkflowConfigs();
       window.catalogDiscoverySettled = () => !catalog.fetchInProgress;
       const api = new WebSocketApiAdapter({baseUrl:location.origin, wsUrl:'ws://catalog.test', auth});
-      ${configureApi ? `(${configureApi})(api);` : ''}
+      let pendingReview;
+      function deliverReview() {
+        const deliver = pendingReview;
+        pendingReview = undefined;
+        deliver?.();
+      }
+      ${configureApi ? `(${configureApi})(api, ${duringCommit ? 'fn => { pendingReview = fn; }' : 'null'});` : ''}
       registerComponent('SubscriptionContractDesigner:SubscriptionContractReview', SubscriptionContractReview);
       createRoot(document.querySelector('main')).render(
         <BrowserRouter><NavigationProvider config={{appId:'sample', chat_startup_mode:'workflow', entry_point:'Study'}}>
@@ -37,7 +43,7 @@ async function chatBundle(configureApi) {
             uiToolRenderer={(event, onResponse) => event.component_type === 'SubscriptionContractReview'
               ? <ShellUIToolRenderer event={event} onResponse={onResponse}/>
               : <ApprovalCard payload={event.payload} onResponse={onResponse}/>}>
-            <ChatPage/>
+            ${duringCommit ? '<React.Profiler id="chat" onRender={deliverReview}><ChatPage/></React.Profiler>' : '<ChatPage/>'}
           </ChatUIProvider>
         </NavigationProvider></BrowserRouter>);
     ` },
@@ -305,9 +311,12 @@ test('a live review arriving with the handshake stays actionable before the conn
 test('late chat metadata cannot replace a live review with its inactive copy', t =>
   reviewAfterSwitch(t, 'tool-first'));
 
+test('a live review received between the empty chat commit and its effects stays actionable', t =>
+  reviewAfterSwitch(t, 'during-commit'));
+
 async function reviewAfterSwitch(t, burstOrder) {
   const lateMeta = burstOrder === 'tool-first';
-  const script = await chatBundle(burstOrder && (api => {
+  const script = await chatBundle(burstOrder && ((api, atCommit) => {
     // Deliver open, metadata and the first tool in wire order before React
     // commits the connected effect. Subsequent switches use normal delivery.
     const connect = api.createWebSocketConnection.bind(api);
@@ -323,12 +332,18 @@ async function reviewAfterSwitch(t, burstOrder) {
             pending.push(() => callbacks.onMessage(frame));
             return;
           }
+          // Deliver the real tool after the empty render, before its cache read.
+          const defer = atCommit && pending.length === 2;
           for (const deliver of pending.splice(0)) deliver();
+          if (defer) return atCommit(() => {
+            (window.commitReviewIds ??= []).push(frame.data.tool_call_id);
+            callbacks.onMessage(frame);
+          });
           callbacks.onMessage(frame);
         },
       }, workflow, chat, options);
     };
-  }));
+  }), burstOrder === 'during-commit');
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -441,6 +456,9 @@ async function reviewAfterSwitch(t, burstOrder) {
   restore({...current,response_available:false});
   await expect(page.getByRole('region',{name:'Inactive saved review'})).toBeVisible();
   assert.ok(await confirm.evaluate(button => !!button.closest('[inert]')));
+  if (burstOrder === 'during-commit') {
+    assert.deepEqual(await page.evaluate(() => window.commitReviewIds), ['prior']);
+  }
   assert.deepEqual(responses.map(a => [a.event_id,a.response_data.action]), [['current','confirm']]);
   assert.deepEqual(starts,[]);
   assert.deepEqual(errors,[]);
