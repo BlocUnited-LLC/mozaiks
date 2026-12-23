@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/BlocUnited-LLC/mozaiks/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)](https://www.python.org/)
-[![AG2](https://img.shields.io/badge/AG2-1.4.1-green)](https://github.com/ag2ai/ag2)
+[![AG2](https://img.shields.io/badge/AG2-1.4.4-green)](https://github.com/ag2ai/ag2)
 
 </div>
 
@@ -14,8 +14,11 @@
 > [mozaiks.ai](https://mozaiks.ai), but you can self-host the framework and run
 > the builder locally.
 
-> Install the public package with `python -m pip install mozaiks`. Use an
-> editable checkout when contributing to the framework itself.
+> **Install from a source checkout.** [Getting Started](getting-started.md)
+> takes you through it in order: clone and install, start MongoDB, add an LLM
+> key, open Studio and start a build. Of those steps, only the build needs the
+> key. The public PyPI wheel is the older 0.2.0 release from October 2026 and
+> predates the current Studio, Factory and Gemini setup.
 
 ---
 
