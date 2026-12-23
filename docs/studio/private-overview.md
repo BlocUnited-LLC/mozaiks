@@ -1,6 +1,6 @@
 # Private Overview
 
-**Agent Chat** opens with a composer for the selected app. Choose a suggested question to edit it, or type your own. Sending the first message starts a private conversation. **History** reopens a saved conversation for this app. **New chat** returns to an empty composer.
+**Agent Chat** opens with a composer for the selected app. The two suggestions follow the app’s progress, from planning a first build to welcoming users. Choose a question to edit it, or type your own. Only sending the message starts a private conversation. **History** reopens a saved conversation for this app. **New chat** returns to an empty composer.
 
 **Docs** lists recent saved versions. Select one to open that exact version in **Project**. **All versions** opens the full project history. Switching tabs keeps the chat and unsent text in place.
 
@@ -12,6 +12,8 @@ Use the named `PrivateAppOverview` export from `@mozaiks/factory-app-ui` inside 
 
 - Verify access before mounting the component. Key the owner route to the current account and workspace. Set `checking` during a temporary access check to hide the panel and its dialogs. Unmount it when access is lost.
 - Supply `actorId`, `name` and the owner-facing `dashboardAppId`. Document links use that dashboard ID. Provide both `targetAppId` and `buildRegistryId` from the verified build binding when it exists. Docs checks the target on the history response and every row. Unlinked projects show a pending state and make no history requests.
+- Pass the app’s `lifecycle` to customize the editable suggestions. Unknown states get general questions. Updating the lifecycle keeps the draft.
+- Set `showHighlights` when the surrounding page does not already show app metrics. A verified, linked owner view with `lifecycle="active"` reads dashboard analytics for the last 30 days. Monthly recurring revenue, active users and paying users link to the dashboard’s Revenue and Audience pages. Failed, demo or mismatched results stay hidden. The standalone Studio page uses its existing analytics and usage reads instead.
 - Pass an `advisor` with `workflow`, execution `appId`, `projectRegistryId` and `getAccessToken`. The read-only workflow must verify its authenticated owner and project each turn. The caller's project selection alone grants no access.
 - Optional `chatNotice` and `docsAction` contain host controls. `chatAction(answer)` and `replyActions(answer)` receive the current completed reply. Set `advisor.replyAgent` when the answering agent has a different name from the workflow. A new question clears the previous reply. Hosts control all writes and dialogs they add.
 - Opening Overview, selecting Docs and opening History make no model request. The server lists resumable conversations using `GET /api/studio/apps/{dashboard_app_id}/advisor/sessions`. It returns first-question labels only after checking owner, host, workflow and project.
