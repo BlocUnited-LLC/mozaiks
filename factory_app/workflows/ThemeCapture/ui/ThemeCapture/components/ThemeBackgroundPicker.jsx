@@ -129,7 +129,14 @@ function GeneratedBackgroundReview({ payload, onResponse, adapterConfig }) {
 
 function BackgroundOptions({ payload, onResponse, api }) {
   const id = useId();
-  const [mode, setMode] = useState(payload.can_keep ? 'keep' : 'solid');
+  const raster = payload.raster_available === true;
+  const options = Object.entries(modeLabels).filter(([value]) => {
+    if (value === 'keep') return payload.can_keep;
+    return raster || value === 'solid' || (value === 'logo' && payload.has_logo);
+  });
+  const defaultMode = payload.can_keep ? 'keep' : 'solid';
+  const [selectedMode, setMode] = useState(defaultMode);
+  const mode = options.some(([value]) => value === selectedMode) ? selectedMode : defaultMode;
   const [file, setFile] = useState(null);
   const [prompt, setPrompt] = useState('');
   const [fileError, setFileError] = useState('');
@@ -139,8 +146,8 @@ function BackgroundOptions({ payload, onResponse, api }) {
   const preview = useImagePreview(needsFile ? file : null);
   const error = fileError || submission.error || payload.error;
   const disabled = !onResponse || submission.busy || submission.submitted;
-  const canUpload = Boolean(api?.uploadFile && payload.app_id && payload.user_id && payload.chat_id);
-  const canGenerate = payload.can_generate === true;
+  const canUpload = raster && Boolean(api?.uploadFile && payload.app_id && payload.user_id && payload.chat_id);
+  const canGenerate = raster && payload.can_generate === true;
 
   function changeFile(event) {
     const selected = event.currentTarget.files?.[0] || null;
@@ -186,7 +193,7 @@ function BackgroundOptions({ payload, onResponse, api }) {
       <fieldset disabled={disabled} className="min-w-0 space-y-3">
         <legend className="text-lg font-semibold text-foreground">Chat background</legend>
         <div className="grid grid-cols-2 gap-2">
-          {Object.entries(modeLabels).filter(([value]) => value !== 'keep' || payload.can_keep).map(([value, label]) => (
+          {options.map(([value, label]) => (
             <label key={value} className="flex min-w-0 items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm text-foreground has-checked:border-primary has-checked:bg-muted/50 has-disabled:opacity-60">
               <input type="radio" name={id} value={value} checked={mode === value} disabled={value === 'generate' && !canGenerate} onChange={() => {
                 setFileError('');
@@ -196,7 +203,10 @@ function BackgroundOptions({ payload, onResponse, api }) {
             </label>
           ))}
         </div>
-        {!canGenerate && (
+        {!raster && !payload.error && (
+          <p className={workflowSurfaceStyles.assistiveText}>Image uploads and artwork generation are unavailable.</p>
+        )}
+        {raster && !canGenerate && (
           <p className={workflowSurfaceStyles.assistiveText}>Artwork generation requires an image-capable model.</p>
         )}
         {needsFile && (
@@ -234,7 +244,7 @@ export default function ThemeBackgroundPicker({ payload = {}, onResponse }) {
   const api = chat?.api || appApi;
   return (
     <div className={workflowSurfaceStyles.panel}>
-      {payload.generated_image
+      {payload.raster_available === true && payload.generated_image
         ? <GeneratedBackgroundReview payload={payload} onResponse={onResponse} adapterConfig={api.config} />
         : <BackgroundOptions payload={payload} onResponse={onResponse} api={api} />}
     </div>

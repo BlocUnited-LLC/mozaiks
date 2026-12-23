@@ -87,6 +87,17 @@ Use `python -m pip install 'mozaiks==0.2.0'` in a separate environment only if y
 Framework contributors can install development
 dependencies with `python -m pip install -e ".[dev]"`.
 
+Profile photo uploads, raster brand previews and new image backgrounds use
+the optional `images` extra. Run `python -m pip install -e ".[images]"` from
+the checkout and restart Studio to enable them. This installs pyvips and
+the packaged libvips runtime. The development install includes them for tests.
+Neither install requires Pillow.
+
+With the base install, existing profile photos and saved backgrounds still
+work. Studio uses the app identity fallback for previews. You can keep a
+background, choose a solid color or reuse a verified SVG logo. Image uploads
+are rejected and background generation stays off until processing is available.
+
 On macOS and Linux, use `python3` wherever these steps say `python` if your
 system has no `python` command. If pip refuses with an
 `externally-managed-environment` error, create and activate a virtual

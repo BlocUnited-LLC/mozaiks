@@ -74,7 +74,19 @@ function ChatHistory({ dashboardAppId, name, select, close }) {
   </Modal>
 }
 
-function FirstQuestion({ name, onSend, disabled }) {
+// Prompts request guidance both advisors can give using the verified project summary.
+const suggestions = new Map([
+  ['draft', ['Who is this for?', 'What should I build first?']],
+  ['building', ['What can I simplify?', 'What should I test first?']],
+  ['configuring', ['What needs setup?', 'What should I test?']],
+  ['review', ['What should I review?', 'How can I test it?']],
+  ['needs_revision', ['Where should I start?', 'What details would help?']],
+  ['deploying', ['What should I check at launch?', 'How do I introduce it?']],
+  ['active', ['How do I welcome users?', 'What could bring them back?']],
+  ['archived', ['What can I reuse?', 'Is it worth restarting?']],
+])
+
+function FirstQuestion({ name, lifecycle, onSend, disabled }) {
   const [draft, setDraft] = useState('')
   const composer = useRef(null)
   function submit(event) {
@@ -83,11 +95,11 @@ function FirstQuestion({ name, onSend, disabled }) {
   }
   return <form onSubmit={submit} className="flex h-full min-w-0 flex-col justify-between">
     <div className="flex min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6">
-      <div className="my-auto max-w-xl space-y-3">
-        <p className="font-semibold text-primary">Mozaiks</p>
-        <p className="text-base leading-relaxed">What would you like to know about {name || 'this app'}?</p>
+      <div className="my-auto min-w-0 max-w-xl space-y-2 sm:space-y-3">
+        <p className="hidden font-semibold text-primary sm:block">Mozaiks</p>
+        <p className="text-base leading-relaxed">How can I help with {name || 'this app'}?</p>
         {!draft && <div className="flex flex-wrap gap-2">
-          {['What’s next?', 'What could I improve?'].map(question => <button key={question}
+          {(suggestions.get(lifecycle) || ['What’s next?', 'What could I improve?']).map(question => <button key={question}
             type="button" disabled={disabled} onClick={() => { setDraft(question); composer.current.focus() }}
             className="min-h-11 rounded-full border border-primary/30 bg-primary/5 px-3 text-sm font-medium hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-primary">
             {question}
@@ -109,7 +121,7 @@ function FirstQuestion({ name, onSend, disabled }) {
   </form>
 }
 
-export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, name, checking, historyEnabled,
+export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, name, lifecycle, checking, historyEnabled,
   chatAction, chatNotice, replyActions }) {
   const [thread, setThread] = useState(null)
   const [history, showHistory] = useState(false)
@@ -118,9 +130,20 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
   const historyButton = useRef(null)
   const conversation = useRef(null)
   const ready = advisorReady(advisor)
+  const pendingFocus = useRef(null)
+
+  // A history read can finish just before paint. Wait for React to remove the
+  // dialog's focus trap and mount the selected thread before moving focus.
+  useEffect(() => {
+    if (history) return
+    const target = pendingFocus.current
+    pendingFocus.current = null
+    if (target?.isConnected) (target.querySelector('textarea:enabled') || target).focus()
+  }, [history, thread])
+
   function closeHistory() {
+    pendingFocus.current = historyButton.current
     showHistory(false)
-    requestAnimationFrame(() => historyButton.current?.focus())
   }
   function choose(id) {
     if (id && (id === activeSession.current || id === thread?.id)) {
@@ -128,16 +151,13 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
       return
     }
     activeSession.current = null
+    pendingFocus.current = conversation.current
     showHistory(false)
     setAnswer('')
     setThread(id ? { id } : null)
-    requestAnimationFrame(() => {
-      const panel = conversation.current
-      if (panel) (panel.querySelector('textarea:enabled') || panel).focus()
-    })
   }
   return <>
-    <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-1 border-b border-border px-3 sm:px-5">
+    <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-1 border-b border-border px-3 sm:min-h-14 sm:px-5">
       <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
         <LockKeyhole size={15} aria-hidden />Only you
       </span>
@@ -155,25 +175,28 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
     </div>
     {chatNotice}
     {!ready ? <p role="status" className="p-5 text-muted-foreground">Chat will be available when this app is linked to a project.</p>
-      : <div ref={conversation} tabIndex={-1} role="group" aria-label="Private chat"
-        className="h-[clamp(15rem,calc(100dvh-33rem),40rem)] min-w-0 sm:h-[clamp(20rem,calc(100dvh-30rem),44rem)]">
-        {thread ? <WorkflowChat key={thread.id || 'new'} workflow={advisor.workflow} appId={advisor.appId}
-          userId={actorId} existingChatId={thread.id} freshSession={!thread.id} initialMessage={thread.message}
-          initialContext={{ project_registry_id: advisor.projectRegistryId }} getAccessToken={advisor.getAccessToken}
-          presentation="studio" showHeader={false} backgroundImage={null} onArtifact={textOnly}
-          brandName="Mozaiks" assistantLabel="Mozaiks" composerLabel="Ask about this app"
-          transcriptLabel="Private app conversation"
-          onSessionChange={id => { activeSession.current = id }}
-          onLatestMessage={message => {
-            if (!chatAction && !replyActions) return
-            const reply = message?.sender === 'assistant' && !message.isStreaming
-              && message.agentName === (advisor.replyAgent || advisor.workflow)
-              && typeof message.content === 'string' && message.content.trim()
-            setAnswer(reply ? message.content : '')
-          }} />
-          : <FirstQuestion name={name} disabled={checking} onSend={message => setThread({ message })} />}
+      : <div className="flex min-h-[clamp(21rem,calc(100dvh-32rem),40rem)] min-w-0 flex-col sm:min-h-[clamp(20rem,calc(100dvh-31rem),44rem)]">
+        <div ref={conversation} tabIndex={-1} role="group" aria-label="Private chat"
+          className="min-h-0 flex-[1_0_16.5rem]">
+          {thread ? <WorkflowChat key={thread.id || 'new'} workflow={advisor.workflow} appId={advisor.appId}
+            userId={actorId} existingChatId={thread.id} freshSession={!thread.id} initialMessage={thread.message}
+            initialContext={{ project_registry_id: advisor.projectRegistryId }} getAccessToken={advisor.getAccessToken}
+            className="[&_.chat-feed-shell]:[--chat-feed-padding-bottom-base:0.5rem] [&_.chat-feed-shell]:[--chat-feed-padding-top-base:0.5rem] [&_.chat-feed-shell]:[--chat-bubble-stack-gap:0.5rem]"
+            presentation="studio" showHeader={false} backgroundImage={null} onArtifact={textOnly}
+            brandName="Mozaiks" assistantLabel="Mozaiks" composerLabel="Ask about this app"
+            transcriptLabel="Private app conversation"
+            onSessionChange={id => { activeSession.current = id }}
+            onLatestMessage={message => {
+              if (!chatAction && !replyActions) return
+              const reply = message?.sender === 'assistant' && !message.isStreaming
+                && message.agentName === (advisor.replyAgent || advisor.workflow)
+                && typeof message.content === 'string' && message.content.trim()
+              setAnswer(reply ? message.content : '')
+            }} />
+            : <FirstQuestion name={name} lifecycle={lifecycle} disabled={checking} onSend={message => setThread({ message })} />}
+        </div>
+        {answer && replyActions?.(answer)}
       </div>}
-    {answer && replyActions?.(answer)}
     {history && ready && historyEnabled && !checking &&
       <ChatHistory {...{ dashboardAppId, name }} select={choose} close={closeHistory} />}
   </>

@@ -25,7 +25,7 @@ classifiers = [
 keywords = ["mozaiks", "ag2", "ai", "agents", "workflows", "multi-tenant", "runtime"]
 
 dependencies = [
-    "ag2[a2a,gemini,openai,tracing]==1.4.1",
+    "ag2[a2a,gemini,openai,tracing]==1.4.4",
     "a2a-sdk[grpc]>=1.1.0,<2",
     # FastAPI 0.165.0 and 0.165.1 pass get_logger's version positionally, which
     # OpenTelemetry 1.46 rejects, so every request fails. 0.165.2 passes keywords.
@@ -38,7 +38,6 @@ dependencies = [
     "pymongo>=4.5.0",
     "dnspython>=2.4.0",
     "python-multipart>=0.0.6",
-    "Pillow>=12.0.0",
     "pydantic>=2.5.0",
     "PyJWT[crypto]>=2.8.0",
     "jinja2",
@@ -57,18 +56,22 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+images = [
+    "pyvips[binary]==3.2.0",
+    "pyvips-binary==8.18.8",
+]
 gemini = [
-    "ag2[gemini]==1.4.1",
+    "ag2[gemini]==1.4.4",
 ]
 anthropic = [
-    "ag2[anthropic]==1.4.1",
+    "ag2[anthropic]==1.4.4",
 ]
 # ACP-backed CLI coding provider (Codex, Claude Code, OpenCode) for the
 # refinement control plane. The adapter binaries (e.g. the
 # @agentclientprotocol/claude-agent-acp npm package) are deployment-time
 # dependencies and are NOT installed by this extra.
 acp-coding = [
-    "ag2[acp]==1.4.1",
+    "ag2[acp]==1.4.4",
     "agent-client-protocol==1.1.0",
 ]
 azure = [
@@ -76,6 +79,9 @@ azure = [
     "azure-keyvault-secrets>=4.7.0",
 ]
 dev = [
+    # Exercise the images extra in the normal test and dependency audit environment.
+    "pyvips[binary]==3.2.0",
+    "pyvips-binary==8.18.8",
     # pytest 9.2.0 restores a monkeypatched instance attribute from the instance
     # __dict__, so undo deletes attributes Starlette State keeps outside it
     # (platform.app.state) and breaks later tests in the same process.
@@ -90,7 +96,7 @@ dev = [
     "mypy>=1.5.0",
     # dev installs the ACP extra so the fake-driven provider tests run in CI;
     # extra-free installs skip them via importorskip.
-    "ag2[acp]==1.4.1",
+    "ag2[acp]==1.4.4",
     "agent-client-protocol==1.1.0",
 ]
 docs = [

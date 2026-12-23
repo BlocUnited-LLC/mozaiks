@@ -42,6 +42,7 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       import AppUsage from ${JSON.stringify(path.join(pages,'AppUsagePage.jsx'))};
       window.mozaiksAuth={getAccessToken:()=> 'fixture-token'};
       function Fixture(){const [revision,setRevision]=useState(0);window.replaceFixture=value=>{window.fixture=value;setRevision(x=>x+1)};
+        const [,setReading]=useState(0);window.updateReading=value=>{window.fixture=value;setReading(x=>x+1)};
         const [session,setSession]=useState(0);window.studioSession=session;window.replaceSession=()=>setSession(x=>x+1);
         return <BrowserRouter><Routes key={revision}><Route path="/apps/:appId/overview" element={<Overview targetAppId={window.fixture.targetAppId} buildRegistryId={window.fixture.buildRegistryId}/>}/>
         <Route path="/revenue" element={<Revenue/>}/><Route path="/integrations" element={<Integrations/>}/>
@@ -123,9 +124,42 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       const composer=page.getByRole('textbox',{name:'Ask about this app'});
       await expect(composer).toBeEnabled();
       await expect(header.getByRole('link',{name:/MRR/})).toHaveAttribute('href','/apps/first/revenue');
-      await expect(header.getByRole('link',{name:/Runtime cost/})).toContainText('Unavailable');
+      const highlights=header.getByRole('navigation',{name:'App highlights'});
+      await expect(highlights.getByRole('link')).toHaveCount(1);
+      await expect(highlights).toContainText('$0.00');
+      await expect(header.locator('[data-studio-cover]')).toHaveCount(0);
+      const details=header.getByRole('button',{name:/app details/});
+      await expect(details).toHaveCount(0);
+      const longDescription='A real app description. '.repeat(6);
+      await page.evaluate(value=>window.updateReading(value),{...fixture,data:{...fixture.data,
+        summary:{app:{...baseline.summary.app,description:longDescription}}}});
+      await expect(header).toContainText(longDescription.trim());
+      if(width===390){
+        await expect(details).toHaveAttribute('aria-expanded','false');
+        const compactHeight=(await header.boundingBox()).height;
+        await details.press('Enter');
+        await expect(details).toHaveAttribute('aria-expanded','true');
+        assert.ok((await header.boundingBox()).height>compactHeight);
+        await details.press('Space');
+        await expect(details).toHaveAttribute('aria-expanded','false');
+        assert.equal((await header.boundingBox()).height,compactHeight);
+      }else await expect(details).toHaveCount(0);
+      await page.getByRole('button',{name:'What should I test first?'}).click();
+      await expect(composer).toBeFocused();
+      await expect(composer).toHaveValue('What should I test first?');
+      const measured={...fixture,analytics:{registry,metrics:{mrr:available(36),active_users:available(18)}},
+        data:{...fixture.data,usage:{totals:{total_tokens:1280,estimated_cost_usd:1.25}}}};
+      await page.evaluate(value=>window.updateReading(value),measured);
+      await expect(highlights.getByRole('link')).toHaveCount(4);
+      await expect(header.getByRole('link',{name:/Runtime cost/})).toContainText('$1.25');
       await expect(header.getByRole('link',{name:/Tokens/})).toHaveAttribute('href','/apps/first/usage');
       await expect(header.getByRole('link',{name:/Active users/})).toHaveAttribute('href','/apps/first/audience');
+      await page.evaluate(value=>window.updateReading(value),{...measured,analytics:{...measured.analytics,app:{app_id:'other'}},
+        data:{...measured.data,usage:{...measured.data.usage,app_id:'other'}}});
+      await expect(highlights).toHaveCount(0);
+      await page.evaluate(value=>window.updateReading(value),fixture);
+      await expect(composer).toHaveValue('What should I test first?');
+      await composer.fill('');
       await expect(page.getByText(/Next step|Readiness board|App intelligence/)).toHaveCount(0);
       await expect(page.getByRole('button',{name:'Add cover'})).toHaveCount(0);
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -169,6 +203,7 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
         await loaded.finished();
         await afterPaint();
         await expect(logo).toHaveText('FA');
+        await expect(header.locator('[data-studio-cover]')).toBeVisible();
         await expect(header.locator('img')).toHaveCount(0);
       }
       assert.deepEqual(externalImages,[]);
@@ -257,7 +292,12 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
       'window.mozaiksAuth = { getAccessToken: () => "fixture-owner" }',
       'function View() {',
       '  const [project, setProject] = useState("lesson-ledger")',
+      '  const [state, setState] = useState({ lifecycle: "review" })',
+      '  window.updateOwner = setState',
       '  window.changeApp = setProject',
+      '  if (project === "embedded") return <PrivateAppOverview actorId="owner" dashboardAppId="my-app" name="My app"',
+      '    showHighlights targetAppId="target" buildRegistryId="build" {...state}',
+      '    advisor={{ workflow: "StudioAdvisor", replyAgent: "AdvisorAgent", appId: "studio", projectRegistryId: "build" }} />',
       '  if (project === "unlinked") return <PrivateAppOverview actorId="owner" dashboardAppId={project} />',
       '  if (project === "reply-actions") return <PrivateAppOverview actorId="owner" dashboardAppId={project}',
       '    advisor={{ workflow: "StudioAdvisor", replyAgent: "AdvisorAgent", appId: "studio", projectRegistryId: "build" }}',
@@ -290,6 +330,7 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
   page.setDefaultTimeout(4000)
   const errors = [], requests = []
   let revoked = false
+  let analyticsTarget = 'target'
   page.on('pageerror', error => errors.push(error.message))
   await page.route('**/*', async route => {
     const request = route.request()
@@ -297,6 +338,9 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
     if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div><script type="module" src="/app.js"></script>' })
     if (url.pathname === '/app.js') return route.fulfill({ contentType: 'application/javascript', body: bundle.outputFiles[0].text })
     requests.push([url.pathname + url.search, request.headers().authorization])
+    if (url.pathname === '/api/studio/analytics/apps/my-app') return route.fulfill({ json: {
+      app: { app_id: analyticsTarget }, registry, metrics: { mrr: available(36), paying_users: available(0) },
+    } })
     if (url.pathname === '/api/studio/build/history') return route.fulfill({ json: {
       app_id: 'lesson-ledger', artifact_versions: [
         { id: 'brief?2', app_id: 'lesson-ledger', build_family: 'concept', version_number: 2 },
@@ -371,6 +415,7 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
   assert.equal(resumed.initialMessage, undefined)
   assert.equal(resumed.freshSession, false)
   await page.getByRole('button', { name: 'New chat' }).click()
+  await expect(composer).toBeFocused()
   await composer.fill('Private draft')
   await page.evaluate(() => window.changeApp('other-app'))
   await expect(composer).toHaveValue('')
@@ -396,5 +441,33 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
     ['/api/studio/build/history?build_registry_id=registry-lesson-ledger&limit=100', 'Bearer fixture-owner'],
     ...Array.from({ length: 7 }, () => ['/api/studio/apps/lesson-ledger/advisor/sessions', 'Bearer fixture-owner']),
   ])
+  requests.length = 0
+  const owner = state => page.evaluate(value => window.updateOwner(value), { lifecycle: 'active', ...state })
+  const figures = page.getByRole('navigation', { name: 'App highlights' })
+  await page.evaluate(() => window.changeApp('embedded'))
+  await expect(page.getByRole('button', { name: 'What should I review?' })).toBeVisible()
+  await owner({ checking: true })
+  await expect(chat).toBeHidden()
+  await owner({ buildRegistryId: null })
+  await expect(chat).toBeVisible()
+  await expect(figures).toHaveCount(0)
+  assert.deepEqual(requests, [])
+  await owner({})
+  await expect(figures.getByRole('link')).toHaveCount(2)
+  await expect(figures.getByRole('link', { name: /MRR/ })).toHaveAttribute('href', '/apps/my-app/revenue')
+  await expect(figures.getByRole('link', { name: /Paying users/ })).toContainText('0')
+  await page.getByRole('button', { name: 'How do I welcome users?' }).press('Enter')
+  await expect(composer).toBeFocused()
+  await expect(composer).toHaveValue('How do I welcome users?')
+  await expect(workflow).toHaveCount(0)
+  assert.deepEqual(requests, [['/api/studio/analytics/apps/my-app?period=30d&reference=dashboard', 'Bearer fixture-owner']])
+  await owner({ checking: true })
+  await expect(figures).toHaveCount(0)
+  analyticsTarget = 'different'
+  const checked = page.waitForResponse('**/api/studio/analytics/apps/my-app?*')
+  await owner({})
+  await checked
+  await expect(composer).toHaveValue('How do I welcome users?')
+  await expect(figures).toHaveCount(0)
   assert.deepEqual(errors, [])
 })
