@@ -355,12 +355,17 @@ export function useChatStartupEffects({
     workflowMessagesCacheRef,
   ]);
 
+  const renderedArtifactRevision = artifactRevisionRef?.current;
   useEffect(() => {
     if (conversationMode !== 'workflow') return;
     if (!currentChatId || !currentWorkflowName) return;
     const hasArtifact = Array.isArray(currentArtifactMessages) && currentArtifactMessages.length > 0;
     const artifactActive = surfaceState?.artifact?.status === 'active';
     if (hasArtifact || artifactActive) return;
+    // The socket can deliver or withdraw a review after this empty render.
+    // Only restore the cache if the same chat and revision still need it.
+    if (artifactRevisionRef?.current !== renderedArtifactRevision) return;
+    if (currentChatIdRef?.current && currentChatIdRef.current !== currentChatId) return;
 
     const restored = typeof restoreStoredArtifactForChat === 'function'
       ? restoreStoredArtifactForChat(currentChatId, currentWorkflowName)
@@ -377,11 +382,14 @@ export function useChatStartupEffects({
       }));
     }
   }, [
+    artifactRevisionRef,
     conversationMode,
     currentArtifactMessages,
     currentChatId,
+    currentChatIdRef,
     currentWorkflowName,
     hydrateServerArtifactForChat,
+    renderedArtifactRevision,
     restoreStoredArtifactForChat,
     surfaceState,
   ]);
