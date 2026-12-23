@@ -1,20 +1,13 @@
-name: Cross-platform image wheel
+name: Optional sandbox SDK compatibility
 on:
   push:
     branches: [codex/optional-raster-check-1222]
 permissions:
   contents: read
 jobs:
-  wheel:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  sandbox:
+    runs-on: ubuntu-latest
     timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
@@ -22,36 +15,45 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
-      - name: Build and install wheel with images
+      - name: Resolve the installed public framework and official SDK together
         run: |
-          python -m pip install -U pip 'setuptools>=83.0.0' build
-          python -m build --wheel
-          wheel=(dist/*.whl)
-          python -m pip install "${wheel[0]}[images]"
+          python -m venv "$RUNNER_TEMP/clean"
+          source "$RUNNER_TEMP/clean/bin/activate"
+          echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
+          python -m pip install --upgrade pip 'setuptools>=83.0.0'
+          cat > "$RUNNER_TEMP/candidate.txt" <<'EOF'
+          mozaiks[images,e2b] @ git+https://github.com/BlocUnited-LLC/mozaiks.git@510437f685d287637ece180a365c80e515dc26f8
+          e2b@git+https://github.com/e2b-dev/E2B.git@3740c6686fa2710fba329972d697659077358537#subdirectory=packages/python-sdk
+          EOF
+          python -m pip install -r "$RUNNER_TEMP/candidate.txt"
           python -m pip check
-      - name: Run native conversions and compare sanitized bytes outside checkout
+      - name: Verify provenance, dependency resolution and offline SDK operations
         run: |
           python -I - <<'PY'
+          import json
+          from importlib.metadata import distribution, version
           from importlib.util import find_spec
-          from pathlib import Path
-          import pyvips
-          from mozaiksai.core.media import raster
-          assert "site-packages" in Path(raster.__file__).parts
-          assert find_spec("PIL") is None
-          assert raster.raster_available()
-          image = pyvips.Image.black(5, 3, bands=3).new_from_image([0, 128, 0]).copy(interpretation="srgb")
-          inputs = [image.copy(xres=r, yres=r).pngsave_buffer() for r in (1.0, 3.0)]
-          assert inputs[0] != inputs[1]
-          for codec in ("JPEG", "PNG", "WEBP"):
-              out = [raster.normalize_raster(source, expected_format="PNG", output_format=codec, max_pixels=15) for source in inputs]
-              assert out[0] == out[1] and out[0].data
-              assert b"pHYs" not in out[0].data
-              result = pyvips.Image.new_from_buffer(out[0].data, "", fail_on="warning").copy_memory()
-              assert (result.width, result.height) == (5, 3)
-              print(codec, "passed", result.width, result.height)
+          from mozaiksai.core.adapters.e2b_sandbox import Sandbox
+          from mozaiksai.core.media.raster import raster_available
+          assert raster_available()
+          for name in ("PIL", "wcmatch"):
+              assert find_spec(name) is None, name
+          for name, sha in (("mozaiks", "510437f685d287637ece180a365c80e515dc26f8"), ("e2b", "3740c6686fa2710fba329972d697659077358537")):
+              url = json.loads(distribution(name).read_text("direct_url.json"))
+              print(name, version(name), url["vcs_info"]["commit_id"])
+              assert url["vcs_info"]["commit_id"] == sha
+          for operation in ("create", "connect", "get_info", "kill"):
+              assert callable(getattr(Sandbox, operation))
           PY
-      - name: Audit wheel environment
-        if: "!cancelled()"
+      - name: Audit installed dependency set
         run: |
           python -m pip install --upgrade 'setuptools>=83.0.0' pip-audit
           python -m pip_audit --progress-spinner off
+      - name: Audit clean resolution from requirements
+        if: "!cancelled()"
+        run: python -m pip_audit -r "$RUNNER_TEMP/candidate.txt" --progress-spinner off
+      - name: Test the existing sandbox adapter and teardown paths without provider requests
+        if: "!cancelled()"
+        run: |
+          python -m pip install 'pytest>=7.4,<9.2' pytest-asyncio
+          python -m pytest -q -rs -o addopts= tests/test_e2b_sandbox_adapter.py tests/test_e2b_sandbox_teardown.py
