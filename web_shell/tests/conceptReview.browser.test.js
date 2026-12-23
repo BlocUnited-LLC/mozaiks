@@ -4,6 +4,9 @@ import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { build } from 'esbuild';
 import { chromium, expect } from '@playwright/test';
 import postcss from 'postcss';
@@ -13,6 +16,83 @@ import YAML from 'yaml';
 const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.dirname(shell);
 const component = path.join(root, 'factory_app/workflows/ValueEngine/ui/ValueEngine/components/ConceptBlueprint.js');
+
+test('Value Engine recommendations reflect intent, selected research and current owner evidence', async () => {
+  const compiled = await build({
+    entryPoints: [path.join(path.dirname(component), 'ValueRecommendation.jsx')],
+    bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic', external: ['react/jsx-runtime'],
+  });
+  const module = { exports: {} };
+  new Function('module', 'exports', 'require', compiled.outputFiles[0].text)(module, module.exports, createRequire(import.meta.url));
+  const recommendation = module.exports.default;
+  const review = {decision_focus: 'feature', task: 'Schedule a repair', switching_reason: 'Avoid a second visit.',
+    peer_question: 'Where did you get stuck?', next_check: 'Count the trips.', unmet_need: 'Too many visits.'};
+  const concept = {opportunity_review: review, comparison: {basis: 'owner_report', current_approach: 'Phone',
+    proposed_difference: 'Show available parts.'}, validation_plan: {success_criteria: 'One visit.'}};
+  const show = (scope, patch, options) => renderToStaticMarkup(createElement(recommendation, {
+    concept: {...concept, ...patch}, scope, ...options,
+  }));
+  for (const [focus, heading] of [['new_app', 'reason to switch'], ['existing_app', 'current app'], ['feature', 'before adding it']]) {
+    const markup = show(null, {opportunity_review: {...review, decision_focus: focus}});
+    assert.ok(markup.includes(heading) && markup.includes(review.next_check) && markup.includes(review.switching_reason));
+  }
+  const selected = decision => ({market_evidence: {market_decision: {decision, baseline: 'Parts book'}}});
+  assert.match(show(null, selected('try_existing')), /Try Parts book first/);
+  assert.match(show(null, selected('compare')), /Compare with Parts book/);
+  assert.match(show(null, selected('verify')), /Where did you get stuck/);
+  assert.doesNotMatch(show(null, {market_evidence: {summary: 'Try Parts book first'}}), /Parts book/);
+  assert.match(show(null, {comparison: {basis: 'hypothesis'}}), /Possible gap/);
+  assert.match(show(null, {comparison: {basis: 'app_context', current_approach: 'Parts lookup'}, unique_differentiators: []}), /Try the current app first/);
+  assert.match(show(null, {unique_differentiators: []}), /Try the existing approach first/);
+  assert.match(show(null, {validation_plan: {reconsideration_criteria: 'More return trips.'}}), /More return trips/);
+  assert.match(show(null, null, {compact: true}), /<summary[^>]*>Recommendation/);
+  assert.equal(show(null, null, {historical: true}), '');
+  assert.equal(show({can_record: false, next_step: 'supported'}), '');
+  const scope = {can_record: true, next_step: 'supported', benchmark_protocol_id: 'current'};
+  const missed = {benchmark_result: {protocol_id: 'current', target: 'missed', correct: true}};
+  assert.match(show({...scope, observations: [missed]}), /Recheck the missed target/);
+  assert.match(show({...scope, observations: [{benchmark_result: {...missed.benchmark_result, correct: false}}]}), /Fix the failed task/);
+  assert.match(show({...scope, observations: [{...missed, kind: 'peer_reply'}, {benchmark_result: {...missed.benchmark_result, protocol_id: 'old'}}]}), /Worth pursuing/);
+  for (const [next_step, expected] of [['reconsider', 'Keep the current approach'], ['mixed', 'observations disagree'],
+      ['inconclusive', 'still unclear'], ['interpret', 'observations to assess'], ['supported', 'Show available parts']]) {
+    assert.ok(show({...scope, next_step}, selected('try_existing')).includes(expected));
+  }
+});
+
+test('benchmark suggestions require opt-in and measurements stay on the approved protocol', async () => {
+  const compiled = await build({
+    entryPoints: [path.join(path.dirname(component), 'ConceptBenchmark.jsx')],
+    bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic', external: ['react/jsx-runtime'],
+  });
+  const module = { exports: {} };
+  new Function('module', 'exports', 'require', compiled.outputFiles[0].text)(module, module.exports, createRequire(import.meta.url));
+  const { BenchmarkEditor, benchmarkSpec, ownerMeasurement, OwnerResult } = module.exports;
+  const suggestion = {task: 'Find a caller', metric: 'seconds', max_value: 10, fixture: 'Two names'};
+  const blueprint = {market_evidence: {benchmark_suggestion: suggestion}};
+  const initial = renderToStaticMarkup(createElement(BenchmarkEditor, {blueprint}));
+  assert.match(initial, /Include the suggested benchmark/);
+  assert.doesNotMatch(initial, /checked|Task to compare/);
+  assert.equal(benchmarkSpec(undefined), null);
+  const chosen = {enabled: true, task: suggestion.task, fixture: suggestion.fixture, metric: suggestion.metric, limit: '0'};
+  assert.deepEqual(benchmarkSpec(chosen), {...suggestion, schema_version: 'mozaiks.benchmark.v1', max_value: 0});
+  for (const limit of ['', '-1', '1.2', '1000001']) assert.equal(benchmarkSpec({...chosen, limit}), null);
+  assert.equal(benchmarkSpec({...chosen, enabled: false}), null);
+  const bound = {...chosen, metric: 'actions', automatic: true, journey: 'customers-search'};
+  const preview = renderToStaticMarkup(createElement(BenchmarkEditor, {blueprint, draft: {...bound, preview: '@unique-search'}, onChange() {}}));
+  assert.match(preview, /It measures only the selected step/);
+  assert.equal(benchmarkSpec({...bound, journey: 'customers-list'}), null);
+  assert.equal(benchmarkSpec(bound).fixture, 'mozaiks.record-pair.v1');
+  for (const preview of ['@unique-create', '@unique-edit', '@unique-search']) {
+    assert.equal(benchmarkSpec({...bound, preview}).journey_id, preview);
+  }
+  const draft = {correct: 'no', value: '4', protocol_id: 'selected'};
+  assert.equal(ownerMeasurement(draft, 'old'), null);
+  assert.equal(ownerMeasurement({...draft, correct: ''}, 'selected'), null);
+  assert.deepEqual(ownerMeasurement(draft, 'selected'), {protocol_id: 'selected', value: 4, correct: false});
+  const result = renderToStaticMarkup(createElement(OwnerResult, {result: {metric: 'actions', value: 4, correct: false, target: 'missed'}}));
+  assert.match(result, /Your measurement/);
+  assert.match(result, /Task did not finish correctly/);
+});
 
 test('concept review stays concise and preserves declared review actions on desktop and mobile', async (t) => {
   const tools = YAML.parse(await fs.readFile(path.join(root, 'factory_app/workflows/ValueEngine/tools.yaml'), 'utf8'));
@@ -33,6 +113,9 @@ test('concept review stays concise and preserves declared review actions on desk
         review_id: 'review-' + draft, concept_overview: 'A private customer tracker for independent service businesses. ' +
           'Customer records, notes, and search work together to make day-to-day follow-up easier. '.repeat(8),
         blueprint: {app_name: 'Customer Ledger', value_proposition: 'Customer records in one place',
+          ...(draft === 2 ? {market_evidence: {benchmark_suggestion: {
+            task: 'Find the caller', metric: 'actions', max_value: 6, fixture: 'Two customer names',
+          }}} : {}),
           target_user: 'Independent service businesses', mvp_scope: {core_features: ['List, add, and edit customers',
             'Search and status filters', 'Private customer notes', 'Follow-up reminders', 'Export customer records'],
             deferred_features: ['Shared team workspaces']}, unique_differentiators: ['Simple daily follow-up'],
@@ -140,6 +223,9 @@ test('concept review stays concise and preserves declared review actions on desk
     assert.equal(await page.evaluate(() => window.submissions.length), 0);
     await expect(approve).toBeEnabled();
     await page.getByLabel('Requested changes').fill('Add status filtering.');
+    await page.getByLabel('Set a benchmark for this concept').check();
+    await expect(approve).toBeDisabled();
+    await expect(requestChanges).toBeEnabled();
     await page.evaluate(() => {window.holdReview = true;});
     await page.getByRole('button', {name: 'Request Changes', exact: true}).click();
     await expect(approve).toBeDisabled();
@@ -153,6 +239,17 @@ test('concept review stays concise and preserves declared review actions on desk
     assert.equal(await page.getByRole('button', {name: 'Approve Concept', exact: true}).count(), 0);
     await page.getByRole('button', {name: 'Next draft', exact: true}).click();
     assert.equal(await page.getByLabel('Requested changes').inputValue(), '');
+    const selectBenchmark = page.getByLabel('Include the suggested benchmark');
+    await expect(selectBenchmark).not.toBeChecked();
+    await selectBenchmark.check();
+    await expect(page.getByLabel('Task to compare')).toHaveValue('Find the caller');
+    const automatic = page.getByLabel('Count actions in a Factory preview');
+    await automatic.check();
+    await page.getByLabel('What should Factory check?').selectOption('@unique-search');
+    await expect(page.getByText(/It measures only the selected step/)).toBeVisible();
+    await automatic.uncheck();
+    await page.getByLabel('Maximum allowed').fill('4');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     await page.getByLabel('Reject response').check();
     await page.getByRole('button', {name: 'Approve Concept', exact: true}).click();
     await expect(page.getByRole('alert')).toHaveText('The review could not be submitted.');
@@ -160,6 +257,10 @@ test('concept review stays concise and preserves declared review actions on desk
     await page.getByRole('button', {name: 'Approve Concept', exact: true}).click();
     await page.getByRole('status').filter({hasText: 'Concept approved.'}).waitFor();
     assert.equal(JSON.parse(await page.getByLabel('Review response').textContent()).review_id, 'review-2');
+    assert.deepEqual(JSON.parse(await page.getByLabel('Review response').textContent()).benchmark, {
+      schema_version: 'mozaiks.benchmark.v1', task: 'Find the caller', fixture: 'Two customer names', metric: 'actions', max_value: 4,
+    });
+    await expect(page.getByRole('region', {name: 'Approved benchmark'})).toContainText('4 maximum');
     await page.getByRole('button', {name: 'Next draft', exact: true}).click();
     await page.getByRole('button', {name: 'Stop this run', exact: true}).click();
     await expect(page.getByRole('status').filter({hasText: 'Concept not approved.'})).toHaveText('Concept not approved. This run will not continue.');

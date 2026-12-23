@@ -32,6 +32,7 @@ export default function AppReviewWorkspace({ payload = {} }) {
   const previewVersion = selectedPreview?.artifact_version_id || sourceId;
   const preview = useSandbox(previewVersion, registryId);
   const evidence = body?.review?.validation_result || {};
+  const journeys = body?.workbench?.validation_result?.generated_ui_browser?.journeys;
   const buildStatus = body?.workbench?.app_validation_status || null;
   const acceptance = evidence.app_bundle_acceptance_result || body?.workbench?.integration_test_result;
   const validationPassed = body?.review?.validation_status === 'passed' && buildStatus === 'passed' && acceptance?.passed === true;
@@ -52,6 +53,8 @@ export default function AppReviewWorkspace({ payload = {} }) {
     app_validation_strategy_used: body?.workbench?.app_validation_strategy_used,
     app_bundle_acceptance_status: editError ? null : acceptance?.passed === true ? 'passed' : acceptance?.passed === false ? 'failed' : null,
     integration_tests_passed: editError ? null : acceptance?.passed ?? null,
+    benchmark: !pending && !incomplete && journeys?.build_id === journeys?.benchmark?.build_id
+      ? journeys?.benchmark : null,
     // Security evidence belongs to this review version; never carry the parent's
     // payload into a refinement candidate or treat a missing scan as passed.
     security_readiness_summary: !result && body && !editError ? payload.security_readiness_summary : {},

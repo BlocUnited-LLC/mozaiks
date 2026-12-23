@@ -364,8 +364,10 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/workflows/ExistingAppDiscovery/ui/AppIntelligenceOverviewCard.jsx",
         "factory_app/workflows/ExistingAppDiscovery/ui/AppIntelligenceProgressCard.jsx",
         "factory_app/workflows/ExistingAppDiscovery/ui/RepoAccessRecoveryCard.jsx",
-        # ValueEngine inline comparison and the saved concept's validation panel
+        # ValueEngine comparison, recommendations, and saved concept panels
         "factory_app/workflows/ValueEngine/ui/ValueEngine/components/MarketDiscovery.jsx",
+        "factory_app/workflows/ValueEngine/ui/ValueEngine/components/ValueRecommendation.jsx",
+        "factory_app/workflows/ValueEngine/ui/ValueEngine/components/ConceptBenchmark.jsx",
         "factory_app/workflows/ValueEngine/ui/ValueEngine/components/ConceptValidation.jsx",
         # AppReview workflow-owned browser artifacts — summary and preview workspace
         "factory_app/workflows/AppReview/ui/AppReview/AppReviewSummary.jsx",
