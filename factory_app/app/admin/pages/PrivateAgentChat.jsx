@@ -130,9 +130,20 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
   const historyButton = useRef(null)
   const conversation = useRef(null)
   const ready = advisorReady(advisor)
+  const pendingFocus = useRef(null)
+
+  // A history read can finish just before paint. Wait for React to remove the
+  // dialog's focus trap and mount the selected thread before moving focus.
+  useEffect(() => {
+    if (history) return
+    const target = pendingFocus.current
+    pendingFocus.current = null
+    if (target?.isConnected) (target.querySelector('textarea:enabled') || target).focus()
+  }, [history, thread])
+
   function closeHistory() {
+    pendingFocus.current = historyButton.current
     showHistory(false)
-    requestAnimationFrame(() => historyButton.current?.focus())
   }
   function choose(id) {
     if (id && (id === activeSession.current || id === thread?.id)) {
@@ -140,13 +151,10 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
       return
     }
     activeSession.current = null
+    pendingFocus.current = conversation.current
     showHistory(false)
     setAnswer('')
     setThread(id ? { id } : null)
-    requestAnimationFrame(() => {
-      const panel = conversation.current
-      if (panel) (panel.querySelector('textarea:enabled') || panel).focus()
-    })
   }
   return <>
     <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-1 border-b border-border px-3 sm:min-h-14 sm:px-5">

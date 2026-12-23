@@ -415,6 +415,7 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
   assert.equal(resumed.initialMessage, undefined)
   assert.equal(resumed.freshSession, false)
   await page.getByRole('button', { name: 'New chat' }).click()
+  await expect(composer).toBeFocused()
   await composer.fill('Private draft')
   await page.evaluate(() => window.changeApp('other-app'))
   await expect(composer).toHaveValue('')
