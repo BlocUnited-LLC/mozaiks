@@ -1,6 +1,6 @@
 # Private Overview
 
-**Agent Chat** opens with a composer for the selected app. The two suggestions follow the app’s progress, from planning a first build to welcoming users. Choose a question to edit it, or type your own. Only sending the message starts a private conversation. **History** reopens a saved conversation for this app. **New chat** returns to an empty composer.
+**Agent Chat** opens with a message box for the selected app. Type your own question or choose one of the two suggestions below the box to edit it. The suggestions follow the app’s progress, from planning a first build to welcoming users. Sending the message starts a private conversation and expands the panel to show replies. **History** reopens a saved conversation for this app. **New chat** returns to the compact message box.
 
 **Docs** lists recent saved versions. Select one to open that exact version in **Project**. **All versions** opens the full project history. Switching tabs keeps the chat and unsent text in place.
 
