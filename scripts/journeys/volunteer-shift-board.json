@@ -1,0 +1,24 @@
+{
+  "schema_version": "mozaiks.traversal_scenario.v1",
+  "idea": "A volunteer shift sign-up board for a community food bank. Coordinators post shifts with a date, start and end time, a role and a number of spots; volunteers sign up for open shifts or cancel their sign-up; a full shift takes no more sign-ups; coordinators see who is booked on each shift and mark attendance afterwards.",
+  "answers": [
+    "Volunteers are local residents who sign in with email. Coordinators are three food bank staff members.",
+    "Start with posting shifts and volunteer sign-up with a spots limit; a full shift cannot take more sign-ups.",
+    "Coordinators need a roster for each shift and can mark each volunteer attended or no-show after the shift.",
+    "Free to use, no payments. No AI workflows — ordinary modules and pages cover it.",
+    "Light mode, warm orange #E07A2F primary with a deep green accent, friendly rounded sans, generous spacing.",
+    "That matches the volunteer shift board I described. Please proceed.",
+    "Yes — shifts with spot limits, sign-up and cancel, per-shift rosters and attendance. Nothing beyond that for version one.",
+    "Correct, that is the whole scope. Please produce the concept blueprint for it.",
+    "Confirmed: a volunteer shift board, no social features, no payments. Go ahead.",
+    "Yes, that is the app. Proceed to the next stage."
+  ],
+  "anchors": [
+    "Yes — a volunteer shift board: shifts with spot limits, sign-up and cancel, rosters and attendance. Nothing more for version one.",
+    "Correct as described. Light mode, warm orange #E07A2F with a deep green accent, friendly rounded sans. Please continue.",
+    "Confirmed: no payments, no social features, no AI workflows. Ordinary modules and pages. Proceed.",
+    "That is the app. Go ahead with the next stage."
+  ],
+  "expected_money_flows": [],
+  "test_only": false
+}

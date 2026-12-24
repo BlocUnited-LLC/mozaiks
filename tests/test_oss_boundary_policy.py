@@ -19,6 +19,7 @@ _REQUIRED_ADRS = [
     REPO_ROOT / "docs" / "adr" / "0001-public-architecture-and-oss-strategy-boundary.md",
     REPO_ROOT / "docs" / "adr" / "0003-pre-1-0-oss-proprietary-boundary-freeze.md",
     REPO_ROOT / "docs" / "adr" / "0004-mozaikspay-first-commercialization-boundary.md",
+    REPO_ROOT / "docs" / "adr" / "0029-deterministic-subscriptions.md",
 ]
 
 # Families that must be declared in the boundary policy document.

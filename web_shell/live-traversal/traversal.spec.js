@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createNote, finishTraversal, prepareTraversalOutput, requirePassedDraft, validatedDraftId, verifyTitleSearch } from './notes-journey.js';
 import { isWorkflowReplyRequested } from './reply-policy.js';
+import { loadScenario } from './scenario.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const notesMode = process.env.MOZAIKS_TRAVERSAL_NOTES === '1';
@@ -30,6 +31,16 @@ let OUT;
 // it did exactly that while a 17-file app sat in the database.
 const PROBE = path.join(__dirname, 'run_evidence.py');
 const REPO_ROOT = path.resolve(__dirname, '../..');
+
+// The generation journey's conversation comes from one reference prompt file
+// (scripts/journeys/), so the #1198 rows and this harness cannot drift apart.
+// The notes journey keeps its own inline conversation below.
+if (notesMode && process.env.MOZAIKS_TRAVERSAL_SCENARIO) {
+  throw new Error('MOZAIKS_TRAVERSAL_SCENARIO cannot be combined with MOZAIKS_TRAVERSAL_NOTES=1');
+}
+const scenarioFile = process.env.MOZAIKS_TRAVERSAL_SCENARIO
+  || path.join(REPO_ROOT, 'scripts', 'journeys', 'tool-lending-library.json');
+const scenario = notesMode ? null : loadScenario(scenarioFile);
 
 // An absolute interpreter path pinned this harness to one machine. Resolve it:
 // explicit override, then a repo-local venv, then whatever is on PATH.
@@ -197,7 +208,7 @@ function note(stage, detail) {
 
 const IDEA = notesMode
   ? 'A simple personal notes app that one person uses on their own device, with no sign-in or user accounts. I can add a note with a title and body and see a list of notes with their creation dates. Version one needs no editing, deleting, payments, external integrations, or AI features.'
-  : 'A tool-lending library for a neighbourhood association. Members browse a catalogue of tools, request to borrow one for a date range, an admin approves or declines, and the app tracks due dates and flags overdue items.';
+  : scenario.idea;
 
 // Substantive and non-repeating: a vague human is a different test, and an
 // interview that receives "looks good" five times cannot converge.
@@ -210,18 +221,7 @@ const ANSWERS = notesMode ? [
   'Keep version one small: add notes and view the notes list. No editing, deletion, payments or integrations.',
   'Use a clean light theme with a calm blue accent and readable text.',
   'That matches the notes app. Please proceed with this scope.',
-] : [
-  'Members are neighbours who sign in with email. Admins are two volunteer coordinators.',
-  'Start with the catalogue and the borrow-request approval flow. Reminders can come second.',
-  'Due-date tracking with an overdue list for admins is essential for version one.',
-  'Free for members, no payments. No AI workflows — ordinary modules and pages cover it.',
-  'Light mode, soft teal #2F9C95 primary with a warm sand accent, clean humanist sans, rounded corners.',
-  'That matches the tool-lending library I described. Please proceed.',
-  'Yes — catalogue, borrow requests with admin approval, due dates and an overdue list. Nothing beyond that for version one.',
-  'Correct, that is the whole scope. Please produce the concept blueprint for it.',
-  'Confirmed: a tool-lending library, no social features, no payments. Go ahead.',
-  'Yes, that is the app. Proceed to the next stage.',
-];
+] : scenario.answers;
 
 // Each stage of the build sequence runs its own interview, so a finite list
 // starves partway through the journey. These cycle: because every line restates
@@ -230,12 +230,7 @@ const ANSWERS = notesMode ? [
 const ANCHORS = notesMode ? [
   'Yes, proceed with the small personal notes app: add a title and body and view the list with dates.',
   'Keep the scope to creating and viewing notes; no editing, deletion, payments or AI features.',
-] : [
-  'Yes — a tool-lending library: catalogue, borrow requests with admin approval, due dates, overdue list. Nothing more for version one.',
-  'Correct as described. Light mode, soft teal #2F9C95 with a warm sand accent, clean humanist sans. Please continue.',
-  'Confirmed: no payments, no social features, no AI workflows. Ordinary modules and pages. Proceed.',
-  'That is the app. Go ahead with the next stage.',
-];
+] : scenario.anchors;
 
 // Forward-only. Prefix-matched, because real labels are sentences. Destructive
 // and options that undo or cancel are never listed.
@@ -257,6 +252,9 @@ const REVERSING = new Set(['cancel', 'request_changes', 'reject', 'back']);
 test('traversal: idea to accepted, validated artifact', async ({ page }) => {
   OUT = prepareTraversalOutput(path.join(__dirname, 'artifacts'), notesMode, process.env.MOZAIKS_TRAVERSAL_OUTPUT);
   recordProvenance();
+  note('SCENARIO', notesMode
+    ? 'notes journey (inline)'
+    : path.relative(REPO_ROOT, scenarioFile).split(path.sep).join('/'));
   const baseline = bundleState();
   if (baseline === null) {
     // Returning here used to leave the run green. A run measured by a broken
