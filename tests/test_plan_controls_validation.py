@@ -26,6 +26,7 @@ class _Locator:
 
     async def click(self, timeout: int) -> None:
         self.page.clicks.append(self.index)
+        self.page.click_stages.append(self.page.stage())
         behaviour = self.page.behaviour[self.index]
         if behaviour == "navigate":
             request = SimpleNamespace(is_navigation_request=lambda: True, frame=self.page.main_frame)
@@ -37,8 +38,14 @@ class _Locator:
 class _Page:
     """A scripted Playwright page: each control index has one behaviour."""
 
-    def __init__(self, controls: list[dict[str, Any]], behaviour: dict[int, str], *, redirect: bool = False) -> None:
+    def __init__(self, controls: list[dict[str, Any]], behaviour: dict[int, str], *, redirect: bool = False,
+                 stages: list[list[dict[str, Any]]] | None = None) -> None:
         self.controls, self.behaviour, self.redirect = controls, behaviour, redirect
+        # What successive control reads show after each navigation, the last one staying: a page
+        # still rendering. By default the page is rendered at once.
+        self.stages = [*(stages or []), controls]
+        self.reads_since_goto = 0
+        self.click_stages: list[int] = []
         self.url = "about:blank"
         self.main_frame = object()
         self.listeners: dict[str, list[Any]] = {"request": [], "popup": []}
@@ -46,12 +53,25 @@ class _Page:
         self.polls: dict[int, int] = {}
         self.probe_loaded = 0
 
+    def stage(self) -> int:
+        return min(self.reads_since_goto, len(self.stages)) - 1 if self.reads_since_goto else 0
+
     async def goto(self, url: str, wait_until: str) -> None:
         self.url = browser._ORIGIN + "/login" if self.redirect else url
+        self.reads_since_goto = 0
+
+    async def wait_for_timeout(self, ms: int) -> None:
+        return None
 
     async def evaluate(self, expression: str, arg: Any = None) -> Any:
         if "__mozaiksControlProbe.list" in expression:
-            return [dict(control) for control in self.controls]
+            shown = self.stages[min(self.reads_since_goto, len(self.stages) - 1)]
+            self.reads_since_goto += 1
+            return [dict(control) for control in shown]
+        if "__mozaiksControlProbe.quiet" in expression:
+            # As in a browser: quiet() returns once the page has stopped changing, i.e. fully rendered.
+            self.reads_since_goto = max(self.reads_since_goto, len(self.stages) - 1)
+            return True
         if "__mozaiksControlProbe.arm" in expression:
             return True
         if "__mozaiksControlProbe.classify" in expression:
@@ -126,6 +146,30 @@ async def test_tabs_are_selected_and_their_controls_checked():
     assert result == {"status": "passed", "answered": {"panel": 1, "tab": 1}, "failures": []}
 
 
+async def test_a_page_with_no_control_fails_rather_than_passing_with_nothing_checked():
+    result = await journeys.control_answers(_Page([], {}), URL, timeout_ms=100, settle_ms=50)
+    assert result == {"status": "failed", "answered": {},
+                      "failures": [{"tab": None, "index": None, "kind": None, "reason": "no control found"}]}
+
+
+async def test_controls_that_render_after_navigation_are_still_checked():
+    full = [_control(0, "Choose Pro"), _control(1, "Start free")]
+    page = _Page(full, {0: "panel", 1: "navigate"}, stages=[[], []])
+    result = await journeys.control_answers(page, URL, timeout_ms=200, settle_ms=2000)
+    assert result == {"status": "passed", "answered": {"panel": 1, "navigation": 1}, "failures": []}
+    assert page.clicks == [0, 1]
+
+
+async def test_a_half_rendered_page_never_lends_one_controls_position_to_another():
+    # The settled page has a dead "Choose plan" before a working one. Right after each reset only one
+    # "Choose plan" has rendered, at index 0; nothing may be clicked until the page matches again.
+    full = [_control(0, "Choose plan"), _control(1, "Choose plan")]
+    page = _Page(full, {0: "dead", 1: "panel"}, stages=[[_control(0, "Choose plan")]])
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=2000)
+    assert page.click_stages and all(stage == len(page.stages) - 1 for stage in page.click_stages)
+    assert result["failures"] == [{"tab": None, "index": 0, "kind": "control", "reason": "focus stayed on the control"}]
+
+
 async def test_a_redirected_route_is_unavailable_not_passed():
     page = _Page([_control(0, "Sign in")], {0: "panel"}, redirect=True)
     assert await journeys.control_answers(page, URL) == {"status": "unavailable", "reason": "the route redirected"}
@@ -134,7 +178,7 @@ async def test_a_redirected_route_is_unavailable_not_passed():
 
 def test_the_shared_probe_ships_with_web_shell():
     source = journeys.control_answer_probe()
-    assert "globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen }" in source
+    assert "globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen, quiet }" in source
     assert "elementFromPoint" in source
 
 

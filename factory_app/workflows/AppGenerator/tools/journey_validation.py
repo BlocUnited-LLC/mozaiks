@@ -401,6 +401,10 @@ async def _click_and_classify(page: Any, index: int, *, timeout_ms: int, settle_
         page.remove_listener("popup", on_popup)
 
 
+# How long a page must stay unchanged to count as rendered (the probe's quiet()).
+_CONTROL_QUIET_MS = 1000
+
+
 async def control_answers(
     page: Any, url: str, *, root: str = _CONTROL_ROOT, timeout_ms: int = 1500, settle_ms: int = 10000,
 ) -> dict[str, Any]:
@@ -423,40 +427,77 @@ async def control_answers(
     async def controls() -> list[dict[str, Any]]:
         return list(await page.evaluate("r => globalThis.__mozaiksControlProbe.list(r)", root))
 
+    def left_ms(deadline: int) -> int:
+        return max((deadline - monotonic_ns()) // 1_000_000, 0)
+
+    async def settled() -> list[dict[str, Any]]:
+        # A state is read once nothing in the document changed for _CONTROL_QUIET_MS (the probe's
+        # quiet()), within settle_ms; a state with no control yet keeps waiting until then.
+        deadline = monotonic_ns() + max(settle_ms, 0) * 1_000_000
+        while True:
+            left = left_ms(deadline)
+            if left:
+                await page.evaluate("([q, c]) => globalThis.__mozaiksControlProbe.quiet(q, c)",
+                                    [min(_CONTROL_QUIET_MS, left), left])
+            listed = await controls()
+            if listed or not left_ms(deadline):
+                return listed
+            await page.wait_for_timeout(100)
+
     def same(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
         # Position identifies a control; the name and kind only confirm the page did not change.
         if a is None:
             return False
         return all(a[key] == b[key] for key in ("index", "name", "kind"))
 
-    async def visit(tab: dict[str, Any] | None) -> list[dict[str, Any]] | None:
-        if not await restart():
-            return None
-        listed = await controls()
-        if tab is not None:
-            match = next((c for c in listed if same(c, tab)), None)
-            if match is None:
-                raise LookupError("tab changed between resets")
-            await page.locator(f'[data-mozaiks-control="{match["index"]}"]').click(timeout=5000)
+    def shape(listed: list[dict[str, Any]]) -> list[tuple[Any, Any, Any]]:
+        return [(c["index"], c["name"], c["kind"]) for c in listed]
+
+    async def find_after_reset(state: list[dict[str, Any]], wanted: dict[str, Any]) -> dict[str, Any] | None:
+        # A control is taken only once the page shows the same controls in the same places as the
+        # settled state, so a page still rendering never lends one control's position to another.
+        want = shape(state)
+        deadline = monotonic_ns() + max(settle_ms, 0) * 1_000_000
+        while True:
             listed = await controls()
-        return listed
+            if shape(listed) == want:
+                return next((c for c in listed if same(c, wanted)), None)
+            if not left_ms(deadline):
+                return None
+            await page.wait_for_timeout(100)
 
     unavailable = {"status": "unavailable", "reason": "the route redirected"}
-    initial = await visit(None)
-    if initial is None:
+    if not await restart():
         return unavailable
+    initial = await settled()
+    if not initial:
+        return {"status": "failed", "answered": {},
+                "failures": [{"tab": None, "index": None, "kind": None, "reason": "no control found"}]}
     tabs = [c for c in initial if c["kind"] == "tab" and not c["selected"] and not c["disabled"]]
     failures: list[dict[str, Any]] = []
     answered: dict[str, int] = {}
+
+    async def visit(tab: dict[str, Any] | None) -> bool:
+        """Reset and open the tab state; False when the route redirected."""
+        if not await restart():
+            return False
+        if tab is not None:
+            match = await find_after_reset(initial, tab)
+            if match is None:
+                raise LookupError("tab changed between resets")
+            await page.locator(f'[data-mozaiks-control="{match["index"]}"]').click(timeout=5000)
+        return True
 
     def record(control: dict[str, Any], tab: dict[str, Any] | None, reason: str) -> None:
         failures.append({"tab": tab["index"] if tab else None, "index": control["index"],
                          "kind": control["kind"], "reason": reason})
 
     for tab in (None, *tabs):
-        listed = await visit(tab)
-        if listed is None:
-            return unavailable
+        listed = initial
+        if tab is not None:
+            if not await visit(tab):
+                return unavailable
+            listed = await settled()
         for control in listed:
             # Tabs answer below; controls outside tab panels were covered in the first view.
             if control["kind"] == "tab" or (tab is not None and not control.get("inTabpanel")):
@@ -465,22 +506,21 @@ async def control_answers(
                 if not control["reason"]:
                     record(control, tab, "disabled without a visible reason")
                 continue
-            again = await visit(tab)
-            if again is None:
+            if not await visit(tab):
                 return unavailable
-            if not any(same(c, control) for c in again):
+            target = await find_after_reset(listed, control)
+            if target is None:
                 record(control, tab, "changed between resets")
                 continue
-            result = await _click_and_classify(page, control["index"], timeout_ms=timeout_ms, settle_ms=settle_ms)
+            result = await _click_and_classify(page, target["index"], timeout_ms=timeout_ms, settle_ms=settle_ms)
             if result.get("answer"):
                 answered[result["answer"]] = answered.get(result["answer"], 0) + 1
             else:
                 record(control, tab, str(result.get("reason") or "no answer"))
     for tab in tabs:
-        listed = await visit(None)
-        if listed is None:
+        if not await visit(None):
             return unavailable
-        match = next((c for c in listed if same(c, tab)), None)
+        match = await find_after_reset(initial, tab)
         result = await _click_and_classify(page, match["index"], timeout_ms=timeout_ms, settle_ms=settle_ms) if match else {}
         if result.get("answer"):
             answered["tab"] = answered.get("tab", 0) + 1

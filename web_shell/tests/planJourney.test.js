@@ -138,6 +138,43 @@ PAGES.late = `
 
 PAGES.empty = '<main><p>Plans are loading.</p></main>';
 
+// A tab whose panel fills in 600 ms after it is selected, with a dead button: it must be found.
+PAGES.lateTab = `
+    <main>
+      <div role="tablist">
+        <button role="tab" id="a" aria-selected="true" aria-controls="pa">Apps</button>
+        <button role="tab" id="b" aria-selected="false" aria-controls="pb">AI</button>
+      </div>
+      <div id="pa" role="tabpanel"><a href="/signup">Start free</a></div>
+      <div id="pb" role="tabpanel" hidden></div>
+    </main>
+    <script>
+      const a = document.getElementById('a'), b = document.getElementById('b');
+      const pa = document.getElementById('pa'), pb = document.getElementById('pb');
+      a.onclick = () => { a.setAttribute('aria-selected', 'true'); b.setAttribute('aria-selected', 'false'); pa.hidden = false; pb.hidden = true; };
+      b.onclick = () => {
+        b.setAttribute('aria-selected', 'true'); a.setAttribute('aria-selected', 'false'); pb.hidden = false; pa.hidden = true;
+        setTimeout(() => { pb.innerHTML = '<button>Extra AI usage</button>'; }, 600);
+      };
+    </script>`;
+
+// A working "Choose plan" renders first; a dead one is inserted before it 300 ms later. The working
+// button must never stand in for the dead one at its position.
+PAGES.stagger = `
+    <main id="s"><button id="ok">Choose plan</button></main>
+    <script>
+      document.getElementById('ok').onclick = () => {
+        const p = document.createElement('p');
+        p.setAttribute('role', 'status'); p.tabIndex = -1; p.textContent = 'Plan chosen.';
+        document.getElementById('s').appendChild(p); p.focus();
+      };
+      setTimeout(() => {
+        const dead = document.createElement('button');
+        dead.textContent = 'Choose plan';
+        document.getElementById('s').insertBefore(dead, document.getElementById('ok'));
+      }, 300);
+    </script>`;
+
 async function withPage(t, name) {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
@@ -182,6 +219,22 @@ test('controls that render after a reset are waited for, not reported as changed
 test('a page with no control fails rather than passing with nothing checked', async (t) => {
   const page = await withPage(t, 'empty');
   await assert.rejects(assertEveryControlAnswers(page, { root: 'main', settle: 600 }), /no control found under main/);
+});
+
+test('a tab panel that fills in after its tab is selected is checked once it has', async (t) => {
+  const page = await withPage(t, 'lateTab');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main' }),
+    /"Extra AI usage" \(control \d+, tab "AI"\) did not answer/);
+});
+
+test('a control still rendering never lends its position to another with the same label', async (t) => {
+  const page = await withPage(t, 'stagger');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main' }),
+    (error) => {
+      assert.match(error.message, /"Choose plan" \(control 0\) did not answer/);
+      assert.doesNotMatch(error.message, /control 1\) did not answer/);
+      return true;
+    });
 });
 
 test('a dead plan button fails the harness', async (t) => {

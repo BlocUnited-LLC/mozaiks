@@ -19,6 +19,9 @@ async function injectProbe(page) {
   await page.evaluate(PROBE_SOURCE);
 }
 
+// How long a page must stay unchanged to count as rendered (see readSettled).
+const QUIET_MS = 1000;
+
 function sleep(page, ms) {
   return page.waitForTimeout(ms);
 }
@@ -44,6 +47,11 @@ async function readProbe(page, fn, ...args) {
  * `exclude(control)` may skip a control, for example a sign-out link; it
  * receives { index, name, kind, disabled, reason, inTabpanel }.
  *
+ * A state (the first view, each tab) is read once it has settled: the network
+ * quiet and the document unchanged for 1 s, within `settle` ms. A page must
+ * render its controls by then; one that changes later is read as it was. A
+ * root with no control at all fails.
+ *
  * Throws an Error listing every control that did not answer (error.failures).
  * Resolves to { root, answered: [{ name, index, tab, answer }], skipped: [{ name, index, why }] }.
  */
@@ -63,20 +71,22 @@ export async function assertEveryControlAnswers(page, {
     await injectProbe(page);
   };
 
-  // A page may still be rendering after a reset (a mount that loads its data):
-  // a state's controls are read once the network is quiet (at most 3 s, for
-  // pages that never go quiet) and two non-empty reads 250 ms apart agree, or
-  // `settle` ms pass, so no control is left out.
+  // A state's controls are read once it has settled: the network is quiet (at
+  // most 3 s, for pages that never go quiet) and nothing in the document has
+  // changed for QUIET_MS (the probe's quiet()), within `settle` ms. A state with
+  // no control yet keeps waiting until `settle` runs out.
   const readSettled = async () => {
-    await page.waitForLoadState('networkidle', { timeout: Math.min(settle, 3000) }).catch(() => {});
-    const deadline = Date.now() + settle;
-    let previous = await readProbe(page, 'list', root);
+    const limit = Math.max(settle, 0);
+    if (limit > 0) {
+      await page.waitForLoadState('networkidle', { timeout: Math.min(limit, 3000) }).catch(() => {});
+    }
+    const deadline = Date.now() + limit;
     for (;;) {
-      await page.waitForTimeout(250);
+      const left = deadline - Date.now();
+      if (left > 0) await readProbe(page, 'quiet', Math.min(QUIET_MS, left), left);
       const current = await readProbe(page, 'list', root);
-      const steady = current.length > 0 && JSON.stringify(current) === JSON.stringify(previous);
-      if (steady || Date.now() >= deadline) return current;
-      previous = current;
+      if (current.length || Date.now() >= deadline) return current;
+      await page.waitForTimeout(100);
     }
   };
 
@@ -86,8 +96,7 @@ export async function assertEveryControlAnswers(page, {
   await restart();
   const initial = await readSettled();
   if (!initial.length) {
-    const error = new Error(`Controls that did not answer visibly:
-- no control found under ${root}`);
+    const error = new Error(`Controls that did not answer visibly:\n- no control found under ${root}`);
     error.failures = [`no control found under ${root}`];
     throw error;
   }
@@ -98,13 +107,18 @@ export async function assertEveryControlAnswers(page, {
   const failures = [];
   const describe = (item, tab) => `"${item.name}" (control ${item.index}${tab ? `, tab "${tab.name}"` : ''})`;
   const same = (a, b) => a && b && a.index === b.index && a.name === b.name && a.kind === b.kind;
-  // After a reset the wanted control is read for until it is there again, or
-  // `settle` ms pass; only then has it changed between resets.
-  const findAfterReset = async (wanted) => {
-    const deadline = Date.now() + settle;
+  const shapeOf = (list) => JSON.stringify(list.map(({ index, name, kind }) => [index, name, kind]));
+  // After a reset, a control is taken only once the page shows the same
+  // controls in the same places as the settled state it came from, so a page
+  // still rendering never lends one control's position to another. Until
+  // `settle` runs out; then it has changed between resets.
+  const findAfterReset = async (state, wanted) => {
+    const want = shapeOf(state);
+    const deadline = Date.now() + Math.max(settle, 0);
     for (;;) {
-      const found = (await readProbe(page, 'list', root)).find((item) => same(item, wanted));
-      if (found || Date.now() >= deadline) return found;
+      const current = await readProbe(page, 'list', root);
+      if (shapeOf(current) === want) return current.find((item) => same(item, wanted));
+      if (Date.now() >= deadline) return undefined;
       await page.waitForTimeout(100);
     }
   };
@@ -113,7 +127,7 @@ export async function assertEveryControlAnswers(page, {
   const visit = async (tab) => {
     await restart();
     if (tab) {
-      const current = await findAfterReset(tab);
+      const current = await findAfterReset(initial, tab);
       if (!current) throw new Error(`Tab "${tab.name}" changed between resets`);
       await page.locator(`[data-mozaiks-control="${current.index}"]`).click({ timeout: 5000 });
     }
@@ -141,7 +155,7 @@ export async function assertEveryControlAnswers(page, {
         continue;
       }
       await visit(tab);
-      const target = await findAfterReset(item);
+      const target = await findAfterReset(controls, item);
       if (!target) {
         failures.push(`${describe(item, tab)} changed between resets`);
         continue;
@@ -155,7 +169,7 @@ export async function assertEveryControlAnswers(page, {
   // Every selectable tab must answer in place too.
   for (const tab of tabs) {
     await visit(null);
-    const target = await findAfterReset(tab);
+    const target = await findAfterReset(initial, tab);
     const result = target ? await clickAndClassify(page, target, { timeout, settle }) : { reason: 'tab missing' };
     if (result.answer) answered.push({ name: tab.name, index: tab.index, tab: null, answer: result.answer });
     else failures.push(`tab ${describe(tab, null)} did not answer: ${result.reason}`);
