@@ -9,6 +9,7 @@ import yaml
 
 from scripts.smoke_agentgenerator_live_pack import (
     REQUIRED_WORKFLOW_FILES,
+    _export_workflow_bundle,
     _max_overlapping_task_runs,
     build_seeded_pack_context,
     promote_and_load_generated_workflows,
@@ -131,6 +132,24 @@ def _write_valid_workflow(
                 ],
             },
         )
+
+
+@pytest.mark.asyncio
+async def test_export_preserves_narrowed_repair_for_next_smoke_batch(tmp_path: Path) -> None:
+    from factory_app.workflows.AgentGenerator.tools.pack_metadata import confirm_workflow_batch
+    from tests.test_agentgenerator_commerce_decision import _case
+
+    _, _, context = _case()
+    context.update(app_id="smoke", chat_id="repair", run_build_binding=build_seeded_pack_context()["run_build_binding"])
+    files = context["workflow_bundle_results"]["fulfillment"]["files"]
+    next(item for item in files if item["filename"] == "orchestrator.yaml")["content"] = "workflow_name: [broken"
+
+    result = await _export_workflow_bundle(context=context, generated_root=tmp_path)
+
+    assert result["outcome"] == "needs_revision"
+    assert context["workflow_bundle_repair_count"] == 1
+    assert [row["name"] for row in context["workflows_spec"]] == ["Fulfillment"]
+    assert confirm_workflow_batch(context) == "Generating 1 workflow bundle."
 
 
 def test_build_seeded_pack_context_has_parallel_agentgenerator_work_items() -> None:

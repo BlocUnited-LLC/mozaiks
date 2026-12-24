@@ -16,6 +16,7 @@ from factory_app.workflows._shared.workflow_integration import (
 from factory_app.workflows.AgentGenerator.tools import mermaid_sequence_diagram as review
 from factory_app.workflows.AgentGenerator.tools.pack_metadata import (
     compile_pack_metadata,
+    confirm_workflow_batch,
     validate_workflow_registry,
 )
 from factory_app.workflows.AgentGenerator.tools.pattern_selection import (
@@ -91,6 +92,16 @@ def reviewed(plan=None):
         "page_requests": page_requests(plan["workflows"], context),
     })
     return context
+
+
+def test_dispatch_checks_the_reviewed_page_route_before_starting_workers():
+    context = reviewed()
+    assert confirm_workflow_batch(context)
+    surfaces = detach(context.get("design_surface_map"))
+    surfaces["surfaces"][0]["page_input"]["route"] = "/other-batches"
+    context.set("design_surface_map", surfaces)
+    with pytest.raises(ValueError, match="approved"):
+        confirm_workflow_batch(context)
 
 
 def documents(*, event=False):
@@ -238,8 +249,8 @@ def test_the_page_action_is_the_request_and_unrelated_chat_may_wait():
     context = reviewed()
     entries = materialize_bundle_entries([bundle(documents())], expected_workflows_from_context(context))
     graph = {
-        "pack_name": "TileReview", "description": "Review a batch.", "version": 3, "artifact_dependency_graph": "{}",
-        "workflows": [{"id": FLOW, "startup_mode": "UserDriven", "description": "Compare a batch.", "dependencies": []}],
+        "description": "Review a batch.", "artifact_dependency_graph": "{}",
+        "workflows": [{"id": FLOW, "description": "Compare a batch.", "dependencies": []}],
         "entrypoints": [], "workflow_sequences": [], "transitions": [],
     }
     options = {"bundle_entries": entries, "workflows_spec": detach(context.get("workflows_spec")), "pack_name": "TileReview"}

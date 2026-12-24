@@ -154,6 +154,13 @@ def pattern_selection(
     context_variables.set("PatternSelection", selection)
     for key in ("is_multi_workflow", "pack_name", "pack_partition_reason"):
         context_variables.set(key, selection[key])
+    context_variables.set("workflows_spec", workflow_dispatch_specs(selection, context_variables))
+    context_variables.set("workflow_plan_review", None)
+    return {"outcome": "selected", "workflow_count": len(selection["workflows"])}
+
+
+def workflow_dispatch_specs(selection: dict[str, Any], context_variables: Any) -> list[dict[str, Any]]:
+    """Expand the approved workflow briefs using only the declared design bindings."""
     specs = []
     decisions = decision_workflows(selection["workflows"], detach(context_variables.get("design_surface_map")) or {})
     requests = page_requests(selection["workflows"], context_variables)
@@ -236,7 +243,5 @@ def pattern_selection(
             brief = "\n".join(["[WORKFLOW RESULT PLAN]", *instructions, json.dumps(plans, sort_keys=True)])
             item = {**item, "initial_message": f"{item['initial_message']}\n\n{brief}"}
         specs.append(item)
-    context_variables.set("workflows_spec", specs)
-    context_variables.set("workflow_plan_review", None)
-    return {"outcome": "selected", "workflow_count": len(selection["workflows"])}
+    return specs
 

@@ -748,19 +748,9 @@ def test_pack_metadata_structured_output_workflow_has_launch_taxonomy() -> None:
     )
     spec = yaml.safe_load(path.read_text(encoding="utf-8"))
     wf_fields = spec["models"]["PackGraphWorkflow"]["fields"]
-    assert "startup_mode" in wf_fields, "PackGraphWorkflow must declare startup_mode"
-    sm = wf_fields["startup_mode"]
-    assert sm["type"] == "union"
-    assert "null" in sm["variants"]
-    # Must reference the PackGraphStartupMode literal or a string type
-    non_null = [v for v in sm["variants"] if v != "null"]
-    assert non_null, "startup_mode union must have a non-null variant"
-    # PackGraphStartupMode literal must exist and include BackendOnly
-    assert "PackGraphStartupMode" in spec["models"]
-    values = spec["models"]["PackGraphStartupMode"]["values"]
-    assert "BackendOnly" in values
-    assert "UserDriven" in values
-    assert "AgentDriven" in values
+    assert {"startup_mode", "inputs"}.isdisjoint(wf_fields)
+    assert {"pack_name", "version"}.isdisjoint(spec["models"]["WorkflowGraph"]["fields"])
+    assert "PackGraphStartupMode" not in spec["models"]
 
     expected_literals = {
         "interaction_mode": ("PackGraphInteractionMode", {"agent_directed", "user_guided", "backend_only"}),

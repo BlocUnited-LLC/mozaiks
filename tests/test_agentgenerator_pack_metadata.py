@@ -40,9 +40,11 @@ def _inputs():
     specs = [{"name": "ResearchWorkflow", "depends_on": []}, {"name": "DraftWorkflow", "depends_on": ["ResearchWorkflow"]}]
     inputs = _registry_context(results, "ResearchPack", workflows_spec=specs)
     graph = copy.deepcopy(inputs["workflow_registry"])
+    del graph["pack_name"], graph["version"]
     graph["description"] = "Research, then draft."
     graph["artifact_dependency_graph"] = '{"research": [], "draft": ["research"]}'
     for workflow in graph["workflows"]:
+        del workflow["startup_mode"]
         workflow["description"] = workflow["id"]
         workflow["dependencies"] = [
             {"id": item, "scope": "app", "gating": "required", "reason": None}
@@ -82,11 +84,66 @@ def test_compiler_decodes_runtime_object_fields_and_preserves_topology():
     assert payload == before
 
 
+def test_compiler_joins_by_workflow_id_and_revalidates_the_committed_startup_mode():
+    payload, entries, inputs = _inputs()
+    entries[0]["files"] = _minimal_workflow_files("ResearchWorkflow", startup_mode="UserDriven")
+    entries.reverse()
+    inputs["workflows_spec"].reverse()
+    registry = _compile(payload, entries, inputs)
+    assert registry["pack_name"] == "ResearchPack" and registry["version"] == 3
+    assert {row["id"]: row["startup_mode"] for row in registry["workflows"]} == {
+        "ResearchWorkflow": "UserDriven", "DraftWorkflow": "AgentDriven",
+    }
+    assert registry["workflows"][1]["dependencies"][0]["scope"] == "app"
+    entries[1]["files"] = _minimal_workflow_files("ResearchWorkflow")
+    with pytest.raises(ValueError, match="startup_mode"):
+        pack_metadata.validate_workflow_registry(
+            registry, bundle_entries=entries, workflows_spec=inputs["workflows_spec"], pack_name="ResearchPack",
+        )
+
+
+@pytest.mark.parametrize("defect", ["missing", "duplicate", "wrong_name", "invalid", "invalid_mode"])
+def test_compiler_requires_one_valid_matching_orchestrator(defect):
+    payload, entries, inputs = _inputs()
+    files = entries[0]["files"]
+    source = next(row for row in files if row["filename"] == "orchestrator.yaml")
+    if defect == "missing":
+        files.remove(source)
+    elif defect == "duplicate":
+        files.append(source.copy())
+    elif defect == "wrong_name":
+        source["content"] = source["content"].replace("ResearchWorkflow", "OtherWorkflow")
+    elif defect == "invalid_mode":
+        source["content"] = source["content"].replace("AgentDriven", "Mixed")
+    else:
+        source["content"] = "broken: ["
+    with pytest.raises(ValueError, match="orchestrator"):
+        _compile(payload, entries, inputs)
+
+
+@pytest.mark.parametrize("source", ["approved", "generated", "metadata"])
+def test_compiler_refuses_ambiguous_workflow_identity(source):
+    payload, entries, inputs = _inputs()
+    rows = {"approved": inputs["workflows_spec"], "generated": entries,
+            "metadata": payload["PackMetadata"]["workflow_graph"]["workflows"]}[source]
+    rows.append(copy.deepcopy(rows[0]))
+    with pytest.raises(ValueError):
+        _compile(payload, entries, inputs)
+
+
+@pytest.mark.parametrize("pack_name", [None, "  "])
+def test_compiler_requires_approved_pack_identity(pack_name):
+    payload, entries, inputs = _inputs()
+    with pytest.raises(ValueError, match="approved pack_name"):
+        pack_metadata.compile_pack_metadata(
+            payload, bundle_entries=entries, workflows_spec=inputs["workflows_spec"], pack_name=pack_name,
+        )
+
+
 def test_compiler_preserves_approved_inputs_and_validates_generated_projections():
     payload, entries, inputs = _inputs()
     binding = {"name": "research", "workflow": "ResearchWorkflow", "source": {"kind": "context", "context_key": "result"}}
     inputs["workflows_spec"][1]["inputs"] = [binding]
-    payload["PackMetadata"]["workflow_graph"]["workflows"][1]["inputs"] = [binding]
     producer = {"result": {"type": "object", "persisted": True, "model_visible": True, "source": {"type": "computed"}}}
     consumer = {"workflow_inputs": {"type": "object", "persisted": True, "model_visible": False,
                 "authority_class": "closed_writer_routing_state", "writer_ids": ["transition_router"], "source": {"type": "state"}},
@@ -99,7 +156,9 @@ def test_compiler_preserves_approved_inputs_and_validates_generated_projections(
     assert registry["workflows"][1]["inputs"][0]["name"] == "research"
     inputs["workflows_spec"][1]["inputs"] = []
     with pytest.raises(ValueError, match="approved workflow plan"):
-        _compile(payload, entries, inputs)
+        pack_metadata.validate_workflow_registry(
+            registry, bundle_entries=entries, workflows_spec=inputs["workflows_spec"], pack_name="ResearchPack",
+        )
     inputs["workflows_spec"][1]["inputs"] = [binding]
     consumer.pop("research")
     next(item for item in entries[1]["files"] if item["filename"] == "context_variables.yaml")["content"] = yaml.safe_dump({"definitions": consumer})
@@ -172,7 +231,10 @@ def test_typed_metadata_can_emit_existing_runtime_transition_contracts(kind, fie
     lambda graph: graph["workflows"][0].update(startup_mode="BackendOnly"),
     lambda graph: graph["entrypoints"][0].update(transition="missing"),
     lambda graph: graph["workflow_sequences"][0]["steps"].reverse(),
-    lambda graph: graph.update(pack_name="AnotherPack"),
+    lambda graph: graph.update(pack_name="ResearchPack"),
+    lambda graph: graph.update(version=3),
+    lambda graph: graph["workflows"][0].update(inputs=[]),
+    lambda graph: graph["workflows"][0].update(startup_mode="AgentDriven"),
     lambda graph: graph.update(artifact_dependency_graph='{"draft": ["missing"]}'),
     lambda graph: graph.update(artifact_dependency_graph='{"research": ["draft"], "draft": ["research"]}'),
     lambda graph: graph["workflow_sequences"][0].update(affected_declarative_families=["invented"]),
@@ -229,7 +291,6 @@ async def test_metadata_auto_tool_repairs_worker_contracts_before_retrying_metad
         binding = {"name": "research", "workflow": "ResearchWorkflow",
                    "source": {"kind": "context", "context_key": "research_result"}}
         inputs["workflows_spec"][1]["inputs"] = [binding]
-        payload["PackMetadata"]["workflow_graph"]["workflows"][1]["inputs"] = [binding]
         definitions = [
             {"research_result": {"type": "object", "persisted": True, "model_visible": True,
                                  "writer_ids": ["caller_input"], "source": {"type": "state", "default": {}}}},
@@ -320,13 +381,11 @@ async def test_metadata_auto_tool_repairs_worker_contracts_before_retrying_metad
         }]
         assert preserved["ResearchWorkflow"]["files"] == expected_files
     repaired_context, repaired_policy = _bridge(**batch_context)
-    await runtime_tools.handle_tool_dispatch({
-        "agent_name": "WorkflowBundleMergeAgent", "model_name": "WorkflowBundleMergeRequest", "auto_tool_call": True,
-        "structured_data": {"agent_message": "Merge repaired workflows."},
-        "context": {"workflow_name": "AgentGenerator", "app_id": "app-repair", "chat_id": "chat-repair"},
-        "turn_idempotency_key": f"metadata-repair-merge-{defect}", "_pattern_context_ref": repaired_context,
-    })
-    assert repaired_context.get("workflow_bundle_repair_status") == "merged"
+    from mozaiksai.core.workflow.agents.factory import _wrap_tool_with_context
+
+    _wrap_tool_with_context(pack_metadata.check_workflow_batch, repaired_context)()
+    assert repaired_context.get("workflow_bundle_repair_status") == "passed"
+    assert repaired_context.get("workflow_bundle_repair_merge_result")["status"] == "merged"
     assert detach(repaired_context.get("workflows_spec")) == inputs["workflows_spec"]
     await runtime_tools.handle_tool_dispatch({
         "agent_name": "PackMetadataAgent", "model_name": "PackMetadataOutput", "auto_tool_call": True,
