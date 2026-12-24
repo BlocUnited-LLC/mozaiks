@@ -7,7 +7,7 @@ for trusted repository fixtures. Both paths load through the platform's
 actions as synthetic signed-in principals.
 
 Every check is derived from the bundle's own contracts: ``data/contract.json``
-collections and their canonical action ids, ``module.yaml`` schemas, gates and
+collections, their canonical CRUD and versioned actions, ``module.yaml`` schemas, gates and
 surfaces, ``config/subscriptions.yaml`` plans and assignment store, and the
 token scopes and role permissions ``config/auth.yaml`` grants. Optional module
 ``contracts/fixtures.yaml`` files supply bounded inputs and prerequisite calls;
@@ -713,8 +713,8 @@ def generated_smoke_evidence_issue(
     outcomes = result.get("results")
     checks = result.get("checks")
     if (not isinstance(outcomes, list) or not outcomes
-            or not all(isinstance(row, dict) and row.get("status") in {"passed", "not_run"}
-                       for row in outcomes)
+            or not all(isinstance(row, dict) and isinstance(row.get("check"), str)
+                       and row.get("status") in ("passed", "not_run") for row in outcomes)
             or sum(row.get("check") == "boot.http_ready" and row.get("status") == "passed"
                    for row in outcomes) != 1
             or not isinstance(checks, list) or len(checks) != 1
@@ -728,7 +728,45 @@ def generated_smoke_evidence_issue(
             or details.get("failed_check_count") != 0
             or details.get("not_run_check_count") != sum(row["status"] == "not_run" for row in outcomes)):
         return "the external observer runtime check summary does not match its outcomes"
+    # Older validator images can report green CRUD without ever calling a
+    # custom action. Require positive evidence for the actual candidate.
+    try:
+        required = _required_mutation_checks(files)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "the generated mutation inventory could not be verified"
+    missing = required - {row["check"] for row in outcomes if row["status"] == "passed"}
+    if missing:
+        return "the validator image did not verify " + ", ".join(sorted(missing))
     return None
+
+
+def _required_mutation_checks(files: Mapping[str, str | bytes]) -> set[str]:
+    from mozaiksai.core.runtime.persistence.collection_writes import (
+        EXPECTED_UPDATED_AT,
+        versioned_record_target,
+    )
+    from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
+    from mozaiksai.core.workflow.generator_support.module_action_inventory import (
+        module_action_index,
+    )
+
+    # Resolve the same file names as the validated source digest, including Windows paths.
+    sources = {str(PurePosixPath(p.replace("\\", "/"))): s for p, s in files.items() if isinstance(s, str)}
+    if "data/contract.json" not in sources:
+        return set()
+    manifests = {p: s for p, s in sources.items() if p.endswith("/module.yaml")}
+    index = module_action_index(manifests)
+    collections: dict[str, list[dict[str, Any]]] = {}
+    for owner, kind, row in iter_data_contract_collections(json.loads(sources["data/contract.json"])):
+        if kind == "module":
+            collections.setdefault(owner, []).append(row)
+    return {
+        f"mutation.{module}.{name}"
+        for module, actions in index.items() for name, action in actions.items()
+        if isinstance(schema := action.get("input_schema"), dict)
+        and EXPECTED_UPDATED_AT in (required := schema.get("required") or ())
+        and versioned_record_target(collections.get(module, []), required) is not None
+    }
 
 
 def _generated_scope_pending(result: dict[str, Any], reason: str) -> dict[str, Any]:
@@ -1671,7 +1709,8 @@ def _kind(prop: Mapping[str, Any], contract_field: Mapping[str, Any] | None) -> 
     return kind if isinstance(kind, str) else _schema_type(prop)
 
 
-def _synthetic_value(name: str, prop: Mapping[str, Any], contract_field: Mapping[str, Any] | None) -> Any:
+def _synthetic_value(name: str, prop: Mapping[str, Any], contract_field: Mapping[str, Any] | None,
+                     label: str = "") -> Any:
     """A valid value for one declared input: the first enum value, else one fixed value per type."""
     enum = _enum(prop, contract_field)
     if enum:
@@ -1680,13 +1719,15 @@ def _synthetic_value(name: str, prop: Mapping[str, Any], contract_field: Mapping
     if kind == "datetime" or prop.get("format") == "date-time":
         return "2026-01-15T12:00:00+00:00"
     fixed: dict[str | None, Any] = {"date": "2026-01-15", "integer": 1, "number": 1, "boolean": True, "array": [], "object": {}}
-    return fixed[kind] if kind in fixed else f"smoke {name}"
+    return fixed[kind] if kind in fixed else f"smoke {name}{label}"
 
 
-def _required_params(schema: Mapping[str, Any], fields: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+def _required_params(
+    schema: Mapping[str, Any], fields: Mapping[str, Mapping[str, Any]], *, label: str = "",
+) -> dict[str, Any]:
     properties = _properties(schema)
     return {
-        str(name): _synthetic_value(str(name), properties.get(str(name), {}), fields.get(str(name)))
+        str(name): _synthetic_value(str(name), properties.get(str(name), {}), fields.get(str(name)), label)
         for name in schema.get("required") or []
     }
 
@@ -1836,7 +1877,7 @@ def _update_field(update_schema: Mapping[str, Any], entity: _Entity) -> str | No
 # --------------------------------------------------------------------------- contract derivations
 
 
-def _contract_entities(run: _SmokeRun) -> list[_Entity]:
+def _contract_entities(run: _SmokeRun, *, include_without_create: bool = False) -> list[_Entity]:
     from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
     from mozaiksai.core.workflow.generator_support.data_contract_fields import record_id_field
     from mozaiksai.core.workflow.generator_support.module_action_inventory import (
@@ -1857,7 +1898,7 @@ def _contract_entities(run: _SmokeRun) -> list[_Entity]:
         except ValueError:
             continue
         actions = {op: action for op, action in candidates.items() if action in module.action_method_map}
-        if "create" not in actions:
+        if not include_without_create and "create" not in actions:
             continue
         names = [str(item.get("name")) for item in collection.get("fields") or [] if isinstance(item, Mapping)]
         entities.append(_Entity(
@@ -2554,6 +2595,154 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
                 run.record(f"{tag}.a_delete", True, "A deleted its own record.")
 
 
+# --------------------------------------------------------------------------- selected-record actions
+
+
+async def _versioned_action(
+    run: _SmokeRun, module: Any, action: str, entity: _Entity, principal: _Principal,
+) -> bool:
+    """Exercise a custom mutation on its own fresh row, never a guessed id or wall-clock version."""
+    from mozaiksai.core.runtime.persistence.collection_writes import (
+        EXPECTED_UPDATED_AT,
+        MANAGED_TIMESTAMP_FIELDS,
+        SCOPE_FIELDS,
+        RecordVersion,
+    )
+
+    tag = f"mutation.{module.name}.{action}"
+    schema = _input_schema(module, action)
+    fields = _fields(entity)
+    key = entity.id_field
+    business_fields = fields.keys() - MANAGED_TIMESTAMP_FIELDS - SCOPE_FIELDS - {key, entity.owner_field, "_id"}
+    fixture_path = f"modules/{module.name}/contracts/fixtures.yaml"
+    service_path = f"modules/{module.name}/backend/service.py"
+    field_name = None
+    if (module.name, action) in run.fixtures:
+        prepared = await _prepare_action_inputs(run, module, action, principal, {})
+        if prepared is None:
+            return False
+        actor, params = prepared
+    else:
+        create = entity.actions.get("create")
+        if not create or module.action_api_surface_map.get(create) in _UNREACHABLE_SURFACES:
+            return run.record(tag, False, f"Add setup in {fixture_path} returning {key} and updated_at.", path=fixture_path)
+        create_gate = module.action_entitlement_map.get(create)
+        if create_gate and run.load.subscriptions_config and not module.action_entitlement_map.get(action):
+            choice = _granting_plan(run.load.subscriptions_config, {create_gate})
+            if not choice or not await _seed_assignment(run, principal, *choice):
+                return run.record(tag, False, f"No usable plan for {create}.", path="config/subscriptions.yaml")
+        # Keep synthetic text distinct from the CRUD row and other probes on unique indexes.
+        defaults = _required_params(_input_schema(module, create), fields, label=f" for {action}")
+        prepared = await _prepare_action_inputs(run, module, create, principal, defaults)
+        if prepared is None:
+            return False
+        status, body, summary = await run.call("POST", module.name, create, *prepared)
+        if not 200 <= status < 300:
+            run.record_positive_failure(
+                tag, f"{create} could not set up {tag}: {summary}.", module=module.name, action=create,
+                status=status, path=run.last_exception_path or service_path,
+            )
+            return False
+        _, row = _get_record(entity, body, _output_schema(module, create))
+        if not isinstance(row, Mapping) or key not in row or "updated_at" not in row:
+            return run.record(tag, False, f"{create} must return {key} and updated_at on the same record for {tag}.",
+                              path=service_path)
+        actor = principal
+        params = _required_params(schema, fields)
+        params.update({key: row[key], EXPECTED_UPDATED_AT: row["updated_at"]})
+        if "updated_at" in params:
+            params["updated_at"] = row["updated_at"]
+        # An edit may require *one of* several optional fields. Only change a declared business field.
+        writable = {k: v for k, v in _properties(schema).items() if k in business_fields}
+        field_name = _update_field({"properties": writable}, entity)
+        if field_name:
+            params[field_name] = _changed_value(row.get(field_name), writable[field_name], fields[field_name], action)
+    try:
+        _validate_fixture_input(module, action, params)
+        version = RecordVersion.from_request(module.name, [entity.collection], schema["required"], params)
+    except (ValueError, OverflowError) as exc:
+        return run.record(tag, False, f"Supply valid inputs for {tag} in {fixture_path}: {exc}", path=fixture_path)
+    before = await _stored(run, entity, version.identity)
+    if not before or not _stored_field_matches_input(before.get("updated_at"), params[EXPECTED_UPDATED_AT],
+                                                     fields["updated_at"], {"format": "date-time"}):
+        return run.record(tag, False, f"{tag} requires the current version of its stored record.", path=fixture_path)
+    status, body, summary = await run.call("POST", module.name, action, actor, params)
+    if not 200 <= status < 300:
+        run.record_positive_failure(
+            tag, f"{tag} on a saved record expected 2xx, got {summary}.", module=module.name, action=action,
+            status=status, path=run.last_exception_path or service_path,
+        )
+        return False
+    after = await _stored(run, entity, version.identity)
+    output = _output_schema(module, action)
+    member = _declared_member(output, kind="object", canonical="item")
+    row_schema = output if key in _properties(output) else _properties(output).get(member or "", {})
+    visible = _properties(row_schema)
+    if after is None:
+        # Only the explicit deletion receipt proves that disappearance was intended.
+        deleted = ("deleted" in (output.get("required") or ()) and not {key, "updated_at"} <= visible.keys()
+                   and _schema_type(_properties(output).get("deleted", {})) == "boolean"
+                   and isinstance(body, Mapping) and body.get("deleted") is True)
+        if deleted and "_id" in before:
+            deleted = await _stored(run, replace(entity, id_field="_id"), before["_id"]) is None
+        if deleted:
+            return run.record(tag, True, f"{tag} deleted the selected record.")
+        return run.record(tag, False, f"{tag} lost the selected record without a verified deletion.", path=service_path)
+    stamp = after.get("updated_at")
+    if isinstance(stamp, datetime) and stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=UTC)
+    changed = {name for name in business_fields if before.get(name) != after.get(name)}
+    if not changed or not isinstance(stamp, datetime) or stamp <= version.stamp:
+        return run.record(tag, False, f"{tag} returned {status} without a stored change and newer version.", path=service_path)
+    # The field selected for the probe must change. The service may normalize its value.
+    if field_name and field_name not in changed:
+        return run.record(tag, False, f"{tag} did not persist the edit to {field_name}.", path=service_path)
+    if {key, "updated_at"} <= visible.keys():
+        _, returned = _get_record(entity, body, output)
+        if not isinstance(returned, Mapping) or returned.get(key) != version.identity:
+            return run.record(tag, False, f"{tag} did not return the stored row and its current version.", path=service_path)
+        for name in sorted((changed & visible.keys()) | {"updated_at"}):
+            if not _stored_field_matches_input(after.get(name), returned.get(name), fields[name], visible[name]):
+                return run.record(tag, False, f"{tag} returned a stale {name} for the selected row.", path=service_path)
+    return run.record(tag, True, f"{tag} succeeded and changed the selected record.")
+
+
+async def _exercise_actions(run: _SmokeRun) -> None:
+    """The direct and isolated observers must exercise the same declared actions."""
+    from mozaiksai.core.runtime.persistence.collection_writes import (
+        EXPECTED_UPDATED_AT,
+        version_identity,
+        versioned_record_target,
+    )
+
+    targets = _contract_entities(run, include_without_create=True)
+    entities = [entity for entity in targets if "create" in entity.actions]
+    for entity in entities:
+        await _crud(run, entity)
+    versioned: dict[tuple[str, str], _Entity] = {}
+    for module in run.load.modules:
+        owned = [entity for entity in targets if entity.module == module.name]
+        canonical = {name for entity in owned for name in entity.actions.values()}
+        for action in sorted(set(module.action_method_map) - canonical):
+            required = _input_schema(module, action).get("required") or ()
+            if EXPECTED_UPDATED_AT not in required or module.action_api_surface_map.get(action) in _UNREACHABLE_SURFACES:
+                continue
+            candidates = [e for e in owned if version_identity(e.collection) in required]
+            if not candidates:  # An unrelated business parameter is not a runtime precondition.
+                continue
+            target = versioned_record_target([e.collection for e in candidates], required)
+            if not target:
+                run.record(f"mutation.{module.name}.{action}", False, "Expected one versioned record target.",
+                           path=f"modules/{module.name}/module.yaml")
+                continue
+            selected = replace(next(e for e in candidates if e.collection["name"] == target[0]), id_field=target[1])
+            versioned[module.name, action] = selected
+            if not (module.action_entitlement_map.get(action) and run.load.subscriptions_config is not None):
+                await _versioned_action(run, module, action, selected, run.principal(f"mutation {module.name}.{action}"))
+    await _entitlements(run, entities, versioned)
+    await _remaining_role_checks(run, entities, versioned)
+
+
 # --------------------------------------------------------------------------- entitlements
 
 
@@ -2619,7 +2808,9 @@ def _entitlement_error_path(
     return run.last_exception_path or f"modules/{module_name}/backend/service.py"
 
 
-async def _entitlements(run: _SmokeRun, entities: list[_Entity]) -> None:
+async def _entitlements(
+    run: _SmokeRun, entities: list[_Entity], versioned: Mapping[tuple[str, str], _Entity] | None = None,
+) -> None:
     config = run.load.subscriptions_config
     if config is None:
         return
@@ -2664,13 +2855,19 @@ async def _entitlements(run: _SmokeRun, entities: list[_Entity]) -> None:
                             else _entitlement_error_path(run, body, item, plan, module.name)
                         ),
                     )
-            label = f"plan {plan.plan_id}"
+            target = (versioned or {}).get((module.name, action))
+            label = f"plan {plan.plan_id}" + (f" {module.name}.{action}" if target else "")
             if label not in seeded:
                 # A failed seed is recorded; the call below still runs and shows
                 # what a paying user of this plan actually gets.
                 seeded[label] = run.principal(label)
                 await _seed_assignment(run, seeded[label], item, plan)
             principal = seeded[label]
+            if target:
+                allowed = await _versioned_action(run, module, action, target, principal)
+                if allowed:
+                    run.record(f"{tag}.entitled_allowed", True, f"{module.name}.{action} allowed on {plan.plan_id}.")
+                continue
             prepared = await _gated_params(run, module, action, principal, entities)
             if prepared is None:
                 continue
@@ -2689,7 +2886,9 @@ async def _entitlements(run: _SmokeRun, entities: list[_Entity]) -> None:
             )
 
 
-async def _remaining_role_checks(run: _SmokeRun, entities: list[_Entity]) -> None:
+async def _remaining_role_checks(
+    run: _SmokeRun, entities: list[_Entity], versioned: Mapping[tuple[str, str], _Entity] | None = None,
+) -> None:
     """Exercise declared role actions outside CRUD; never claim unobserved success."""
     granted = set().union(*run.role_grants().values()) - set(run.scopes)
     for module in run.load.modules:
@@ -2697,6 +2896,9 @@ async def _remaining_role_checks(run: _SmokeRun, entities: list[_Entity]) -> Non
             if not granted.intersection(permissions or ()):
                 continue
             key = (module.name, action)
+            if versioned and key in versioned:
+                # run.call checked both actors during the positive probe. Never replay a failed mutation.
+                continue
             tag = f"role.{module.name}.{action}"
             if module.action_api_surface_map.get(action) in _UNREACHABLE_SURFACES:
                 run.not_run(tag, "This role action is not on a user-callable HTTP surface.")
@@ -2798,11 +3000,7 @@ async def _child_run(request: Mapping[str, Any], emit: Callable[..., None], init
     runtime_logger.addHandler(run.capture)
     try:
         if await _boot(run, initial_environment):
-            entities = _contract_entities(run)
-            for entity in entities:
-                await _crud(run, entity)
-            await _entitlements(run, entities)
-            await _remaining_role_checks(run, entities)
+            await _exercise_actions(run)
     except Exception as exc:  # report the gate's own failure as a check, never a silent pass
         run.record("smoke.error", False, f"The runtime smoke could not complete: {type(exc).__name__}: {exc}")
     finally:
@@ -2945,11 +3143,7 @@ async def _probe_imported_app(database_name: str, observer_nonce: str,
                    f"Loopback app endpoint {'reported the expected app and modules' if ready else 'did not report the expected app and modules'}.")
         if ready:
             await client.admin.command("ping")
-            entities = _contract_entities(run)
-            for entity in entities:
-                await _crud(run, entity)
-            await _entitlements(run, entities)
-            await _remaining_role_checks(run, entities)
+            await _exercise_actions(run)
     except Exception as exc:
         run.record("smoke.error", False,
                    f"The external observer could not complete: {type(exc).__name__}: {exc}")

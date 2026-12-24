@@ -32,6 +32,7 @@ from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 
 from mozaiksai.core.runtime.app.module_loader import CANONICAL_EVENT_PREFIXES
+from mozaiksai.core.runtime.persistence.collection_writes import EXPECTED_UPDATED_AT
 
 from .module_action_inventory import canonical_write_event_for
 
@@ -51,6 +52,58 @@ _QUOTED_LINE_LIMIT = 200
 
 class RenderedPythonError(RuntimeError):
     """Code rendering produced Python that does not parse: a builder defect, never model work."""
+
+
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def service_entrypoints(tree: ast.Module) -> dict[str, _Function]:
+    """Handlers can delegate to module functions or to service methods."""
+    entries = {node.name: node for node in tree.body if isinstance(node, _Function)}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            for method in node.body:
+                if isinstance(method, _Function):
+                    entries.setdefault(method.name, method)
+    return entries
+
+
+def action_input_keys(method: _Function, fields: set[str]) -> set[str]:
+    """Read only action mappings. A declared object field can have its own nested keys."""
+    positional = [arg.arg for arg in (*method.args.posonlyargs, *method.args.args)]
+    if positional and positional[0] in {"self", "cls"}:
+        positional = positional[1:]
+    names: set[str] = set()
+    if len(positional) == 2 and positional[0] in {"ctx", "context"} and positional[1] not in fields:
+        names.add(positional[1])
+    if method.args.kwarg:
+        names.add(method.args.kwarg.arg)
+    keys: set[str] = set()
+    for node in ast.walk(method):
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+            obj, key = node.value, node.slice
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr in {"get", "pop"} and node.args):
+            obj, key = node.func.value, node.args[0]
+        else:
+            continue
+        if isinstance(obj, ast.Name) and obj.id in names and isinstance(key, ast.Constant) and isinstance(key.value, str):
+            keys.add(key.value)
+    return keys
+
+
+def reads_record_precondition(method: _Function, keys: set[str]) -> bool:
+    args = method.args
+    return any(arg.arg == EXPECTED_UPDATED_AT for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)) or (
+        EXPECTED_UPDATED_AT in keys
+    )
+
+
+RECORD_PRECONDITION_HINT = (
+    f"Runtime consumes {EXPECTED_UPDATED_AT} before dispatch. Keep it in the request schema and UI. "
+    "Remove it from backend arguments and params reads. Keep domain predicates in the scoped write. "
+    "Persistence checks the reviewed version and advances updated_at on update_one."
+)
 
 
 def canonical_handler_class(module_id: str, entrypoint: object) -> str:

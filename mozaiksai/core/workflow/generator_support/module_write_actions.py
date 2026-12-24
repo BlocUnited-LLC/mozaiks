@@ -69,10 +69,14 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     unapproved_module_actions_error,
 )
 from mozaiksai.core.workflow.generator_support.module_authored_code import (
+    RECORD_PRECONDITION_HINT,
+    action_input_keys,
     canonical_handler_class,
     parse_rendered_python,
     prune_repository,
+    reads_record_precondition,
     reconcile_emit_literals,
+    service_entrypoints,
     source_lines,
 )
 from mozaiksai.core.workflow.generator_support.module_read_actions import (
@@ -1616,8 +1620,29 @@ def _hook_signature(kind: str, identifier: str) -> str:
     return f"async def {kind}_{identifier}({', '.join(_HOOK_SIGNATURES[kind])})"
 
 
-def validate_write_hooks(path: str, source: str, identifiers: list[str]) -> None:
-    """Reject hooks the rendered service could not call as written."""
+def versioned_service_inputs(
+    actions: list[dict[str, Any]], collections: list[dict[str, Any]],
+) -> dict[str, list[str]]:
+    """Project the admitted wire schema onto the parameters that survive dispatch."""
+    result = {}
+    for action in actions:
+        schema = action.get("input_schema")
+        if not isinstance(schema, dict):
+            continue
+        required = schema.get("required") or []
+        if EXPECTED_UPDATED_AT not in required or versioned_record_target(collections, required) is None:
+            continue
+        fields = schema.get("properties") or {}
+        if isinstance(fields, list):
+            fields = [f["name"] for f in fields]
+        result[action["handler_method"]] = sorted((set(fields) | set(required)) - {EXPECTED_UPDATED_AT})
+    return result
+
+
+def validate_write_hooks(
+    path: str, source: str, identifiers: list[str], *, versioned_inputs: dict[str, list[str]] | None = None,
+) -> None:
+    """Reject service boundaries the rendered module could not call as written."""
     try:
         tree = ast.parse(source)
     except SyntaxError as exc:
@@ -1651,6 +1676,15 @@ def validate_write_hooks(path: str, source: str, identifiers: list[str]) -> None
                 f"{path}:{node.lineno}: hook {node.name!r} has signature ({', '.join(positional)}); "
                 f"expected {signature}"
             )
+    if versioned_inputs:
+        entries = service_entrypoints(tree)
+        errors = []
+        for name, fields in versioned_inputs.items():
+            method = entries.get(name)
+            if method and reads_record_precondition(method, action_input_keys(method, set(fields))):
+                errors.append(f"{path}:{method.lineno}: {name} receives only {fields}. {RECORD_PRECONDITION_HINT}")
+        if errors:
+            raise ValueError("\n".join(errors))
 
 
 def _docstring_node(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
@@ -1965,7 +1999,8 @@ def materialize_module_write_implementations(
         if not match:
             continue
         module_id = match[1]
-        if not _owned_collections(module_id, plan, contract):
+        owned = _owned_collections(module_id, plan, contract)
+        if not owned:
             continue
         manifest = yaml.safe_load(content)
         collections = _write_collections(module_id, plan, contract)
@@ -1974,7 +2009,7 @@ def materialize_module_write_implementations(
         emits = {action["id"]: list(action.get("emits") or []) for action in actions}
         read_ids = _canonical_read_ids(module_id, plan, contract)
         functions: list[dict[str, str]] = [{}, {}, {}]
-        grants = reviewed_read_grant_actions(module_id, _owned_collections(module_id, plan, contract), design_surface_map, manifest)
+        grants = reviewed_read_grant_actions(module_id, owned, design_surface_map, manifest)
         for name, grant in grants.items():
             if name not in declared:
                 raise ValueError(f"{module_id}: construct {name!r} in module.yaml before its implementation")
@@ -1983,12 +2018,15 @@ def materialize_module_write_implementations(
         write_events: dict[str, str] = {}
         canonical_events: set[str] = set()
         if collections:
-            rendered_schemas = render_module_schemas(module_id, _owned_collections(module_id, plan, contract))
+            rendered_schemas = render_module_schemas(module_id, owned)
             _reject_stale_schema_imports(module_id, files, rendered_schemas)
-            identifiers = [entity_identifier(collection["entity"]) for collection in collections]
-            service_source = files.get(f"modules/{module_id}/backend/service.py")
-            if service_source:
-                validate_write_hooks(f"modules/{module_id}/backend/service.py", service_source, identifiers)
+        identifiers = [entity_identifier(collection["entity"]) for collection in collections]
+        service_path = f"modules/{module_id}/backend/service.py"
+        service_source = files.get(service_path)
+        if service_source:
+            guarded = versioned_service_inputs(actions, owned) if allowed is None or service_path in allowed else {}
+            if collections or guarded:
+                validate_write_hooks(service_path, service_source, identifiers, versioned_inputs=guarded)
         for collection in collections:
             if _uses_authored_writes(
                 module_id, collection, actions, read_ids,
@@ -2030,7 +2068,6 @@ def materialize_module_write_implementations(
             sources[target] = _replace_functions(
                 files.get(target, ""), functions[index], path=target, class_name=class_name,
             )
-        service_path = f"modules/{module_id}/backend/service.py"
         if collections and service_path in sources and (allowed is None or service_path in allowed):
             sources[service_path] = normalize_placeholder_write_hooks(service_path, sources[service_path], identifiers)
         events_source = files.get(f"modules/{module_id}/contracts/events.yaml")
@@ -2103,4 +2140,5 @@ __all__ = [
     "render_module_schemas",
     "rendered_schema_names",
     "validate_write_hooks",
+    "versioned_service_inputs",
 ]
