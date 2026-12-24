@@ -1641,6 +1641,7 @@ def versioned_service_inputs(
 
 def validate_write_hooks(
     path: str, source: str, identifiers: list[str], *, versioned_inputs: dict[str, list[str]] | None = None,
+    handlers: Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef] | None = None,
 ) -> None:
     """Reject service boundaries the rendered module could not call as written."""
     try:
@@ -1681,7 +1682,8 @@ def validate_write_hooks(
         errors = []
         for name, fields in versioned_inputs.items():
             method = entries.get(name)
-            if method and reads_record_precondition(method, action_input_keys(method, set(fields))):
+            handler = handlers.get(name) if handlers else None
+            if method and reads_record_precondition(method, action_input_keys(method, set(fields), handler=handler)):
                 errors.append(f"{path}:{method.lineno}: {name} receives only {fields}. {RECORD_PRECONDITION_HINT}")
         if errors:
             raise ValueError("\n".join(errors))
@@ -2025,8 +2027,18 @@ def materialize_module_write_implementations(
         service_source = files.get(service_path)
         if service_source:
             guarded = versioned_service_inputs(actions, owned) if allowed is None or service_path in allowed else {}
+            handlers: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+            if guarded:
+                # The workspace class may override a dispatch inherited from the generated base.
+                for filename in ("base_handler.py", "handler.py"):
+                    handler_source = files.get(f"modules/{module_id}/backend/{filename}")
+                    if handler_source:
+                        try:
+                            handlers.update(service_entrypoints(ast.parse(handler_source)))
+                        except SyntaxError:
+                            continue  # The implementation gate owns handler syntax diagnostics.
             if collections or guarded:
-                validate_write_hooks(service_path, service_source, identifiers, versioned_inputs=guarded)
+                validate_write_hooks(service_path, service_source, identifiers, versioned_inputs=guarded, handlers=handlers)
         for collection in collections:
             if _uses_authored_writes(
                 module_id, collection, actions, read_ids,

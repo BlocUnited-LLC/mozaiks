@@ -416,6 +416,48 @@ async def revise(ctx, params):
     assert result["passed"], result["failed_tests"]
 
 
+@pytest.mark.parametrize(("argument", "signature"), [
+    ("params['settings']", "options"), ("options=params.get('settings')", "*, options"),
+    ("**params['settings']", "**options"),
+])
+def test_delegated_object_keys_are_not_top_level_action_inputs(argument, signature):
+    files = _service_files(f"""
+async def revise(ctx, {signature}):
+    return options["enabled"], options.get("expected_updated_at")
+""")
+    base = f"modules/{MODULE}/backend/base_handler.py"
+    files[base] = files[base].replace("service.revise(ctx, params)", f"service.revise(ctx, {argument})")
+    manifest = yaml.safe_load(files[MANIFEST])
+    action = next(a for a in manifest["actions"] if a["id"] == "revise")
+    action["input_schema"]["properties"]["settings"] = {
+        "type": "object", "properties": {"enabled": {"type": "boolean"}, VERSION: {"type": "string"}},
+    }
+    files[MANIFEST] = yaml.safe_dump(manifest)
+    materialize_module_write_implementations(files, **_context("revise", "approve"), owned_paths=[SERVICE])
+    result = validate_module_implementation_contract(files)
+    assert result["passed"], result["failed_tests"]
+
+
+@pytest.mark.parametrize(("argument", "signature"), [
+    ("forwarded", "args"), ("args=forwarded", "*, args"), ("**forwarded", "**args"),
+])
+def test_delegated_request_aliases_keep_the_precondition_check(argument, signature):
+    files = _service_files(f"""
+class Actions:
+    async def revise(self, ctx, {signature}):
+        values = args
+        return values["expected_updated_at"]
+""")
+    base = f"modules/{MODULE}/backend/base_handler.py"
+    files[base] = files[base].replace(
+        "return await service.revise(ctx, params)", f"forwarded = params\n        return await service.Actions().revise(ctx, {argument})",
+    )
+    with pytest.raises(ValueError, match="Runtime consumes expected_updated_at"):
+        materialize_module_write_implementations(files, **_context("revise", "approve"), owned_paths=[SERVICE])
+    result = validate_module_implementation_contract(files)
+    assert [d["test"] for d in result["failed_tests"]] == ["module_service_record_version"]
+
+
 @pytest.mark.parametrize("access", ["request['expected_updated_at']", "request.pop('expected_updated_at')"])
 def test_dispatch_guard_covers_handler_kwargs_and_does_not_reserve_unrelated_business_fields(access):
     files = _service_files("async def approve(ctx, params):\n    return params['task_id']\n")

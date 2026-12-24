@@ -2598,6 +2598,14 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
 # --------------------------------------------------------------------------- selected-record actions
 
 
+def _stored_version(row: Mapping[str, Any]) -> datetime | None:
+    """Mongo returns managed timestamps as UTC datetimes, including on date fields."""
+    stamp = row.get("updated_at")
+    if not isinstance(stamp, datetime):
+        return None
+    return stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp.astimezone(UTC)
+
+
 async def _versioned_action(
     run: _SmokeRun, module: Any, action: str, entity: _Entity, principal: _Principal,
 ) -> bool:
@@ -2663,8 +2671,7 @@ async def _versioned_action(
     except (ValueError, OverflowError) as exc:
         return run.record(tag, False, f"Supply valid inputs for {tag} in {fixture_path}: {exc}", path=fixture_path)
     before = await _stored(run, entity, version.identity)
-    if not before or not _stored_field_matches_input(before.get("updated_at"), params[EXPECTED_UPDATED_AT],
-                                                     fields["updated_at"], {"format": "date-time"}):
+    if not before or _stored_version(before) != version.stamp:
         return run.record(tag, False, f"{tag} requires the current version of its stored record.", path=fixture_path)
     status, body, summary = await run.call("POST", module.name, action, actor, params)
     if not 200 <= status < 300:
@@ -2676,23 +2683,27 @@ async def _versioned_action(
     after = await _stored(run, entity, version.identity)
     output = _output_schema(module, action)
     member = _declared_member(output, kind="object", canonical="item")
-    row_schema = output if key in _properties(output) else _properties(output).get(member or "", {})
-    visible = _properties(row_schema)
+    props = _properties(output)
+    direct = key in props or "updated_at" in props
+    visible = props if direct else _properties(props.get(member or "", {}))
+    returned = body if direct else _response_member(body, output, kind="object", canonical="item")
+    if key in visible and (not isinstance(returned, Mapping) or returned.get(key) != version.identity):
+        return run.record(tag, False, f"{tag} did not return the selected record ID.", path=service_path)
+    deleted = (_schema_type(props.get("deleted", {})) == "boolean"
+               and isinstance(body, Mapping) and body.get("deleted") is True)
+    if deleted and after is not None:
+        return run.record(tag, False, f"{tag} reported deletion but the selected record remains.", path=service_path)
     if after is None:
-        # Only the explicit deletion receipt proves that disappearance was intended.
-        deleted = ("deleted" in (output.get("required") or ()) and not {key, "updated_at"} <= visible.keys()
-                   and _schema_type(_properties(output).get("deleted", {})) == "boolean"
-                   and isinstance(body, Mapping) and body.get("deleted") is True)
+        # Only a declared, confirmed deletion can explain the loss of the original row.
+        deleted = deleted and "deleted" in (output.get("required") or ()) and "updated_at" not in visible
         if deleted and "_id" in before:
             deleted = await _stored(run, replace(entity, id_field="_id"), before["_id"]) is None
         if deleted:
             return run.record(tag, True, f"{tag} deleted the selected record.")
         return run.record(tag, False, f"{tag} lost the selected record without a verified deletion.", path=service_path)
-    stamp = after.get("updated_at")
-    if isinstance(stamp, datetime) and stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=UTC)
+    stamp = _stored_version(after)
     changed = {name for name in business_fields if before.get(name) != after.get(name)}
-    if not changed or not isinstance(stamp, datetime) or stamp <= version.stamp:
+    if not changed or stamp is None or stamp <= version.stamp:
         return run.record(tag, False, f"{tag} returned {status} without a stored change and newer version.", path=service_path)
     # A fixture may supply the edit instead of the synthetic probe. An unrelated
     # side effect cannot prove it, but allow services to normalize their inputs.
@@ -2703,11 +2714,19 @@ async def _versioned_action(
     }
     if edits and edits.isdisjoint(changed):
         return run.record(tag, False, f"{tag} did not persist the edit to {', '.join(sorted(edits))}.", path=service_path)
-    if {key, "updated_at"} <= visible.keys():
-        _, returned = _get_record(entity, body, output)
-        if not isinstance(returned, Mapping) or returned.get(key) != version.identity:
-            return run.record(tag, False, f"{tag} did not return the stored row and its current version.", path=service_path)
-        for name in sorted((changed & visible.keys()) | {"updated_at"}):
+    if "updated_at" in visible:
+        # The returned version must be usable verbatim by the next conditional write.
+        value = returned.get("updated_at") if isinstance(returned, Mapping) else None
+        try:
+            receipt = RecordVersion.from_request(
+                module.name, [entity.collection], schema["required"], {key: version.identity, EXPECTED_UPDATED_AT: value},
+            )
+        except (ValueError, OverflowError):
+            return run.record(tag, False, f"{tag} returned an unusable record version.", path=service_path)
+        if receipt.stamp != stamp:
+            return run.record(tag, False, f"{tag} returned a stale updated_at for the selected row.", path=service_path)
+    if isinstance(returned, Mapping) and (key in visible or "updated_at" in visible):
+        for name in sorted(changed & visible.keys()):
             if not _stored_field_matches_input(after.get(name), returned.get(name), fields[name], visible[name]):
                 return run.record(tag, False, f"{tag} returned a stale {name} for the selected row.", path=service_path)
     return run.record(tag, True, f"{tag} succeeded and changed the selected record.")

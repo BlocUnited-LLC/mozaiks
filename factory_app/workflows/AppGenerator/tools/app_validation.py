@@ -788,7 +788,7 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
             if service_method is None:
                 continue
             declared_fields = _input_schema_declared_fields(action)
-            keys = action_input_keys(service_method, declared_fields)
+            keys = action_input_keys(service_method, declared_fields, handler=method_node)
             if guarded and reads_record_precondition(service_method, keys):
                 failed_tests.append({
                     "test": "module_service_record_version", "path": service_path,

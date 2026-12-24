@@ -114,6 +114,8 @@ async def test_custom_action_without_canonical_create_requires_explicit_setup(tm
 @pytest.mark.parametrize("defect", [
     "stale", "clock_only", "server_error", "wrong_row", "missing", "lost", "declared_delete", "old_values",
     "ignored_edit", "ignored_required_edit", "fixture_ignored_edit", "fixture_normalized", "normalized", None,
+    "date_stamp", "offset_stamp", "submillisecond", "wrong_id_only", "wrong_nested_id", "valid_id_only",
+    "false_deletion", "wrong_deleted_id", "stale_stamp_only",
 ])
 async def test_observer_uses_each_saved_row_once_with_a_real_edit(tmp_path, monkeypatch, defect):
     files = _bundle()
@@ -136,10 +138,19 @@ async def test_observer_uses_each_saved_row_once_with_a_real_edit(tmp_path, monk
         })
     if defect == "ignored_required_edit":
         module["actions"][-1]["input_schema"]["required"].append("title")
-    if defect in {"lost", "declared_delete"}:
-        flag = "deleted" if defect == "declared_delete" else "ok"
+    receipts = {
+        "lost": {"ok": "boolean"}, "declared_delete": {"deleted": "boolean"},
+        "false_deletion": {"deleted": "boolean"}, "wrong_deleted_id": {"deleted": "boolean", "task_id": "string"},
+        "wrong_id_only": {"task_id": "string"}, "valid_id_only": {"task_id": "string"},
+        "wrong_nested_id": {"task_id": "string"}, "stale_stamp_only": {"updated_at": "string"},
+    }
+    if defect in receipts:
+        props = {name: {"type": kind} for name, kind in receipts[defect].items()}
+        receipt = {"type": "object", "properties": props, "required": list(props)}
+        if defect == "wrong_nested_id":
+            receipt = {"type": "object", "properties": {"item": receipt}, "required": ["item"]}
         for action in module["actions"][-2:]:
-            action["output_schema"] = {"type": "object", "properties": {flag: {"type": "boolean"}}, "required": [flag]}
+            action["output_schema"] = receipt
     module["actions"].append({**module["actions"][-1], "id": "worker_only", "api_surface": "internal"})
     files[MODULE_YAML] = yaml.safe_dump(module)
     _write_files_to_dir(tmp_path, files)
@@ -147,7 +158,11 @@ async def test_observer_uses_each_saved_row_once_with_a_real_edit(tmp_path, monk
     smoke._probe_contracts(run)
     monkeypatch.setattr(smoke, "_crud", AsyncMock())
     monkeypatch.setattr(smoke, "_entitlements", AsyncMock())
-    now = datetime(2026, 1, 1, tzinfo=UTC)
+    if defect == "date_stamp":
+        entity, = smoke._contract_entities(run)
+        smoke._fields(entity)["updated_at"]["type"] = "date"
+        assert smoke._fields(smoke._contract_entities(run)[0])["updated_at"]["type"] == "date"
+    now = datetime(2026, 1, 1, 12, 30, 0, 122000, tzinfo=UTC)
     rows = {}
     titles = set()
     calls = []
@@ -185,17 +200,24 @@ async def test_observer_uses_each_saved_row_once_with_a_real_edit(tmp_path, monk
         output["updated_at"] = rows[key]["updated_at"].replace(tzinfo=UTC).isoformat()
         if defect == "wrong_row":
             output["task_id"] = "different"
-        if defect in {"missing", "lost", "declared_delete"}:
+        if defect == "submillisecond":
+            output["updated_at"] = "2026-01-01T12:30:00.123999Z"
+        if defect == "offset_stamp":
+            output["updated_at"] = "2026-01-01T13:30:00.123000+01:00"
+        if defect in {"missing", "lost", "declared_delete", "wrong_deleted_id"}:
             del rows[key]
-            if defect != "missing":
-                return 200, {flag: True}, "200"
+        if defect in receipts:
+            values = {"deleted": True, "ok": True, "updated_at": now.isoformat(),
+                      "task_id": key if defect == "valid_id_only" else "different"}
+            body = {name: values[name] for name in receipts[defect]}
+            return 200, {"item": body} if defect == "wrong_nested_id" else body, "200"
         return 200, {"item": output}, "200"
 
     monkeypatch.setattr(smoke, "_stored", stored)
     monkeypatch.setattr(run, "_request", request)
     await smoke._exercise_actions(run)
     assert len(titles) == 2
-    assert len(rows) == (0 if defect in {"missing", "lost", "declared_delete"} else 2)
+    assert len(rows) == (0 if defect in {"missing", "lost", "declared_delete", "wrong_deleted_id"} else 2)
     assert [name for name, _ in calls] == ([] if defect == "stale" else ["rename", "sign_off"])
     assert len(set(key for _, key in calls)) == len(calls)
     checks = [row for row in run.outcomes if row.check.startswith("mutation.")]
@@ -204,7 +226,8 @@ async def test_observer_uses_each_saved_row_once_with_a_real_edit(tmp_path, monk
         assert [row.passed for row in checks] == [False, True]
         assert "edit to title" in checks[0].message
     else:
-        assert all(row.passed == (defect in {None, "declared_delete", "normalized", "fixture_normalized"}) for row in checks)
+        good = {None, "declared_delete", "normalized", "fixture_normalized", "date_stamp", "offset_stamp", "valid_id_only"}
+        assert all(row.passed == (defect in good) for row in checks)
 
 
 def test_old_observer_cannot_verify_generated_mutations_with_crud_alone():

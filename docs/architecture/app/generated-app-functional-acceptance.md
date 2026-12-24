@@ -332,6 +332,12 @@ supply a fixture with the actor and prerequisites for a real change.
 
 An HTTP error, unchanged business data, a timestamp that fails to advance,
 or a declared returned row inconsistent with storage blocks acceptance.
+Check the declared record ID and version independently, even when the
+response returns only one. For both managed date and datetime fields, the
+returned version must pass the next write's precondition parser and match
+the stored UTC instant exactly. Rounding a response to MongoDB precision
+could mask a stale write.
+
 A valid no-op on an already reviewed row cannot prove that the action works.
 Use a different setup for that probe and preserve idempotent business rules.
 A deletion must return the declared boolean `deleted` set to `true` and
