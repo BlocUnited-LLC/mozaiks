@@ -9,6 +9,7 @@ import os
 import signal
 import sqlite3
 import sys
+import sysconfig
 from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -590,6 +591,9 @@ def _hold_simulated_smoke(workspace, ready):
 
 @pytest.mark.parametrize("mode", ["term", "kill"])
 def test_spawned_controller_interruption(engine, monkeypatch, tmp_path, capsys, mode):
+    # Spawn copies sys.path. Prior workflow loads can put AppGenerator's
+    # tools/platform ahead of the stdlib platform module used by uuid.
+    monkeypatch.syspath_prepend(sysconfig.get_path("stdlib"))
     _shared_engine(engine, monkeypatch, tmp_path)
     monkeypatch.setenv("MOZAIKS_RUN_DOCKER_RECOVERY_SMOKE", "1")
     monkeypatch.setattr(smoke, "_hold_smoke", _hold_simulated_smoke)
