@@ -19,6 +19,11 @@ The hook matches a digest scoped to the app, user, path, collection and
 key field against those rows. It restores only a unique match. Keep a
 route-controlled selection if it already restores the authorized row.
 
+A page that defaults to the first saved row can call `selectRow(rows[0])`
+synchronously in `useEffect` when the list arrives and there is no selection. The hook
+uses that default only if the saved selection cannot be restored. A user
+click or an explicit clear while the lookup is pending takes precedence.
+
 Drive list reads with stable inputs such as a page number, filter or record
 key. A loader that replaces an object in its own effect dependencies can
 issue another request on every response. The workflow page check rejects
