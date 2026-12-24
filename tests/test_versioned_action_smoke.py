@@ -113,12 +113,27 @@ async def test_custom_action_without_canonical_create_requires_explicit_setup(tm
 @pytest.mark.asyncio
 @pytest.mark.parametrize("defect", [
     "stale", "clock_only", "server_error", "wrong_row", "missing", "lost", "declared_delete", "old_values",
-    "ignored_edit", "ignored_required_edit", "normalized", None,
+    "ignored_edit", "ignored_required_edit", "fixture_ignored_edit", "fixture_normalized", "normalized", None,
 ])
 async def test_observer_uses_each_saved_row_once_with_a_real_edit(tmp_path, monkeypatch, defect):
     files = _bundle()
     module = yaml.safe_load(files[MODULE_YAML])
-    ignores_title = defect in {"ignored_edit", "ignored_required_edit"}
+    ignores_title = defect in {"ignored_edit", "ignored_required_edit", "fixture_ignored_edit"}
+    if defect in {"fixture_ignored_edit", "fixture_normalized"}:
+        files[f"modules/{MODULE}/contracts/fixtures.yaml"] = yaml.safe_dump({
+            "schema_version": SCHEMA_VERSION, "fixtures": [{
+                "action": "rename", "roles": [],
+                "setup": [{"id": "new", "module": MODULE, "action": "create_task", "roles": [], "params": [
+                    {"field": "title", "source": "literal", "value_json": '"First draft"'},
+                    {"field": "status", "source": "literal", "value_json": '"pending"'},
+                ]}],
+                "params": [
+                    {"field": "task_id", "source": "response", "step_id": "new", "response_path": ["item", "task_id"]},
+                    {"field": VERSION, "source": "response", "step_id": "new", "response_path": ["item", "updated_at"]},
+                    {"field": "title", "source": "literal", "value_json": '"Second draft"'},
+                ],
+            }],
+        })
     if defect == "ignored_required_edit":
         module["actions"][-1]["input_schema"]["required"].append("title")
     if defect in {"lost", "declared_delete"}:
@@ -152,6 +167,8 @@ async def test_observer_uses_each_saved_row_once_with_a_real_edit(tmp_path, monk
         assert params[VERSION] == now.isoformat()
         if action == "rename":
             assert params["title"] != rows[key]["title"]
+            if defect in {"fixture_ignored_edit", "fixture_normalized"}:
+                assert params["title"] == "Second draft"
         else:
             assert action == "sign_off" and set(params) == {"task_id", VERSION}
         if defect == "server_error":
@@ -159,7 +176,7 @@ async def test_observer_uses_each_saved_row_once_with_a_real_edit(tmp_path, monk
         previous = dict(rows[key])
         if ignores_title and action == "rename":
             rows[key]["status"] = "completed"
-        elif defect == "normalized" and action == "rename":
+        elif defect in {"normalized", "fixture_normalized"} and action == "rename":
             rows[key]["title"] = params["title"].upper()
         elif defect != "clock_only":
             rows[key].update({"title": params["title"]} if action == "rename" else {"status": "completed"})
@@ -187,7 +204,7 @@ async def test_observer_uses_each_saved_row_once_with_a_real_edit(tmp_path, monk
         assert [row.passed for row in checks] == [False, True]
         assert "edit to title" in checks[0].message
     else:
-        assert all(row.passed == (defect in {None, "declared_delete", "normalized"}) for row in checks)
+        assert all(row.passed == (defect in {None, "declared_delete", "normalized", "fixture_normalized"}) for row in checks)
 
 
 def test_old_observer_cannot_verify_generated_mutations_with_crud_alone():

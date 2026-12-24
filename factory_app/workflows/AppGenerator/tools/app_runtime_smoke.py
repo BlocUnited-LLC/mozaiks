@@ -2694,9 +2694,15 @@ async def _versioned_action(
     changed = {name for name in business_fields if before.get(name) != after.get(name)}
     if not changed or not isinstance(stamp, datetime) or stamp <= version.stamp:
         return run.record(tag, False, f"{tag} returned {status} without a stored change and newer version.", path=service_path)
-    # The field selected for the probe must change. The service may normalize its value.
-    if field_name and field_name not in changed:
-        return run.record(tag, False, f"{tag} did not persist the edit to {field_name}.", path=service_path)
+    # A fixture may supply the edit instead of the synthetic probe. An unrelated
+    # side effect cannot prove it, but allow services to normalize their inputs.
+    inputs = _properties(schema)
+    edits = {field_name} if field_name else {
+        name for name in business_fields & params.keys() & inputs.keys()
+        if not _stored_field_matches_input(before.get(name), params[name], fields[name], inputs[name])
+    }
+    if edits and edits.isdisjoint(changed):
+        return run.record(tag, False, f"{tag} did not persist the edit to {', '.join(sorted(edits))}.", path=service_path)
     if {key, "updated_at"} <= visible.keys():
         _, returned = _get_record(entity, body, output)
         if not isinstance(returned, Mapping) or returned.get(key) != version.identity:
