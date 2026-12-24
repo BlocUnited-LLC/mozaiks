@@ -63,6 +63,7 @@ param(
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . "$ScriptDir/validator-image.ps1"
+Assert-DockerTestPreflight
 . "$ScriptDir/listening-ports.ps1"
 
 $_pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
