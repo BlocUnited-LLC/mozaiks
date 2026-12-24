@@ -120,6 +120,22 @@ const PAGES = {
     </script>`,
 };
 
+// Controls rendered 400 ms after load, as a page that mounts and then loads its plans: a reset
+// must wait for them rather than report them as changed.
+PAGES.late = `
+    <main id="late"></main>
+    <script>
+      setTimeout(() => {
+        const main = document.getElementById('late');
+        main.innerHTML = '<a href="/signup">Start free</a> <button id="late-notice">Ask about Team</button>';
+        document.getElementById('late-notice').onclick = () => {
+          const s = document.createElement('p');
+          s.setAttribute('role', 'status'); s.tabIndex = -1; s.textContent = 'We will be in touch.';
+          main.appendChild(s); s.focus();
+        };
+      }, 400);
+    </script>`;
+
 async function withPage(t, name) {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
@@ -150,6 +166,15 @@ test('every control on a well-built plan page answers: link, dialog, status, dis
   });
   assert.deepEqual(report.skipped, [{ name: 'Current plan', index: 5, why: 'disabled: This is your current plan.' }]);
   assert.equal(page.url(), `${origin}/good`);
+});
+
+test('controls that render after a reset are waited for, not reported as changed', async (t) => {
+  const page = await withPage(t, 'late');
+  const report = await assertEveryControlAnswers(page, { root: 'main' });
+  assert.deepEqual(Object.fromEntries(report.answered.map((item) => [item.name, item.answer])), {
+    'Start free': 'navigation',
+    'Ask about Team': 'status',
+  });
 });
 
 test('a dead plan button fails the harness', async (t) => {

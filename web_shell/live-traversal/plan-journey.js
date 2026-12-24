@@ -63,11 +63,27 @@ export async function assertEveryControlAnswers(page, {
     await injectProbe(page);
   };
 
+  // A page may still be rendering after a reset (a mount that loads its data):
+  // the first view is read once the network is quiet and two non-empty reads
+  // 250 ms apart agree, or `settle` ms pass, so no control is left out.
+  const readSettled = async () => {
+    const deadline = Date.now() + settle;
+    await page.waitForLoadState('networkidle', { timeout: settle }).catch(() => {});
+    let previous = await readProbe(page, 'list', root);
+    for (;;) {
+      await page.waitForTimeout(250);
+      const current = await readProbe(page, 'list', root);
+      const steady = current.length > 0 && JSON.stringify(current) === JSON.stringify(previous);
+      if (steady || Date.now() >= deadline) return current;
+      previous = current;
+    }
+  };
+
   // Tab states: the initial view, then each tab that is not selected at start.
   // Tabs and controls are identified by position, never by label, so two
   // controls with the same text are checked separately.
   await restart();
-  const initial = await readProbe(page, 'list', root);
+  const initial = await readSettled();
   const tabs = initial.filter((item) => item.kind === 'tab' && !item.selected && !item.disabled);
 
   const answered = [];
@@ -75,12 +91,22 @@ export async function assertEveryControlAnswers(page, {
   const failures = [];
   const describe = (item, tab) => `"${item.name}" (control ${item.index}${tab ? `, tab "${tab.name}"` : ''})`;
   const same = (a, b) => a && b && a.index === b.index && a.name === b.name && a.kind === b.kind;
+  // After a reset the wanted control is read for until it is there again, or
+  // `settle` ms pass; only then has it changed between resets.
+  const findAfterReset = async (wanted) => {
+    const deadline = Date.now() + settle;
+    for (;;) {
+      const found = (await readProbe(page, 'list', root)).find((item) => same(item, wanted));
+      if (found || Date.now() >= deadline) return found;
+      await page.waitForTimeout(100);
+    }
+  };
 
   // Reset, open the tab state and return the current control list.
   const visit = async (tab) => {
     await restart();
     if (tab) {
-      const current = (await readProbe(page, 'list', root)).find((item) => same(item, tab));
+      const current = await findAfterReset(tab);
       if (!current) throw new Error(`Tab "${tab.name}" changed between resets`);
       await page.locator(`[data-mozaiks-control="${current.index}"]`).click({ timeout: 5000 });
     }
@@ -102,7 +128,8 @@ export async function assertEveryControlAnswers(page, {
         else skipped.push({ name: item.name, index: item.index, why: `disabled: ${item.reason}` });
         continue;
       }
-      const target = (await visit(tab)).find((candidate) => same(candidate, item));
+      await visit(tab);
+      const target = await findAfterReset(item);
       if (!target) {
         failures.push(`${describe(item, tab)} changed between resets`);
         continue;
@@ -115,7 +142,8 @@ export async function assertEveryControlAnswers(page, {
 
   // Every selectable tab must answer in place too.
   for (const tab of tabs) {
-    const target = (await visit(null)).find((item) => same(item, tab));
+    await visit(null);
+    const target = await findAfterReset(tab);
     const result = target ? await clickAndClassify(page, target, { timeout, settle }) : { reason: 'tab missing' };
     if (result.answer) answered.push({ name: tab.name, index: tab.index, tab: null, answer: result.answer });
     else failures.push(`tab ${describe(tab, null)} did not answer: ${result.reason}`);
