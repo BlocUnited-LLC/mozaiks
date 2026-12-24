@@ -413,27 +413,40 @@ async def control_answers(
     """Click every enabled control under ``root`` on ``url``; each must answer visibly (see below)."""
     # The page's requests in flight. Playwright's networkidle is a load state reached once per
     # navigation, so it never sees a request that a later click (a tab loading its panel) starts.
-    inflight: set[int] = set()  # by identity: a request object need not be hashable
+    net = _Network()
 
     def on_request(request: Any) -> None:
-        inflight.add(id(request))
+        net.inflight.add(id(request))  # by identity: a request object need not be hashable
+        net.changed_at = monotonic_ns()
 
     def on_done(request: Any) -> None:
-        inflight.discard(id(request))
+        net.inflight.discard(id(request))
+        net.changed_at = monotonic_ns()
 
     page.on("request", on_request)
     page.on("requestfinished", on_done)
     page.on("requestfailed", on_done)
     try:
-        return await _control_answers(page, url, inflight, root=root, timeout_ms=timeout_ms, settle_ms=settle_ms)
+        return await _control_answers(page, url, net, root=root, timeout_ms=timeout_ms, settle_ms=settle_ms)
     finally:
         page.remove_listener("request", on_request)
         page.remove_listener("requestfinished", on_done)
         page.remove_listener("requestfailed", on_done)
 
 
+class _Network:
+    """The page's requests in flight, and when one last started or ended."""
+
+    def __init__(self) -> None:
+        self.inflight: set[int] = set()
+        self.changed_at = monotonic_ns()
+
+    def quiet(self) -> bool:
+        return not self.inflight and monotonic_ns() - self.changed_at >= _NETWORK_QUIET_MS * 1_000_000
+
+
 async def _control_answers(
-    page: Any, url: str, inflight: set[int], *, root: str, timeout_ms: int, settle_ms: int,
+    page: Any, url: str, net: _Network, *, root: str, timeout_ms: int, settle_ms: int,
 ) -> dict[str, Any]:
     """Click every enabled control under ``root`` on ``url``; each must answer visibly.
 
@@ -445,8 +458,12 @@ async def _control_answers(
     target_path = urlsplit(url).path
 
     async def restart() -> bool:
-        inflight.clear()  # a reset abandons the previous page's requests
-        await page.goto(url, wait_until="networkidle")
+        net.inflight.clear()  # a reset abandons the previous page's requests
+        net.changed_at = monotonic_ns()
+        # Not "networkidle": a long-running request would hold the navigation to Playwright's own
+        # timeout. The network is waited for below, at most 3 s, before a redirect is judged.
+        await page.goto(url, wait_until="domcontentloaded")
+        await network_quiet(min(max(settle_ms, 0), 3000))
         if urlsplit(page.url).path != target_path:
             return False
         await page.evaluate(probe)
@@ -459,32 +476,28 @@ async def _control_answers(
         return max((deadline - monotonic_ns()) // 1_000_000, 0)
 
     async def network_quiet(limit_ms: int) -> None:
-        # No request in flight for _NETWORK_QUIET_MS, or limit_ms passes (a page never quiet).
+        # No request in flight, and none started or ended, for _NETWORK_QUIET_MS; or limit_ms passes.
         until = monotonic_ns() + limit_ms * 1_000_000
-        quiet_since: int | None = None
-        while monotonic_ns() < until:
-            now = monotonic_ns()
-            if inflight:
-                quiet_since = None
-            elif quiet_since is None:
-                quiet_since = now
-            elif now - quiet_since >= _NETWORK_QUIET_MS * 1_000_000:
-                return
+        while not net.quiet() and monotonic_ns() < until:
             await page.wait_for_timeout(50)
 
     async def settled(until: int | None = None) -> list[dict[str, Any]]:
-        # A state is read once no request is in flight (at most 3 s: a tab may start its own) and
-        # nothing in the document changed for _CONTROL_QUIET_MS (the probe's quiet()), all within
-        # settle_ms (or by ``until``); a state with no control yet keeps waiting until then.
+        # A state is read once, at the moment of reading, no request has been in flight for
+        # _NETWORK_QUIET_MS and nothing in the document changed for _CONTROL_QUIET_MS (the probe's
+        # quiet()); a request started while the document settled sends the read round again. The
+        # network is waited for at most 3 s in all, everything within settle_ms (or by ``until``);
+        # a state with no control yet keeps waiting until then.
         deadline = until if until is not None else monotonic_ns() + max(settle_ms, 0) * 1_000_000
-        network_left = min(left_ms(deadline), 3000)
-        if network_left:
-            await network_quiet(network_left)
+        network_cap = monotonic_ns() + min(left_ms(deadline), 3000) * 1_000_000
         while True:
+            while not net.quiet() and monotonic_ns() < network_cap:
+                await page.wait_for_timeout(50)
             left = left_ms(deadline)
             if left:
                 await page.evaluate("([q, c]) => globalThis.__mozaiksControlProbe.quiet(q, c)",
                                     [min(_CONTROL_QUIET_MS, left), left])
+            if not net.quiet() and monotonic_ns() < network_cap and left_ms(deadline):
+                continue
             listed = await controls()
             if listed or not left_ms(deadline):
                 return listed

@@ -241,6 +241,36 @@ async def test_a_request_a_tab_starts_is_waited_for_before_its_panel_is_read():
     assert {"tab": 1, "index": 2, "kind": "control", "reason": "focus stayed on the control"} in result["failures"]
 
 
+async def test_a_request_started_while_the_page_settles_is_waited_for():
+    # The panel starts its request only while the document is settling (after the network looked
+    # quiet); its dead button appears once that request ends. Both must be quiet when it is read.
+    class _LateRequest(_Page):
+        async def goto(self, url: str, wait_until: str) -> None:
+            self.started, self.pending, self.ticks = False, None, 0
+            await super().goto(url, wait_until)
+
+        async def evaluate(self, expression: str, arg: Any = None) -> Any:
+            if "__mozaiksControlProbe.quiet" in expression and not self.started:
+                self.started, self.pending, self.finish_at = True, object(), self.ticks + 5
+                for listener in list(self.listeners["request"]):
+                    listener(self.pending)
+                return True
+            if "__mozaiksControlProbe.list" in expression and self.pending is not None:
+                return [dict(control) for control in self.controls[:1]]
+            return await super().evaluate(expression, arg)
+
+        async def wait_for_timeout(self, ms: int) -> None:
+            self.ticks += 1
+            if self.pending is not None and self.ticks >= self.finish_at:
+                request, self.pending = self.pending, None
+                for listener in list(self.listeners["requestfinished"]):
+                    listener(request)
+
+    page = _LateRequest([_control(0, "Start free"), _control(1, "Choose Pro")], {0: "navigate", 1: "dead"})
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=2000)
+    assert {"tab": None, "index": 1, "kind": "control", "reason": "focus stayed on the control"} in result["failures"]
+
+
 async def test_a_redirected_route_is_unavailable_not_passed():
     page = _Page([_control(0, "Sign in")], {0: "panel"}, redirect=True)
     assert await journeys.control_answers(page, URL) == {"status": "unavailable", "reason": "the route redirected"}

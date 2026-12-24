@@ -60,14 +60,14 @@ async function readProbe(page, fn, ...args) {
 export async function assertEveryControlAnswers(page, options = {}) {
   // The page's requests in flight. Playwright's networkidle is a load state reached once per
   // navigation, so it never sees a request that a later click (a tab loading its panel) starts.
-  const inflight = new Set();
-  const onRequest = (request) => inflight.add(request);
-  const onDone = (request) => inflight.delete(request);
+  const net = { inflight: new Set(), changedAt: Date.now() };
+  const onRequest = (request) => { net.inflight.add(request); net.changedAt = Date.now(); };
+  const onDone = (request) => { net.inflight.delete(request); net.changedAt = Date.now(); };
   page.on('request', onRequest);
   page.on('requestfinished', onDone);
   page.on('requestfailed', onDone);
   try {
-    return await checkEveryControl(page, inflight, options);
+    return await checkEveryControl(page, net, options);
   } finally {
     page.off('request', onRequest);
     page.off('requestfinished', onDone);
@@ -75,7 +75,7 @@ export async function assertEveryControlAnswers(page, options = {}) {
   }
 }
 
-async function checkEveryControl(page, inflight, {
+async function checkEveryControl(page, net, {
   root = 'main',
   timeout = 1500,
   settle = 10000,
@@ -85,37 +85,32 @@ async function checkEveryControl(page, inflight, {
 } = {}) {
   const startUrl = page.url();
   const restart = async () => {
-    inflight.clear(); // a reset abandons the previous page's requests
+    net.inflight.clear(); // a reset abandons the previous page's requests
+    net.changedAt = Date.now();
     if (reset) await reset(page);
     else await page.goto(startUrl, { waitUntil: 'domcontentloaded' });
     if (prepare) await prepare(page);
     await injectProbe(page);
   };
 
-  // No request in flight for NETWORK_QUIET_MS, or `limitMs` passes (a page that
-  // never goes quiet).
-  const networkQuiet = async (limitMs) => {
-    const until = Date.now() + limitMs;
-    let quietSince = null;
-    while (Date.now() < until) {
-      if (inflight.size) quietSince = null;
-      else if (quietSince === null) quietSince = Date.now();
-      else if (Date.now() - quietSince >= NETWORK_QUIET_MS) return;
-      await page.waitForTimeout(50);
-    }
-  };
+  // No request in flight, and none started or ended, for NETWORK_QUIET_MS.
+  const networkQuiet = () => net.inflight.size === 0 && Date.now() - net.changedAt >= NETWORK_QUIET_MS;
 
-  // A state's controls are read once it has settled: no request in flight (at
-  // most 3 s, for pages that never go quiet) and nothing in the document has
-  // changed for QUIET_MS (the probe's quiet()), all within `settle` ms (or by
-  // `until`). A state with no control yet keeps waiting until then.
+  // A state's controls are read once it has settled: at the moment of reading,
+  // no request has been in flight for NETWORK_QUIET_MS and nothing in the
+  // document has changed for QUIET_MS (the probe's quiet()). A request that
+  // starts while the document settles sends the read round again. The network
+  // is waited for at most 3 s in all (pages that never go quiet), everything
+  // within `settle` ms (or by `until`). A state with no control yet keeps
+  // waiting until then.
   const readSettled = async (until) => {
     const deadline = until ?? Date.now() + Math.max(settle, 0);
-    const networkLeft = Math.min(deadline - Date.now(), 3000);
-    if (networkLeft > 0) await networkQuiet(networkLeft);
+    const networkCap = Date.now() + Math.max(Math.min(deadline - Date.now(), 3000), 0);
     for (;;) {
+      while (!networkQuiet() && Date.now() < networkCap) await page.waitForTimeout(50);
       const left = deadline - Date.now();
       if (left > 0) await readProbe(page, 'quiet', Math.min(QUIET_MS, left), left);
+      if (!networkQuiet() && Date.now() < networkCap && Date.now() < deadline) continue;
       const current = await readProbe(page, 'list', root);
       if (current.length || Date.now() >= deadline) return current;
       await page.waitForTimeout(100);

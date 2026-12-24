@@ -162,6 +162,29 @@ PAGES.tabFetch = `
       };
     </script>`;
 
+// A tab that starts its panel's request 700 ms after selection, once the network has looked quiet;
+// the dead button arrives with the answer. Both must be quiet when the panel is read.
+PAGES.tabLateFetch = `
+    <main>
+      <div role="tablist">
+        <button role="tab" id="a" aria-selected="true" aria-controls="pa">Apps</button>
+        <button role="tab" id="b" aria-selected="false" aria-controls="pb">AI</button>
+      </div>
+      <div id="pa" role="tabpanel"><a href="/signup">Start free</a></div>
+      <div id="pb" role="tabpanel" hidden></div>
+    </main>
+    <script>
+      const a = document.getElementById('a'), b = document.getElementById('b');
+      const pa = document.getElementById('pa'), pb = document.getElementById('pb');
+      a.onclick = () => { a.setAttribute('aria-selected', 'true'); b.setAttribute('aria-selected', 'false'); pa.hidden = false; pb.hidden = true; };
+      b.onclick = () => {
+        b.setAttribute('aria-selected', 'true'); a.setAttribute('aria-selected', 'false'); pb.hidden = false; pa.hidden = true;
+        setTimeout(() => {
+          fetch('/slow').then(() => { pb.innerHTML = '<button>Extra AI usage</button>'; });
+        }, 700);
+      };
+    </script>`;
+
 // Two working "Choose plan" placeholders render at once; 800 ms later the first is replaced by a
 // dead one with the same label. The placeholder must never be clicked for it.
 PAGES.placeholder = `
@@ -292,6 +315,12 @@ test('a root that never mounted fails instead of checking the rest of the page',
 
 test('a tab panel that loads its data with a request is read once the request has answered', async (t) => {
   const page = await withPage(t, 'tabFetch');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main' }),
+    /"Extra AI usage" \(control \d+, tab "AI"\) did not answer/);
+});
+
+test('a request a tab starts while its panel settles is waited for', async (t) => {
+  const page = await withPage(t, 'tabLateFetch');
   await assert.rejects(assertEveryControlAnswers(page, { root: 'main' }),
     /"Extra AI usage" \(control \d+, tab "AI"\) did not answer/);
 });
