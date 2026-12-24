@@ -45,6 +45,7 @@ Set-Location $RepoRoot
 
 . "$PSScriptRoot/dev-path-selection.ps1"
 . "$PSScriptRoot/validator-image.ps1"
+Assert-DockerTestPreflight
 . "$PSScriptRoot/listening-ports.ps1"
 
 $appSelection = Set-DevAppSelection -RepoRoot $RepoRoot -SurfaceName "backend" -PlatformPath $PlatformPath -AppWorkspacePath $AppWorkspacePath
