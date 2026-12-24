@@ -136,6 +136,8 @@ PAGES.late = `
       }, 400);
     </script>`;
 
+PAGES.empty = '<main><p>Plans are loading.</p></main>';
+
 async function withPage(t, name) {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
@@ -175,6 +177,11 @@ test('controls that render after a reset are waited for, not reported as changed
     'Start free': 'navigation',
     'Ask about Team': 'status',
   });
+});
+
+test('a page with no control fails rather than passing with nothing checked', async (t) => {
+  const page = await withPage(t, 'empty');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', settle: 600 }), /no control found under main/);
 });
 
 test('a dead plan button fails the harness', async (t) => {

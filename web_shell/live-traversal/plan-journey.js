@@ -64,11 +64,12 @@ export async function assertEveryControlAnswers(page, {
   };
 
   // A page may still be rendering after a reset (a mount that loads its data):
-  // the first view is read once the network is quiet and two non-empty reads
-  // 250 ms apart agree, or `settle` ms pass, so no control is left out.
+  // a state's controls are read once the network is quiet (at most 3 s, for
+  // pages that never go quiet) and two non-empty reads 250 ms apart agree, or
+  // `settle` ms pass, so no control is left out.
   const readSettled = async () => {
+    await page.waitForLoadState('networkidle', { timeout: Math.min(settle, 3000) }).catch(() => {});
     const deadline = Date.now() + settle;
-    await page.waitForLoadState('networkidle', { timeout: settle }).catch(() => {});
     let previous = await readProbe(page, 'list', root);
     for (;;) {
       await page.waitForTimeout(250);
@@ -84,6 +85,12 @@ export async function assertEveryControlAnswers(page, {
   // controls with the same text are checked separately.
   await restart();
   const initial = await readSettled();
+  if (!initial.length) {
+    const error = new Error(`Controls that did not answer visibly:
+- no control found under ${root}`);
+    error.failures = [`no control found under ${root}`];
+    throw error;
+  }
   const tabs = initial.filter((item) => item.kind === 'tab' && !item.selected && !item.disabled);
 
   const answered = [];
@@ -102,7 +109,7 @@ export async function assertEveryControlAnswers(page, {
     }
   };
 
-  // Reset, open the tab state and return the current control list.
+  // Reset and open the tab state (each click starts from a fresh page).
   const visit = async (tab) => {
     await restart();
     if (tab) {
@@ -110,11 +117,16 @@ export async function assertEveryControlAnswers(page, {
       if (!current) throw new Error(`Tab "${tab.name}" changed between resets`);
       await page.locator(`[data-mozaiks-control="${current.index}"]`).click({ timeout: 5000 });
     }
-    return readProbe(page, 'list', root);
   };
 
   for (const tab of [null, ...tabs]) {
-    const controls = await visit(tab);
+    // The controls to check: the settled first view, or the tab state once it
+    // has settled after its tab was clicked.
+    let controls = initial;
+    if (tab) {
+      await visit(tab);
+      controls = await readSettled();
+    }
     for (const item of controls) {
       if (item.kind === 'tab') continue; // Tabs answer in the loop below.
       // Controls outside the tab panels were covered in the initial view.
