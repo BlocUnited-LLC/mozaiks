@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import json
 import logging
@@ -404,10 +403,37 @@ async def _click_and_classify(page: Any, index: int, *, timeout_ms: int, settle_
 
 # How long a page must stay unchanged to count as rendered (the probe's quiet()).
 _CONTROL_QUIET_MS = 1000
+# How long no request may be in flight for the network to count as quiet.
+_NETWORK_QUIET_MS = 500
 
 
 async def control_answers(
     page: Any, url: str, *, root: str = _CONTROL_ROOT, timeout_ms: int = 1500, settle_ms: int = 10000,
+) -> dict[str, Any]:
+    """Click every enabled control under ``root`` on ``url``; each must answer visibly (see below)."""
+    # The page's requests in flight. Playwright's networkidle is a load state reached once per
+    # navigation, so it never sees a request that a later click (a tab loading its panel) starts.
+    inflight: set[int] = set()  # by identity: a request object need not be hashable
+
+    def on_request(request: Any) -> None:
+        inflight.add(id(request))
+
+    def on_done(request: Any) -> None:
+        inflight.discard(id(request))
+
+    page.on("request", on_request)
+    page.on("requestfinished", on_done)
+    page.on("requestfailed", on_done)
+    try:
+        return await _control_answers(page, url, inflight, root=root, timeout_ms=timeout_ms, settle_ms=settle_ms)
+    finally:
+        page.remove_listener("request", on_request)
+        page.remove_listener("requestfinished", on_done)
+        page.remove_listener("requestfailed", on_done)
+
+
+async def _control_answers(
+    page: Any, url: str, inflight: set[int], *, root: str, timeout_ms: int, settle_ms: int,
 ) -> dict[str, Any]:
     """Click every enabled control under ``root`` on ``url``; each must answer visibly.
 
@@ -419,6 +445,7 @@ async def control_answers(
     target_path = urlsplit(url).path
 
     async def restart() -> bool:
+        inflight.clear()  # a reset abandons the previous page's requests
         await page.goto(url, wait_until="networkidle")
         if urlsplit(page.url).path != target_path:
             return False
@@ -431,14 +458,28 @@ async def control_answers(
     def left_ms(deadline: int) -> int:
         return max((deadline - monotonic_ns()) // 1_000_000, 0)
 
-    async def settled() -> list[dict[str, Any]]:
-        # A state is read once the network is quiet (at most 3 s: a tab may start its own request)
-        # and nothing in the document changed for _CONTROL_QUIET_MS (the probe's quiet()), within
-        # settle_ms; a state with no control yet keeps waiting until then.
-        if settle_ms > 0:
-            with contextlib.suppress(Exception):
-                await page.wait_for_load_state("networkidle", timeout=min(settle_ms, 3000))
-        deadline = monotonic_ns() + max(settle_ms, 0) * 1_000_000
+    async def network_quiet(limit_ms: int) -> None:
+        # No request in flight for _NETWORK_QUIET_MS, or limit_ms passes (a page never quiet).
+        until = monotonic_ns() + limit_ms * 1_000_000
+        quiet_since: int | None = None
+        while monotonic_ns() < until:
+            now = monotonic_ns()
+            if inflight:
+                quiet_since = None
+            elif quiet_since is None:
+                quiet_since = now
+            elif now - quiet_since >= _NETWORK_QUIET_MS * 1_000_000:
+                return
+            await page.wait_for_timeout(50)
+
+    async def settled(until: int | None = None) -> list[dict[str, Any]]:
+        # A state is read once no request is in flight (at most 3 s: a tab may start its own) and
+        # nothing in the document changed for _CONTROL_QUIET_MS (the probe's quiet()), all within
+        # settle_ms (or by ``until``); a state with no control yet keeps waiting until then.
+        deadline = until if until is not None else monotonic_ns() + max(settle_ms, 0) * 1_000_000
+        network_left = min(left_ms(deadline), 3000)
+        if network_left:
+            await network_quiet(network_left)
         while True:
             left = left_ms(deadline)
             if left:
@@ -464,14 +505,14 @@ async def control_answers(
         # lends one control's position to another.
         want = shape(state)
         deadline = monotonic_ns() + max(settle_ms, 0) * 1_000_000
-        listed = await settled()
         while True:
+            # Every snapshot taken is itself settled, so a placeholder briefly in the right shape
+            # is never accepted.
+            listed = await settled(deadline)
             if shape(listed) == want:
                 return next((c for c in listed if same(c, wanted)), None)
             if not left_ms(deadline):
                 return None
-            await page.wait_for_timeout(100)
-            listed = await controls()
 
     unavailable = {"status": "unavailable", "reason": "the route redirected"}
     if not await restart():

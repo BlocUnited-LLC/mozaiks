@@ -21,6 +21,8 @@ async function injectProbe(page) {
 
 // How long a page must stay unchanged to count as rendered (see readSettled).
 const QUIET_MS = 1000;
+// How long no request may be in flight for the network to count as quiet.
+const NETWORK_QUIET_MS = 500;
 
 function sleep(page, ms) {
   return page.waitForTimeout(ms);
@@ -55,7 +57,25 @@ async function readProbe(page, fn, ...args) {
  * Throws an Error listing every control that did not answer (error.failures).
  * Resolves to { root, answered: [{ name, index, tab, answer }], skipped: [{ name, index, why }] }.
  */
-export async function assertEveryControlAnswers(page, {
+export async function assertEveryControlAnswers(page, options = {}) {
+  // The page's requests in flight. Playwright's networkidle is a load state reached once per
+  // navigation, so it never sees a request that a later click (a tab loading its panel) starts.
+  const inflight = new Set();
+  const onRequest = (request) => inflight.add(request);
+  const onDone = (request) => inflight.delete(request);
+  page.on('request', onRequest);
+  page.on('requestfinished', onDone);
+  page.on('requestfailed', onDone);
+  try {
+    return await checkEveryControl(page, inflight, options);
+  } finally {
+    page.off('request', onRequest);
+    page.off('requestfinished', onDone);
+    page.off('requestfailed', onDone);
+  }
+}
+
+async function checkEveryControl(page, inflight, {
   root = 'main',
   timeout = 1500,
   settle = 10000,
@@ -65,22 +85,34 @@ export async function assertEveryControlAnswers(page, {
 } = {}) {
   const startUrl = page.url();
   const restart = async () => {
+    inflight.clear(); // a reset abandons the previous page's requests
     if (reset) await reset(page);
     else await page.goto(startUrl, { waitUntil: 'domcontentloaded' });
     if (prepare) await prepare(page);
     await injectProbe(page);
   };
 
-  // A state's controls are read once it has settled: the network is quiet (at
-  // most 3 s, for pages that never go quiet) and nothing in the document has
-  // changed for QUIET_MS (the probe's quiet()), within `settle` ms. A state with
-  // no control yet keeps waiting until `settle` runs out.
-  const readSettled = async () => {
-    const limit = Math.max(settle, 0);
-    if (limit > 0) {
-      await page.waitForLoadState('networkidle', { timeout: Math.min(limit, 3000) }).catch(() => {});
+  // No request in flight for NETWORK_QUIET_MS, or `limitMs` passes (a page that
+  // never goes quiet).
+  const networkQuiet = async (limitMs) => {
+    const until = Date.now() + limitMs;
+    let quietSince = null;
+    while (Date.now() < until) {
+      if (inflight.size) quietSince = null;
+      else if (quietSince === null) quietSince = Date.now();
+      else if (Date.now() - quietSince >= NETWORK_QUIET_MS) return;
+      await page.waitForTimeout(50);
     }
-    const deadline = Date.now() + limit;
+  };
+
+  // A state's controls are read once it has settled: no request in flight (at
+  // most 3 s, for pages that never go quiet) and nothing in the document has
+  // changed for QUIET_MS (the probe's quiet()), all within `settle` ms (or by
+  // `until`). A state with no control yet keeps waiting until then.
+  const readSettled = async (until) => {
+    const deadline = until ?? Date.now() + Math.max(settle, 0);
+    const networkLeft = Math.min(deadline - Date.now(), 3000);
+    if (networkLeft > 0) await networkQuiet(networkLeft);
     for (;;) {
       const left = deadline - Date.now();
       if (left > 0) await readProbe(page, 'quiet', Math.min(QUIET_MS, left), left);
@@ -116,12 +148,12 @@ export async function assertEveryControlAnswers(page, {
   const findAfterReset = async (state, wanted) => {
     const want = shapeOf(state);
     const deadline = Date.now() + Math.max(settle, 0);
-    let current = await readSettled();
     for (;;) {
+      // Every snapshot taken is itself settled, so a placeholder briefly in the
+      // right shape is never accepted.
+      const current = await readSettled(deadline);
       if (shapeOf(current) === want) return current.find((item) => same(item, wanted));
       if (Date.now() >= deadline) return undefined;
-      await page.waitForTimeout(100);
-      current = await readProbe(page, 'list', root);
     }
   };
 

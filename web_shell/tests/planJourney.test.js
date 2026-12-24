@@ -141,6 +141,27 @@ PAGES.empty = '<main><p>Plans are loading.</p></main>';
 // The page's main never mounts; only the header link works. It must not pass through the header.
 PAGES.noMain = '<header><a href="/signup">Sign up</a></header><div id="app"></div>';
 
+// A tab whose panel loads its data with a request: the dead button appears only once the request
+// answers (1.5 s), longer than the document stays quiet. It must still be found.
+PAGES.tabFetch = `
+    <main>
+      <div role="tablist">
+        <button role="tab" id="a" aria-selected="true" aria-controls="pa">Apps</button>
+        <button role="tab" id="b" aria-selected="false" aria-controls="pb">AI</button>
+      </div>
+      <div id="pa" role="tabpanel"><a href="/signup">Start free</a></div>
+      <div id="pb" role="tabpanel" hidden></div>
+    </main>
+    <script>
+      const a = document.getElementById('a'), b = document.getElementById('b');
+      const pa = document.getElementById('pa'), pb = document.getElementById('pb');
+      a.onclick = () => { a.setAttribute('aria-selected', 'true'); b.setAttribute('aria-selected', 'false'); pa.hidden = false; pb.hidden = true; };
+      b.onclick = () => {
+        b.setAttribute('aria-selected', 'true'); a.setAttribute('aria-selected', 'false'); pb.hidden = false; pa.hidden = true;
+        fetch('/slow').then(() => { pb.innerHTML = '<button>Extra AI usage</button>'; });
+      };
+    </script>`;
+
 // Two working "Choose plan" placeholders render at once; 800 ms later the first is replaced by a
 // dead one with the same label. The placeholder must never be clicked for it.
 PAGES.placeholder = `
@@ -202,6 +223,12 @@ async function withPage(t, name) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   await page.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname === '/slow') {
+      // A panel's data, answered after 1.5 s with no change to the page meanwhile.
+      await new Promise((resolve) => { setTimeout(resolve, 1500); });
+      await route.fulfill({ json: { ok: true } });
+      return;
+    }
     if (url.pathname === '/signup') {
       await route.fulfill({ contentType: 'text/html', body: '<main><h1>Sign up</h1></main>' });
       return;
@@ -261,6 +288,12 @@ test('a control still rendering never lends its position to another with the sam
 test('a root that never mounted fails instead of checking the rest of the page', async (t) => {
   const page = await withPage(t, 'noMain');
   await assert.rejects(assertEveryControlAnswers(page, { root: 'main', settle: 600 }), /no control found under main/);
+});
+
+test('a tab panel that loads its data with a request is read once the request has answered', async (t) => {
+  const page = await withPage(t, 'tabFetch');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main' }),
+    /"Extra AI usage" \(control \d+, tab "AI"\) did not answer/);
 });
 
 test('a placeholder replaced later by a dead control with the same label is not clicked for it', async (t) => {

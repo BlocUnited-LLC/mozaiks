@@ -20,6 +20,12 @@ from factory_app.workflows.AppGenerator.tools import journey_validation as journ
 URL = browser._ORIGIN + "/pricing"
 
 
+@pytest.fixture(autouse=True)
+def _no_real_quiet_windows(monkeypatch):
+    # The scripted page has no clock; the quiet windows only make these tests spin.
+    monkeypatch.setattr(journeys, "_NETWORK_QUIET_MS", 0, raising=False)
+
+
 class _Locator:
     def __init__(self, page: _Page, index: int) -> None:
         self.page, self.index = page, index
@@ -48,7 +54,7 @@ class _Page:
         self.click_stages: list[int] = []
         self.url = "about:blank"
         self.main_frame = object()
-        self.listeners: dict[str, list[Any]] = {"request": [], "popup": []}
+        self.listeners: dict[str, list[Any]] = {"request": [], "popup": [], "requestfinished": [], "requestfailed": []}
         self.clicks: list[int] = []
         self.polls: dict[int, int] = {}
         self.probe_loaded = 0
@@ -114,7 +120,7 @@ async def test_every_answering_control_passes_and_results_carry_no_page_text():
     result = await journeys.control_answers(page, URL, timeout_ms=200, settle_ms=2000)
     assert result == {"status": "passed", "answered": {"panel": 1, "navigation": 1, "alert": 1}, "failures": []}
     assert page.clicks == [0, 1, 2]
-    assert page.listeners == {"request": [], "popup": []}
+    assert page.listeners == {"request": [], "popup": [], "requestfinished": [], "requestfailed": []}
     assert page.probe_loaded >= 4
 
 
@@ -192,6 +198,47 @@ async def test_a_tab_gone_after_a_reset_fails_the_page_and_keeps_what_was_found(
     result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=50)
     assert result["status"] == "failed"
     assert {"tab": None, "index": 1, "kind": "tab", "reason": "changed between resets"} in result["failures"]
+
+
+async def test_a_request_a_tab_starts_is_waited_for_before_its_panel_is_read():
+    # The AI tab starts a request when selected; its dead button appears only once the request ends.
+    class _TabLoads(_Page):
+        selected_ai = False
+
+        async def evaluate(self, expression: str, arg: Any = None) -> Any:
+            if "__mozaiksControlProbe.list" in expression and self.selected_ai and self.pending:
+                return [dict(control) for control in self.controls[:2]]
+            return await super().evaluate(expression, arg)
+
+        async def goto(self, url: str, wait_until: str) -> None:
+            self.selected_ai, self.pending = False, None
+            await super().goto(url, wait_until)
+
+        async def wait_for_timeout(self, ms: int) -> None:
+            self.ticks += 1
+            if self.pending is not None and self.ticks >= self.finish_at:
+                request, self.pending = self.pending, None
+                for listener in list(self.listeners["requestfinished"]):
+                    listener(request)
+
+    page = _TabLoads([_control(0, "Apps", "tab", selected=True), _control(1, "AI", "tab"),
+                      _control(2, "Extra AI usage", inTabpanel=True)], {1: "tab", 2: "dead"})
+    page.pending, page.ticks, page.finish_at = None, 0, 0
+    original_click = _Locator.click
+
+    async def click(locator: _Locator, timeout: int) -> None:
+        await original_click(locator, timeout)
+        if locator.index == 1:
+            page.selected_ai, page.pending, page.finish_at = True, object(), page.ticks + 5
+            for listener in list(page.listeners["request"]):
+                listener(page.pending)
+
+    _Locator.click = click
+    try:
+        result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=2000)
+    finally:
+        _Locator.click = original_click
+    assert {"tab": 1, "index": 2, "kind": "control", "reason": "focus stayed on the control"} in result["failures"]
 
 
 async def test_a_redirected_route_is_unavailable_not_passed():
