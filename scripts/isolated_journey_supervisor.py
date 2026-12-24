@@ -8,7 +8,8 @@ the supervisor does not print commands, environment values or child output.
 Windows uses a private kill-on-close Job. Linux uses a dedicated child
 subreaper per role with a controller pidfd and an independent deadline.
 Both gate launch on ownership. This bounds trusted same-user processes only.
-Daemon-managed containers have a separate lifetime and cleanup contract.
+For Docker-backed acceptance use IsolatedJourneySupervisor.docker_journey.
+Keep the plain supervisor for process-only work.
 """
 
 from __future__ import annotations
@@ -21,12 +22,14 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from ctypes import wintypes
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from scripts._docker_test_run import DockerTestRun
     from scripts._journey_linux import LinuxOwner
 
 
@@ -188,6 +191,30 @@ class IsolatedJourneySupervisor:
         self._job: _WindowsJob | LinuxOwner | None = None
         self.cleanup_verified = False
 
+    @classmethod
+    @contextmanager
+    def docker_journey(
+        cls, *, timeout_seconds: float, workspace: Path, cleanup_timeout_seconds: float = 5.0,
+    ) -> Iterator[tuple[IsolatedJourneySupervisor, DockerTestRun]]:
+        """Admit storage before starting services and stop producers before Docker cleanup."""
+        from scripts._docker_test_run import docker_test_run
+
+        owner = cls(timeout_seconds=timeout_seconds, cleanup_timeout_seconds=cleanup_timeout_seconds)
+        with docker_test_run(workspace=workspace, peak_gib=24) as resources:
+            with owner:
+                resources._supervised(owner._docker_remaining)
+                try:
+                    yield owner, resources
+                finally:
+                    resources._processes_stopped(owner.close())
+
+    def _docker_remaining(self) -> float:
+        with self._lock:
+            self.check()
+            if self._closed or self.remaining_seconds <= 0:
+                raise JourneyProcessError("Docker work requires an open supervisor")
+            return self.remaining_seconds
+
     def __enter__(self) -> IsolatedJourneySupervisor:
         if self._entered or self._closed:
             raise JourneyProcessError("The supervisor is single-use")
@@ -228,16 +255,23 @@ class IsolatedJourneySupervisor:
                 self.check()
                 if not self._entered or self._closed or self._job is None:
                     raise JourneyProcessError("The supervisor is not open")
+                # Only supervised acceptance children should trigger the PowerShell
+                # preflight. Preserve an explicit environment, even an empty one.
+                marker = "MOZAIKS_RUN_STUDIO_DOCKER_TEST"
+                source = os.environ if env is None else env
+                # Windows environment names are case insensitive.
+                child_env = {key: value for key, value in source.items() if key.upper() != marker}
+                child_env[marker] = "1"
                 with open(output_path or os.devnull, "ab", buffering=0) as output:
                     if isinstance(self._job, _WindowsJob):
                         root = subprocess.Popen(
                             [sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--owned-child"],
                             stdin=subprocess.PIPE, stdout=output, stderr=subprocess.PIPE,
-                            env=dict(env) if env is not None else None,
+                            env=child_env,
                             creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True,
                         )
                     else:
-                        root = self._job.spawn(output, env)
+                        root = self._job.spawn(output, child_env)
                 self._job.assign(root)
                 process = OwnedProcess(name, root, service=service)
                 self._processes.append(process)
