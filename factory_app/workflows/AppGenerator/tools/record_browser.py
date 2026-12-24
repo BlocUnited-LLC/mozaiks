@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
@@ -73,7 +74,10 @@ def _records(page: RecordPage, data: Any) -> dict[str, dict[str, Any]]:
     return result
 
 
-async def exercise(page: RecordPage, operation: str, field_name: str | None, probe: JourneyProbe) -> bool:
+async def exercise(
+    page: RecordPage, operation: str, field_name: str | None, probe: JourneyProbe,
+    *, measure: Callable[[int], None] | None = None,
+) -> bool:
     """Only return success after verifying the rendered rows and persisted values."""
     from playwright.async_api import expect
 
@@ -87,6 +91,13 @@ async def exercise(page: RecordPage, operation: str, field_name: str | None, pro
     rows = ui.locator("tbody tr")
     token = secrets.token_hex(4)
     first, second, renamed = "sun" + token, "elm" + token, "oak" + token
+    actions = 0
+
+    async def perform(interaction: Awaitable[None]) -> None:
+        # One completed user gesture. Exclude setup, waits, probes and reload.
+        nonlocal actions
+        await interaction
+        actions += 1
 
     def list_path(search: str = "") -> str:
         return page.list_href + "?" + urlencode({"page": 1, "page_size": page.page_size, "search": search})
@@ -107,7 +118,7 @@ async def exercise(page: RecordPage, operation: str, field_name: str | None, pro
     async def submit(control: Any, label: str, href: str) -> bool:
         form = control.locator("xpath=ancestor::form[1]")
         async with ui.expect_response(lambda r: r.url == probe.origin + href and r.request.method == "POST") as sent:
-            await form.get_by_role("button", name=label, exact=True).click()
+            await perform(form.get_by_role("button", name=label, exact=True).click())
         return bool((await sent.value).ok)
 
     shell_url = probe.origin + "/api/shell-config"
@@ -129,7 +140,7 @@ async def exercise(page: RecordPage, operation: str, field_name: str | None, pro
     if operation == "create":
         control = await probe.field(page.create_section, page.text_key)
         for text in (first, second):
-            await control.fill(text)
+            await perform(control.fill(text))
             await expect(control).to_have_value(text)
             if not await submit(control, page.create_label, page.create_href):
                 if text in await read():
@@ -148,19 +159,19 @@ async def exercise(page: RecordPage, operation: str, field_name: str | None, pro
         search = ui.get_by_role("searchbox")
         for term, expected in ((first[1:-1], {first: saved[first]}), ("", saved)):
             async with ui.expect_response(probe.origin + list_path(term)) as filtered:
-                await search.fill(term)
+                await perform(search.fill(term))
             response = await filtered.value
             if not response.ok or response.request.method != "GET" or _records(page, await response.json()) != expected:
                 raise AssertionError("Server search did not return the expected records")
             await visible(expected)
 
     if operation == "edit" and field_name is not None:
-        await row(first).click()
-        await ui.get_by_role("button", name=page.edit_button, exact=True).click()
+        await perform(row(first).click())
+        await perform(ui.get_by_role("button", name=page.edit_button, exact=True).click())
         control = await probe.field(page.edit_section, page.text_key)
         await expect(control).to_have_value(first)
         if field_name == page.text_key:
-            await control.fill(renamed)
+            await perform(control.fill(renamed))
             await expect(control).to_have_value(renamed)
             saved[renamed] = saved.pop(first)
         else:
@@ -168,8 +179,8 @@ async def exercise(page: RecordPage, operation: str, field_name: str | None, pro
             if saved[first][field_name] == value:
                 raise ValueError("Edit must change the selected value")
             select = await probe.field(page.edit_section, field_name)
-            await select.click()
-            await ui.get_by_role("option", name=label, exact=True).click()
+            await perform(select.click())
+            await perform(ui.get_by_role("option", name=label, exact=True).click())
             await expect(select.get_by_text(label, exact=True)).to_be_visible()
             saved[first][field_name] = value
         if not await submit(control, page.save_label, page.edit_href):
@@ -179,4 +190,7 @@ async def exercise(page: RecordPage, operation: str, field_name: str | None, pro
 
     await ui.reload(wait_until="domcontentloaded")
     await visible(saved)
-    return await read() == saved
+    correct = await read() == saved
+    if measure is not None and actions:
+        measure(actions)
+    return correct

@@ -455,7 +455,7 @@ async def collect_prechat_theme_context(context_variables: Any | None = None) ->
     # Verify a recovered approval against the complete saved artifact first.
     # Relayed and recovered manifests expose the same design inputs.
     manifest = _ctx_get(ctx, "value_manifest")
-    if isinstance(manifest, dict) and "market_evidence" in manifest:
+    if isinstance(manifest, dict) and ("market_evidence" in manifest or "benchmark" in manifest):
         _ctx_set(ctx, "value_manifest", concept_build_input(manifest))
     app_url = _ctx_get(ctx, "app_url")
     css_snapshot = _ctx_get(ctx, "css_snapshot")
