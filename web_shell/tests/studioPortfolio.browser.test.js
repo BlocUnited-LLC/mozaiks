@@ -127,6 +127,23 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       const highlights=header.getByRole('navigation',{name:'App highlights'});
       await expect(highlights.getByRole('link')).toHaveCount(1);
       await expect(highlights).toContainText('$0.00');
+      // This fixture omits the workspace header and page padding.
+      const original=page.viewportSize();
+      const laptop={width:1366,height:768};
+      const chromeHeight=96;
+      if(width>=768) await page.setViewportSize(laptop);
+      const question=page.getByRole('group',{name:'Private chat'});
+      const send=page.getByRole('button',{name:'Send message',exact:true});
+      const field=await composer.boundingBox();
+      const panel=await question.boundingBox();
+      assert.ok(panel.height<=260,'The first question must not reserve space for a transcript');
+      for(const control of [field,await send.boundingBox()]){
+        assert.ok(control.y+control.height+chromeHeight<=page.viewportSize().height,'Keep the whole composer above the fold');
+      }
+      await composer.fill('My first question');
+      assert.equal((await composer.boundingBox()).y,field.y,'Typing should not move the input');
+      await composer.fill('');
+      await page.setViewportSize(original);
       await expect(header.locator('[data-studio-cover]')).toHaveCount(0);
       const details=header.getByRole('button',{name:/app details/});
       await expect(details).toHaveCount(0);
@@ -185,6 +202,16 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       await composer.fill('Private draft');
       await page.evaluate(()=>window.replaceSession());
       await expect(composer).toHaveValue('');
+      if(width>=768){
+        await page.setViewportSize(laptop);
+        await composer.fill('What should I test?');
+        await send.click();
+        await expect(composer).toHaveCount(0);
+        const thread=await question.boundingBox();
+        assert.ok(thread.height>panel.height,'Sending should expand the conversation');
+        assert.ok(thread.y+thread.height+chromeHeight<=laptop.height,'Keep the conversation above the fold');
+        await page.setViewportSize(original);
+      }
 
       // Replace the owner on the same route. Artwork must not survive the session change.
       const afterPaint=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));

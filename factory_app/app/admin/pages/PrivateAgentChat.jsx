@@ -93,21 +93,12 @@ function FirstQuestion({ name, lifecycle, onSend, disabled }) {
     event.preventDefault()
     if (!disabled && draft.trim()) onSend(draft.trim())
   }
-  return <form onSubmit={submit} className="flex h-full min-w-0 flex-col justify-between">
-    <div className="flex min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6">
-      <div className="my-auto min-w-0 max-w-xl space-y-2 sm:space-y-3">
-        <p className="hidden font-semibold text-primary sm:block">Mozaiks</p>
-        <p className="text-base leading-relaxed">How can I help with {name || 'this app'}?</p>
-        {!draft && <div className="flex flex-wrap gap-2">
-          {(suggestions.get(lifecycle) || ['What’s next?', 'What could I improve?']).map(question => <button key={question}
-            type="button" disabled={disabled} onClick={() => { setDraft(question); composer.current.focus() }}
-            className="min-h-11 rounded-full border border-primary/30 bg-primary/5 px-3 text-sm font-medium hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-primary">
-            {question}
-          </button>)}
-        </div>}
-      </div>
+  return <form onSubmit={submit} className="min-w-0 space-y-3 p-3 sm:p-5">
+    <div className="space-y-1">
+      <p className="hidden font-semibold text-primary sm:block">Mozaiks</p>
+      <p className="text-base leading-relaxed">How can I help with {name || 'this app'}?</p>
     </div>
-    <div className="flex items-end gap-2 border-t border-border p-2 sm:p-4">
+    <div className="flex items-end gap-2">
       <textarea ref={composer} aria-label="Ask about this app" placeholder="Ask about this app…" rows={1}
         className="max-h-28 min-h-12 min-w-0 flex-1 resize-none rounded-xl border border-border bg-muted/40 px-3 py-3 text-base placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-primary [field-sizing:content]"
         value={draft} disabled={disabled} onChange={event => setDraft(event.target.value)}
@@ -118,6 +109,13 @@ function FirstQuestion({ name, lifecycle, onSend, disabled }) {
         <Send size={18} aria-hidden /><span className="hidden sm:inline">Send</span>
       </Button>
     </div>
+    {!draft && <div className="flex flex-wrap gap-2">
+      {(suggestions.get(lifecycle) || ['What’s next?', 'What could I improve?']).map(question => <button key={question}
+        type="button" disabled={disabled} onClick={() => { setDraft(question); composer.current.focus() }}
+        className="min-h-11 rounded-full border border-primary/30 bg-primary/5 px-3 text-sm font-medium hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-primary">
+        {question}
+      </button>)}
+    </div>}
   </form>
 }
 
@@ -175,9 +173,9 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
     </div>
     {chatNotice}
     {!ready ? <p role="status" className="p-5 text-muted-foreground">Chat will be available when this app is linked to a project.</p>
-      : <div className="flex min-h-[clamp(21rem,calc(100dvh-32rem),40rem)] min-w-0 flex-col sm:min-h-[clamp(20rem,calc(100dvh-31rem),44rem)]">
+      : <div className={thread ? 'flex min-h-[clamp(21rem,calc(100dvh-32rem),40rem)] min-w-0 flex-col sm:min-h-[clamp(15rem,calc(100dvh-31rem),44rem)]' : undefined}>
         <div ref={conversation} tabIndex={-1} role="group" aria-label="Private chat"
-          className="min-h-0 flex-[1_0_16.5rem]">
+          className="min-h-0 flex-[1_0_16.5rem] sm:basis-60">
           {thread ? <WorkflowChat key={thread.id || 'new'} workflow={advisor.workflow} appId={advisor.appId}
             userId={actorId} existingChatId={thread.id} freshSession={!thread.id} initialMessage={thread.message}
             initialContext={{ project_registry_id: advisor.projectRegistryId }} getAccessToken={advisor.getAccessToken}
