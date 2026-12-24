@@ -79,9 +79,11 @@ azure = [
     "azure-keyvault-secrets>=4.7.0",
 ]
 dev = [
-    # Exercise the images extra in the normal test and dependency audit environment.
+    # Exercise the images and e2b extras in the normal test and dependency audit environment.
     "pyvips[binary]==3.2.0",
     "pyvips-binary==8.18.8",
+    "e2b>=2.68.1,<3",
+    "e2b-code-interpreter>=2.10.0,<3",
     # pytest 9.2.0 restores a monkeypatched instance attribute from the instance
     # __dict__, so undo deletes attributes Starlette State keeps outside it
     # (platform.app.state) and breaks later tests in the same process.
