@@ -1,21 +1,18 @@
 from copy import deepcopy
-from io import BytesIO
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from PIL import Image
 
 from mozaiksai.core.auth import UserPrincipal, require_any_auth
 from mozaiksai.core.profile.media import normalize_profile_image
 from mozaiksai.hosts import platform
+from tests.raster_fixtures import decode_image, solid_image
 
 
 def image_bytes():
-    output = BytesIO()
-    Image.new("RGB", (24, 12), "teal").save(output, "PNG")
-    return output.getvalue()
+    return solid_image(24, 12, (0, 128, 128))
 
 
 @pytest.fixture
@@ -59,7 +56,8 @@ def test_profile_upload_read_replacement_and_app_isolation(media_client, kind):
     assert image.status_code == 200
     assert image.headers["content-type"] == "image/jpeg"
     assert image.headers["cache-control"] == "private, no-store"
-    assert Image.open(BytesIO(image.content)).size == (24, 12)
+    decoded = decode_image(image.content, "JPEG")
+    assert (decoded.width, decoded.height) == (24, 12)
     principal.app_id = "app-b"
     assert client.get(url).status_code == 404
     principal.app_id = "app-a"
@@ -72,6 +70,16 @@ def test_profile_upload_read_replacement_and_app_isolation(media_client, kind):
     assert client.get(url).status_code == 404
 
 
+def test_disabled_uploads_preserve_existing_media(media_client, monkeypatch):
+    client, _, docs = media_client
+    url = client.put("/api/me/media/avatar", content=image_bytes()).json()["avatar_url"]
+    before = deepcopy(docs)
+    monkeypatch.setattr("mozaiksai.core.media.raster._backend", lambda: None)
+    assert client.put("/api/me/media/avatar", content=image_bytes()).status_code == 503
+    assert client.get(url).status_code == 200
+    assert docs == before
+
+
 def test_profile_upload_refuses_unknown_kind_and_oversize(media_client):
     client, _, docs = media_client
     assert client.put('/api/me/media/unknown', content=image_bytes()).status_code == 404
@@ -82,7 +90,6 @@ def test_profile_upload_refuses_unknown_kind_and_oversize(media_client):
 def test_image_decoder_refuses_disguised_and_large_images():
     with pytest.raises(ValueError):
         normalize_profile_image(b'not an image', 'avatar')
-    output = BytesIO()
-    Image.new('RGB', (4001, 4000)).save(output, 'PNG')
+    oversized = solid_image(4001, 4000, (0, 0, 0))
     with pytest.raises(ValueError, match='16 million'):
-        normalize_profile_image(output.getvalue(), 'cover')
+        normalize_profile_image(oversized, 'cover')

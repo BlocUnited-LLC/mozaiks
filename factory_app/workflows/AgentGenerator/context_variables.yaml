@@ -801,8 +801,8 @@ definitions:
     type: string
     description: >
       Status of the workflow_generation_tasks batch set by the task_batches.yaml
-      executor: pending | running | completed | failed. Consumed by PackMetadataAgent
-      to confirm all bundles are ready before synthesising the pack graph.
+      executor: pending | running | completed | failed. Only completed batches
+      may enter workflow bundle validation.
     source:
       type: state
       default: null
@@ -1038,14 +1038,6 @@ agents:
     - is_multi_workflow
     - pack_partition_reason
     - workflows_spec
-  PackBuildCoordinator:
-    variables:
-    - pack_name
-    - is_multi_workflow
-    - workflows_spec
-    - workflow_bundle_repair_status
-    - workflow_bundle_repair_request
-    - workflow_bundle_repair_failed_workflows
   WorkflowBundleBuilderAgent:
     variables:
     - concept_overview
@@ -1072,10 +1064,6 @@ agents:
     - adoption_plan
     - ownership_boundary
     - brownfield_registration
-  WorkflowBundleMergeAgent:
-    variables:
-    - workflow_bundle_repair_count
-    - workflow_bundle_repair_failed_workflows
   PackMetadataAgent:
     variables:
     - workflow_registry_feedback

@@ -80,12 +80,49 @@ public search tools. ValueInterviewAgent consumes the existing buildable
 menu and optional workspace catalog projections declared in build contexts.
 Repeated injections replace the previous block for the same marker.
 
+The interview distinguishes an interest from a product brief and grounds its
+advice in the owner's outcome. GapAnalysisAgent gives a visible recommendation
+even when the optional market provider is absent. The shared
+`ValueRecommendation` component uses the task, current alternative and next
+test from the concept. It appears before approval in chat and above the
+comparison on the app tab. Historical versions keep their evidence without
+presenting it as current advice.
+
+A resolved report may include `market_decision` with a plain baseline name and
+one of `try_existing`, `compare` or `verify`. Only the selected report can
+provide this hint. The UI never parses free text for decisions. The saved
+owner assessment state takes precedence over the initial advice. A failed
+task or missed target on the approved protocol prevents an unqualified
+recommendation to proceed. No recommendation changes approval or routing.
+
 Studio exposes `GET` and `POST` on
 `/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/observations`.
 `resolve_value_engine_concept` verifies the owned app, source session, run
 binding, version, author and summary integrity. POST supplies `id`,
 `observation`, `review_id`, `chat_id`, `target_app_id` and `build_registry_id`.
 Only the active proposal or its approved snapshot accepts a result.
+The optional `benchmark` on the owner’s `approve` action sets one task, test
+fixture, metric and whole-number maximum. An owner-selected report can prefill
+the editor but cannot enable it or bind a Factory journey. The review writes
+the approved specification alongside the concept in the same pending-review
+update. The reviewed summary carries it to evaluation. Reference text and
+test fixtures stay outside the generation blueprint. A new draft starts
+without an approved benchmark.
+
+For an action count, the owner can choose an exact public record journey or
+ask Factory to use the only matching create, search or field-edit check via
+`@unique-create`, `@unique-search` or `@unique-edit`. These use the
+`mozaiks.record-pair.v1` fixture. They measure one supported step with two
+synthetic records. Missing or ambiguous coverage stays unverified.
+
+The owner can attach a manual `measurement` to an observation of the approved
+version. Send its `benchmark_protocol_id` as `protocol_id`, a whole-number
+`value`, and a boolean `correct`. Studio verifies the protocol and computes
+`benchmark_result` using the shared scorer. An incorrect task misses the
+target even if its value beats the maximum. This owner-reported result
+remains separate from Factory measurements, peer replies, and the owner’s
+assessment of whether an advantage justifies switching.
+
 `BuilderConceptObservations` stores the origin version and deduplicates
 retries by review and observation ID. Reusing an ID with different content
 or a different origin returns a conflict. This operation leaves the concept,

@@ -2033,8 +2033,13 @@ test('app overview route stays responsive across desktop and mobile widths', asy
   const main = page.locator('main');
 
   await expect(main.getByRole('heading', { name: 'Campaign Revision Workbench', exact: true })).toBeVisible();
-  await expect(main.getByText('Runtime cost', { exact: true })).toBeVisible();
-  await expect(main.getByText('Active users', { exact: true })).toBeVisible();
+  const highlights = main.getByRole('navigation', { name: 'App highlights' });
+  const cost = highlights.getByRole('link', { name: /Runtime cost/ });
+  const users = highlights.getByRole('link', { name: /Active users/ });
+  await expect(cost).toBeVisible();
+  await expect(cost).toHaveAttribute('href', `/apps/${APP_ID}/usage`);
+  await expect(users).toBeVisible();
+  await expect(users).toHaveAttribute('href', `/apps/${APP_ID}/audience`);
   for (const removed of ['Next step', 'Next move', 'Readiness', 'Activity', 'App intelligence']) {
     await expect(main.getByText(removed, { exact: true })).toHaveCount(0);
   }
@@ -2156,12 +2161,30 @@ for (const [revenue, cost] of [[100, 40], [null, 40], [100, null], [0, 0]]) {
     await mockOverviewProgress(page, { lifecycle: 'active', currentBuildRun: null, revenue, cost });
     await page.goto(`/apps/${APP_ID}/overview`);
     const main = page.locator('main');
-    const mrr = main.getByText('MRR', { exact: true }).locator('..');
-    const runtimeCost = main.getByText('Runtime cost', { exact: true }).locator('..');
-    await expect(mrr).toContainText(revenue === null ? 'Unavailable' : `$${revenue.toFixed(2)}`);
-    await expect(runtimeCost).toContainText(cost === null ? 'Unavailable' : `$${cost.toFixed(2)}`);
+    const highlights = main.getByRole('navigation', { name: 'App highlights' });
+    const readings = [
+      { label: 'MRR', value: revenue, path: 'revenue' },
+      { label: 'Runtime cost', value: cost, path: 'usage' },
+    ];
+    await expect(highlights.getByRole('link')).toHaveCount(readings.filter(row => row.value !== null).length);
+    for (const { label, value, path } of readings) {
+      const link = highlights.getByRole('link', { name: new RegExp(label) });
+      if (value === null) {
+        await expect(link).toHaveCount(0);
+      } else {
+        await expect(link).toHaveAttribute('href', `/apps/${APP_ID}/${path}`);
+        await expect(link).toContainText(`$${value.toFixed(2)}`);
+      }
+    }
     await expect(main.getByText(/^(Activity|Next step|Next move|Readiness)$/)).toHaveCount(0);
     await expect(main.getByRole('link', { name: 'Open App Studio' })).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
+    await main.getByRole('button', { name: 'Metrics', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Metrics', exact: true });
+    for (const { label, value } of readings) {
+      const metric = dialog.getByText(label, { exact: true }).locator('..');
+      await expect(metric).toContainText(value === null ? 'Unavailable' : `$${value.toFixed(2)}`);
+    }
     await expectNoHorizontalOverflow(page);
   });
 }

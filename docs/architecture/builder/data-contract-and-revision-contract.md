@@ -384,6 +384,10 @@ named string ID of exactly one collection with a required non-null managed
 `updated_at`, AppGenerator adds the required string `expected_updated_at` to
 the action request. This happens before page generation. Fixture setup and
 target actions use the timestamp from the same response item as the ID.
+If a service also requires `updated_at`, the smoke fixture must bind both
+inputs to that same row and version. The runtime consumes `expected_updated_at`
+before dispatch. The service receives its declared `updated_at`. A literal
+timestamp or a timestamp from another setup step fails validation.
 The page and assembly checks reject direct calls missing this field. The
 executor also checks dynamic payloads at runtime. See the
 [record precondition](../app/data-contracts.md#reviewed-changes-to-one-record).
