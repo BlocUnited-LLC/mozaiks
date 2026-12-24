@@ -25,7 +25,10 @@ from factory_app.workflows._shared.revision_app_source import (
 )
 from factory_app.workflows.AppGenerator.tools import browser_validation as browser
 from factory_app.workflows.AppGenerator.tools.journey_benchmark import attach_benchmark
-from factory_app.workflows.AppGenerator.tools.journey_evidence import journey_evidence
+from factory_app.workflows.AppGenerator.tools.journey_evidence import (
+    diagnose_first_failure,
+    journey_evidence,
+)
 from factory_app.workflows.AppGenerator.tools.record_checks import (
     RecordChecks,
     compile_record_checks,
@@ -208,7 +211,7 @@ def _snapshot(
 
 async def _collect(
     snapshot: _Snapshot, catalog: AppJourneyCatalog, checks: Mapping[str, _Check], image: str, context: Any,
-    *, priority: tuple[str, ...] = (),
+    *, priority: tuple[str, ...] = (), on_first_failure: Callable[[str], Awaitable[None]] | None = None,
 ) -> tuple[dict[str, Any], JourneyActionCoverage | None, dict[str, int]]:
     actions, forms = {}, {}
     elapsed_ms = {}
@@ -218,6 +221,7 @@ async def _collect(
     # Stable within each group. Never change catalog identity or drop a check.
     for key in sorted(ids, key=lambda item: item not in priority):
         started = monotonic_ns()
+        assertion_failed = False
         try:
             options = {}
             if snapshot.generated and snapshot.generated.private:
@@ -229,10 +233,14 @@ async def _collect(
                 options["validation_key"] = await asyncio.to_thread(check.prepare)
             async with browser.sealed_preview(snapshot.data, image, context, **options) as session:
                 async with asyncio.timeout(90), browser.preview_browser(session) as instance:
-                    paths, sections = await _run_check(instance, checks[key], version, snapshot.fields)
-            actions[key], forms[key] = paths, sections
-        except AssertionError:
-            failed.append(key)
+                    try:
+                        paths, sections = await _run_check(instance, checks[key], version, snapshot.fields)
+                    except AssertionError:
+                        assertion_failed = True
+            if assertion_failed:
+                failed.append(key)
+            else:
+                actions[key], forms[key] = paths, sections
         except Exception:
             # Never include browser errors, page content or fixture values in a workflow result.
             unverified.append(key)
@@ -245,6 +253,11 @@ async def _collect(
                     "APP_GENERATOR_REPAIR_JOURNEY archive=%s catalog_index=%d first_failure_ms=%d",
                     version, ids.index(key), sum(elapsed_ms.values()),
                 )
+        if on_first_failure and failed == [key]:
+            # The preview is closed. Never let a missing or slow chat block the next check.
+            with suppress(Exception):
+                async with asyncio.timeout(0.5):
+                    await on_first_failure(key)
     result = {
         "status": "failed" if failed else "unverified" if unverified else "passed",
         "passed": [key for key in ids if key in actions],
@@ -321,6 +334,8 @@ async def observe_journeys(
 ) -> dict[str, Any]:
     """Prioritize affected checks on a saved repair, always observing the full catalog."""
     binding = require_build_binding(context)
+    digest = acceptance.get("snapshot_digest")
+    scope = {field: context.get(field) for field in ("app_id", "chat_id", "workflow_name", "user_id")}
     authored = APP_JOURNEY_CATALOG_PATH in files
     catalog = AppJourneyCatalog.from_document(files[APP_JOURNEY_CATALOG_PATH]) if authored else None
     fallback: dict[str, Any] = {"status": "unavailable"}
@@ -369,11 +384,30 @@ async def observe_journeys(
         # The accepted-to-candidate diff may also include older, unrelated edits.
         priority = tuple(row.journey_id for row in report.journeys
                          if any(hit.changed_path in repaired for hit in row.matches))
-    result, coverage, elapsed_ms = await _collect(candidate, catalog, checks, image, context, priority=priority)
+    first_failure = None
+
+    async def feedback(key: str) -> None:
+        from mozaiksai.core.workflow.ui_tools import emit_tool_progress_event
+
+        from .studio_validation import _matches_snapshot
+
+        nonlocal first_failure
+        if not _matches_snapshot(context, digest) or any(context.get(k) != v for k, v in scope.items()):
+            return
+        first_failure = diagnose_first_failure(report, key, context)
+        if scope["chat_id"] and scope["workflow_name"] == "AppGenerator":
+            await emit_tool_progress_event(
+                "validate_studio_build", stage_id="journey_failed", context_variables=scope, live_only=True,
+            )
+
+    result, coverage, elapsed_ms = await _collect(
+        candidate, catalog, checks, image, context, priority=priority, on_first_failure=feedback,
+    )
     _remember(_key(context, image, candidate, catalog), coverage if reusable else None)
     result.update(
         selection=report.selection.model_dump(mode="json"), baseline=baseline,
-        impact=journey_evidence(report, result, elapsed_ms, context, source, candidate.index.app_context_graph),
+        impact=journey_evidence(report, result, elapsed_ms, context, source, candidate.index.app_context_graph,
+                                first_failure=first_failure),
         build_id=binding.build_id, archive_sha256=candidate.index.artifact_version_id,
     )
     if coverage:

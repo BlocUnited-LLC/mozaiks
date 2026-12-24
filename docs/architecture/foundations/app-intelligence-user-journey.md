@@ -471,6 +471,26 @@ fixture data. Validation stays pending until the remaining checks finish
 or the existing timeout applies. Ordering cannot grant acceptance, schedule
 another task or turn an incomplete run into passing coverage.
 
+#### Getting feedback while checks are running
+
+After the first failed candidate assertion and preview cleanup, Factory
+checks that the build snapshot and chat scope still match. It uses the
+failed journey's graph matches to identify related paths and looks up
+task IDs in the completed batch evidence. For example, a failed search
+check can point to the module's query implementation while the create and
+edit checks are still running. A scoped edit can have related paths and
+no verified task. A missed prediction or a full-suite fallback has no
+attribution. These associations are leads for diagnosis.
+
+The matching AppGenerator chat can show the declared `journey_failed`
+status once per candidate. The event carries no task IDs, file names,
+browser output or assertion text. Delivery is best effort with a half-second
+timeout. A failed baseline, preview setup or cleanup error, or incomplete
+check does not trigger this status. The final advisory report retains
+`impact.first_failure` with `journey_id`, `related_paths` and `task_ids`
+when space permits. The existing validation and acceptance gates still
+decide the build outcome.
+
 #### Comparing predictions with actual results
 
 For each observed candidate, read `impact` beside `selection` in the

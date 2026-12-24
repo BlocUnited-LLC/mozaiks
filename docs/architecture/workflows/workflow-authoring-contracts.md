@@ -753,6 +753,8 @@ inventory, including resumed accepted work; failed tasks do not count as accepte
 The reference is checked at workflow loading and generated-bundle validation.
 
 Progress uses the existing `chat.tool_progress` event and transport ordering.
+For a time-sensitive hint, pass `live_only=True` to skip dispatch when
+the chat is disconnected or older messages are queued for delivery.
 Waiting, connection, completion, and error states remain execution-owned. The
 browser clears active stage details at those boundaries and ignores replayed
 updates. Reconnection waits for fresh progress; this transient display is not a

@@ -1,5 +1,6 @@
 """Factory validation collects its own evidence, never trusts input traces and never skips a check."""
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from factory_app.workflows.AppGenerator.tools.task_integrity import (
 )
 from mozaiksai.core.app_context import JourneyActionCoverage
 from mozaiksai.core.app_context.journeys import journey_page_bindings
+from mozaiksai.core.workflow import ui_tools
 from tests.test_app_validation_strategy import _accept_tasks
 from tests.test_form_journey_impact import CREATE, MANIFEST, PAGE, UPDATE
 from tests.test_journey_impact_report import catalog, index, journey, page
@@ -90,7 +92,8 @@ def host(monkeypatch):
     runner = AsyncMock(side_effect=run)
     monkeypatch.setattr(validation, "_run_check", runner)
     yield SimpleNamespace(
-        source=source, sessions=sessions, runner=runner, gate=gate, installed=installed, checks=checks, record=record,
+        source=source, sessions=sessions, closed=closed, runner=runner, gate=gate, installed=installed, checks=checks,
+        record=record,
     )
     validation._observed.clear()
     assert closed == list(range(len(sessions)))
@@ -185,6 +188,91 @@ async def test_repair_orders_only_matches_for_the_new_save_in_a_larger_diff(host
     assert result["selection"]["journey_ids"] == IDS
     assert result["impact"]["execution_order"] == ["beta", "alpha"]
     assert result["passed"] == IDS
+
+
+@pytest.mark.asyncio
+async def test_candidate_feedback_follows_cleanup_and_precedes_remaining_checks(host, monkeypatch):
+    context = _context({**FILES, TASKS: PAGE.replace("Save changes", "Apply")})
+    context.update(chat_id="chat", workflow_name="AppGenerator")
+    events = []
+    diagnose = Mock(wraps=validation.diagnose_first_failure)
+    monkeypatch.setattr(validation, "diagnose_first_failure", diagnose)
+
+    async def emit(tool, *, stage_id, context_variables, live_only):
+        events.append((tool, stage_id, context_variables.get("chat_id"), list(host.closed), diagnose.call_count,
+                       len(host.sessions), context["app_validation_status"], context["integration_tests_passed"], live_only))
+
+    monkeypatch.setattr(ui_tools, "emit_tool_progress_event", emit)
+    host.runner.side_effect = [((CREATE,), ("new-task",)), ((UPDATE,), ("update",)),
+                               AssertionError("private data"), AssertionError("another failure")]
+    result = await _validate(context, repair=_saved_repair(context))
+    assert events == [("validate_studio_build", "journey_failed", "chat", [0, 1, 2], 1, 3, "pending", False, True)]
+    assert result["failed"] == IDS and "coverage" not in result
+    assert result["impact"]["first_failure"] == {
+        # This fixture only has an inventory, without a settled task batch.
+        "journey_id": "beta", "related_paths": [TASKS], "task_ids": [],
+    }
+    assert "private data" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["baseline", "unverified", "cleanup", "scope", "snapshot", "timeout", "offline"])
+async def test_feedback_is_scoped_and_never_controls_validation(host, monkeypatch, scenario):
+    context = _context(EDIT)
+    context.update(chat_id="chat", workflow_name="AppGenerator")
+    sent = []
+
+    async def emit(*args, **kwargs):
+        sent.append(kwargs["stage_id"])
+        if scenario == "timeout":
+            await asyncio.sleep(10)
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(ui_tools, "emit_tool_progress_event", emit)
+    run = host.runner.side_effect
+
+    if scenario == "cleanup":
+        preview = browser.sealed_preview
+
+        @asynccontextmanager
+        async def broken_cleanup(*args):
+            async with preview(*args) as session:
+                yield session
+            if session == 2:
+                raise AssertionError("preview cleanup")
+
+        monkeypatch.setattr(browser, "sealed_preview", broken_cleanup)
+
+    async def check(session, *args):
+        if scenario == "baseline" and session == 0:
+            raise AssertionError
+        if session == 2 and scenario != "baseline":
+            if scenario == "scope":
+                context["chat_id"] = "different"
+            if scenario == "snapshot":
+                context["generated_files"][TASKS] = PAGE
+            if scenario == "unverified":
+                raise TimeoutError
+            raise AssertionError
+        return await run(session, *args)
+
+    host.runner.side_effect = check
+    digest = studio.artifact_snapshot_digest(context, context["generated_files"])
+    async with asyncio.timeout(4):
+        result = await validation.observe_journeys(EDIT, IMAGE, context, {"snapshot_digest": digest})
+    assert len(host.closed) == 4
+    assert sent == (["journey_failed"] if scenario in {"timeout", "offline"} else [])
+    if scenario in {"baseline", "unverified", "cleanup"}:
+        assert "first_failure" not in result["impact"]
+        if scenario != "baseline":
+            assert result["unverified"] == ["alpha"]
+    else:
+        assert result["failed"] == ["alpha"] and result["passed"] == ["beta"]
+        assert "coverage" not in result
+        if scenario in {"timeout", "offline"}:
+            assert result["impact"]["first_failure"] == {
+                "journey_id": "alpha", "related_paths": [TASKS], "task_ids": [],
+            }
 
 
 @pytest.mark.asyncio
@@ -331,6 +419,7 @@ async def test_failed_candidate_does_not_become_baseline_or_hide_unselected_fail
     assert result["failed"] == ["beta"] and result["status"] == "failed"
     impact = result["impact"]
     assert impact["comparison"] == "measured" and impact["missed_failures"] == ["beta"]
+    assert impact["first_failure"] == {"journey_id": "beta", "related_paths": [], "task_ids": []}
     assert impact["candidate_ms"] == 84 and impact["outside_selection_ms"] == 53
     assert impact["execution_order"] == IDS and impact["first_failure_ms"] == 84
     assert impact["journeys"][1] == {
