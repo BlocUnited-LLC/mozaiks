@@ -82,14 +82,17 @@
     };
   }
 
+  // No selector means the whole page; a selector that matches nothing holds no control, so a
+  // root that failed to mount is never checked through the header or footer instead.
   function rootOf(selector) {
-    return (selector && document.querySelector(selector)) || document.body;
+    return selector ? document.querySelector(selector) : document.body;
   }
 
   function list(selector) {
     const root = rootOf(selector);
     document.querySelectorAll(`[${ATTR}]`).forEach((el) => el.removeAttribute(ATTR));
     const found = [];
+    if (!root) return found;
     for (const el of root.querySelectorAll(CONTROLS)) {
       if (!visible(el)) continue;
       const index = found.length;

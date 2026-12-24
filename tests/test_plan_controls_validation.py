@@ -63,6 +63,9 @@ class _Page:
     async def wait_for_timeout(self, ms: int) -> None:
         return None
 
+    async def wait_for_load_state(self, state: str, timeout: int) -> None:
+        assert state == "networkidle" and timeout > 0
+
     async def evaluate(self, expression: str, arg: Any = None) -> Any:
         if "__mozaiksControlProbe.list" in expression:
             shown = self.stages[min(self.reads_since_goto, len(self.stages) - 1)]
@@ -168,6 +171,27 @@ async def test_a_half_rendered_page_never_lends_one_controls_position_to_another
     result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=2000)
     assert page.click_stages and all(stage == len(page.stages) - 1 for stage in page.click_stages)
     assert result["failures"] == [{"tab": None, "index": 0, "kind": "control", "reason": "focus stayed on the control"}]
+
+
+async def test_a_tab_gone_after_a_reset_fails_the_page_and_keeps_what_was_found():
+    class _TabGoesAway(_Page):
+        gotos = 0
+
+        async def goto(self, url: str, wait_until: str) -> None:
+            self.gotos += 1
+            await super().goto(url, wait_until)
+
+        async def evaluate(self, expression: str, arg: Any = None) -> Any:
+            shown = await super().evaluate(expression, arg)
+            if "__mozaiksControlProbe.list" in expression and self.gotos > 1:
+                return [control for control in shown if control["kind"] != "tab" or control.get("selected")]
+            return shown
+
+    page = _TabGoesAway([_control(0, "Apps", "tab", selected=True), _control(1, "AI", "tab"), _control(2, "Choose Pro")],
+                        {2: "dead"})
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=50)
+    assert result["status"] == "failed"
+    assert {"tab": None, "index": 1, "kind": "tab", "reason": "changed between resets"} in result["failures"]
 
 
 async def test_a_redirected_route_is_unavailable_not_passed():

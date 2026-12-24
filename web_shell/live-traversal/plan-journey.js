@@ -108,18 +108,20 @@ export async function assertEveryControlAnswers(page, {
   const describe = (item, tab) => `"${item.name}" (control ${item.index}${tab ? `, tab "${tab.name}"` : ''})`;
   const same = (a, b) => a && b && a.index === b.index && a.name === b.name && a.kind === b.kind;
   const shapeOf = (list) => JSON.stringify(list.map(({ index, name, kind }) => [index, name, kind]));
-  // After a reset, a control is taken only once the page shows the same
-  // controls in the same places as the settled state it came from, so a page
-  // still rendering never lends one control's position to another. Until
-  // `settle` runs out; then it has changed between resets.
+  // After a reset, the state settles again (as readSettled) and a control is
+  // taken only once the page shows the same controls in the same places as the
+  // settled state it came from, so a page still rendering never lends one
+  // control's position to another. Until `settle` runs out; then it has
+  // changed between resets.
   const findAfterReset = async (state, wanted) => {
     const want = shapeOf(state);
     const deadline = Date.now() + Math.max(settle, 0);
+    let current = await readSettled();
     for (;;) {
-      const current = await readProbe(page, 'list', root);
       if (shapeOf(current) === want) return current.find((item) => same(item, wanted));
       if (Date.now() >= deadline) return undefined;
       await page.waitForTimeout(100);
+      current = await readProbe(page, 'list', root);
     }
   };
 

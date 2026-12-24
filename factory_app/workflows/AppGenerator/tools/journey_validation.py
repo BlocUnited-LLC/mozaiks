@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -431,8 +432,12 @@ async def control_answers(
         return max((deadline - monotonic_ns()) // 1_000_000, 0)
 
     async def settled() -> list[dict[str, Any]]:
-        # A state is read once nothing in the document changed for _CONTROL_QUIET_MS (the probe's
-        # quiet()), within settle_ms; a state with no control yet keeps waiting until then.
+        # A state is read once the network is quiet (at most 3 s: a tab may start its own request)
+        # and nothing in the document changed for _CONTROL_QUIET_MS (the probe's quiet()), within
+        # settle_ms; a state with no control yet keeps waiting until then.
+        if settle_ms > 0:
+            with contextlib.suppress(Exception):
+                await page.wait_for_load_state("networkidle", timeout=min(settle_ms, 3000))
         deadline = monotonic_ns() + max(settle_ms, 0) * 1_000_000
         while True:
             left = left_ms(deadline)
@@ -454,17 +459,19 @@ async def control_answers(
         return [(c["index"], c["name"], c["kind"]) for c in listed]
 
     async def find_after_reset(state: list[dict[str, Any]], wanted: dict[str, Any]) -> dict[str, Any] | None:
-        # A control is taken only once the page shows the same controls in the same places as the
-        # settled state, so a page still rendering never lends one control's position to another.
+        # After a reset the state settles again, and a control is taken only once the page shows the
+        # same controls in the same places as the settled state, so a page still rendering never
+        # lends one control's position to another.
         want = shape(state)
         deadline = monotonic_ns() + max(settle_ms, 0) * 1_000_000
+        listed = await settled()
         while True:
-            listed = await controls()
             if shape(listed) == want:
                 return next((c for c in listed if same(c, wanted)), None)
             if not left_ms(deadline):
                 return None
             await page.wait_for_timeout(100)
+            listed = await controls()
 
     unavailable = {"status": "unavailable", "reason": "the route redirected"}
     if not await restart():
@@ -477,16 +484,16 @@ async def control_answers(
     failures: list[dict[str, Any]] = []
     answered: dict[str, int] = {}
 
-    async def visit(tab: dict[str, Any] | None) -> bool:
-        """Reset and open the tab state; False when the route redirected."""
+    async def visit(tab: dict[str, Any] | None) -> str:
+        """Reset and open the tab state: "open", "redirected", or "tab missing"."""
         if not await restart():
-            return False
+            return "redirected"
         if tab is not None:
             match = await find_after_reset(initial, tab)
             if match is None:
-                raise LookupError("tab changed between resets")
+                return "tab missing"
             await page.locator(f'[data-mozaiks-control="{match["index"]}"]').click(timeout=5000)
-        return True
+        return "open"
 
     def record(control: dict[str, Any], tab: dict[str, Any] | None, reason: str) -> None:
         failures.append({"tab": tab["index"] if tab else None, "index": control["index"],
@@ -495,8 +502,13 @@ async def control_answers(
     for tab in (None, *tabs):
         listed = initial
         if tab is not None:
-            if not await visit(tab):
+            opened = await visit(tab)
+            if opened == "redirected":
                 return unavailable
+            if opened == "tab missing":
+                # A tab that is gone after a reset is a failure of this page, not an unverified run.
+                record(tab, None, "changed between resets")
+                continue
             listed = await settled()
         for control in listed:
             # Tabs answer below; controls outside tab panels were covered in the first view.
@@ -506,8 +518,12 @@ async def control_answers(
                 if not control["reason"]:
                     record(control, tab, "disabled without a visible reason")
                 continue
-            if not await visit(tab):
+            opened = await visit(tab)
+            if opened == "redirected":
                 return unavailable
+            if opened == "tab missing":
+                record(control, tab, "its tab changed between resets")
+                continue
             target = await find_after_reset(listed, control)
             if target is None:
                 record(control, tab, "changed between resets")
@@ -518,7 +534,7 @@ async def control_answers(
             else:
                 record(control, tab, str(result.get("reason") or "no answer"))
     for tab in tabs:
-        if not await visit(None):
+        if await visit(None) == "redirected":
             return unavailable
         match = await find_after_reset(initial, tab)
         result = await _click_and_classify(page, match["index"], timeout_ms=timeout_ms, settle_ms=settle_ms) if match else {}

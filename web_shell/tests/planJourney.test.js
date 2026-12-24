@@ -138,6 +138,27 @@ PAGES.late = `
 
 PAGES.empty = '<main><p>Plans are loading.</p></main>';
 
+// The page's main never mounts; only the header link works. It must not pass through the header.
+PAGES.noMain = '<header><a href="/signup">Sign up</a></header><div id="app"></div>';
+
+// Two working "Choose plan" placeholders render at once; 800 ms later the first is replaced by a
+// dead one with the same label. The placeholder must never be clicked for it.
+PAGES.placeholder = `
+    <main id="ph"><button class="ok">Choose plan</button><button class="ok">Choose plan</button></main>
+    <script>
+      const answer = (event) => {
+        const p = document.createElement('p');
+        p.setAttribute('role', 'status'); p.tabIndex = -1; p.textContent = 'Plan chosen.';
+        document.getElementById('ph').appendChild(p); p.focus();
+      };
+      document.querySelectorAll('.ok').forEach((button) => { button.onclick = answer; });
+      setTimeout(() => {
+        const dead = document.createElement('button');
+        dead.textContent = 'Choose plan';
+        document.querySelector('.ok').replaceWith(dead);
+      }, 800);
+    </script>`;
+
 // A tab whose panel fills in 600 ms after it is selected, with a dead button: it must be found.
 PAGES.lateTab = `
     <main>
@@ -235,6 +256,16 @@ test('a control still rendering never lends its position to another with the sam
       assert.doesNotMatch(error.message, /control 1\) did not answer/);
       return true;
     });
+});
+
+test('a root that never mounted fails instead of checking the rest of the page', async (t) => {
+  const page = await withPage(t, 'noMain');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', settle: 600 }), /no control found under main/);
+});
+
+test('a placeholder replaced later by a dead control with the same label is not clicked for it', async (t) => {
+  const page = await withPage(t, 'placeholder');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main' }), /"Choose plan" \(control 0\) did not answer/);
 });
 
 test('a dead plan button fails the harness', async (t) => {
