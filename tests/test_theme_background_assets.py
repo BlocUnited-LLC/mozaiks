@@ -6,12 +6,10 @@ import base64
 import hashlib
 import json
 import zipfile
-from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from PIL import Image
 
 from factory_app.workflows._shared import theme_background
 from factory_app.workflows.AppGenerator.tools.generate_and_download import (
@@ -27,6 +25,7 @@ from mozaiksai.core.artifacts.summary_artifacts import persist_summary_artifact
 from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
 from mozaiksai.core.media.types import MediaSource
 from tests.factory_context import factory_context
+from tests.raster_fixtures import decode_image, solid_image
 
 _RUN = ("ThemeCapture", "factory-test", "theme-chat", "owner")
 _ATTACHMENT = "att_" + "a" * 32
@@ -34,9 +33,7 @@ _THEME = "brand/theme_config.json"
 
 
 def _png() -> bytes:
-    output = BytesIO()
-    Image.new("RGBA", (22, 15), (22, 100, 149, 220)).save(output, "PNG")
-    return output.getvalue()
+    return solid_image(22, 15, (22, 100, 149, 220))
 
 
 @pytest.fixture
@@ -61,9 +58,9 @@ async def test_uploaded_background_uses_owned_chat_and_validates_image(upload, t
     query = collection.find_one.await_args.args[0]
     assert query["_id"] == _RUN[2] and query["user_id"] == _RUN[3] and query["workflow_name"] == _RUN[0]
     assert asset.path.startswith("brand/assets/chat-background-")
-    with Image.open(BytesIO(asset.content)) as normalized:
-        assert normalized.format == "WEBP" and normalized.size == (22, 15)
-        assert normalized.getpixel((0, 0))[3] == 220
+    normalized = decode_image(asset.content, "WEBP")
+    assert (normalized.width, normalized.height) == (22, 15)
+    assert normalized.getpoint(0, 0)[3] == 220
 
     outsider = tmp_path / f"{_ATTACHMENT}_sample.png"
     outsider.write_bytes(path.read_bytes())

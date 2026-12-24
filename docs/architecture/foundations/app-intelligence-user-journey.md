@@ -347,6 +347,37 @@ custom journeys without a matching installed suite, those goals remain
 unavailable. The automatic report lives separately under `journeys.generated`,
 even when a custom goal and an automatic check share an ID.
 
+#### Value Engine action benchmarks
+
+An owner can approve a maximum action count with the concept before the
+first build. AppGenerator reads the approved concept pinned by the selected
+DesignDocs record. A refinement can use the accepted source's pinned design.
+The benchmark compares a single public record check under the
+`mozaiks.record-pair.v1` protocol. Enter an exact journey ID such as
+`books-create`, or select a unique operation before a page ID exists.
+
+| Selector | Task in a fresh preview |
+| --- | --- |
+| `@unique-create` | Fill and submit each of two records. |
+| `@unique-search` | Isolate one of two records with a partial query and clear it. |
+| `@unique-edit` | Edit one field on one of two records and save the change. |
+
+Each completed fill or click by the driver counts once. Setup, network
+requests, assertions and reloads are excluded. The driver verifies saved
+state after reload. A unique selector needs exactly one matching compiled
+check across **all** candidates, including failed checks. Two editable fields
+are already ambiguous. Private, custom, missing and incomplete checks cannot
+produce a verified count. This measures the scripted route only. It cannot
+establish fastest use, adoption or competitor behavior.
+
+App Review displays the saved result from
+`app_validation_result.generated_ui_browser.journeys.benchmark`. A previous
+measurement must match the selected accepted source archive, preview image,
+fixture, protocol and resolved journey. Otherwise the comparison remains
+inconclusive. Missing design provenance or disabled browser checks leave the
+build without an automated result. A missed target can guide a requested
+refinement. It never starts a change or alters the required acceptance checks.
+
 #### Automatic private record checks
 
 For an authenticated app, Factory derives one permission check per supported

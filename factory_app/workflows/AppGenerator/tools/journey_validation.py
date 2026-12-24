@@ -24,6 +24,7 @@ from factory_app.workflows._shared.revision_app_source import (
     revision_app_source_id,
 )
 from factory_app.workflows.AppGenerator.tools import browser_validation as browser
+from factory_app.workflows.AppGenerator.tools.journey_benchmark import attach_benchmark
 from factory_app.workflows.AppGenerator.tools.journey_evidence import journey_evidence
 from factory_app.workflows.AppGenerator.tools.record_checks import (
     RecordChecks,
@@ -37,6 +38,7 @@ from mozaiksai.core.app_context import (
     report_journey_impact,
 )
 from mozaiksai.core.app_context.indexer import AppContextIndex
+from mozaiksai.core.artifacts.models import BuildRecord
 from mozaiksai.core.runtime.app.page_schema import validate_page_schema
 from mozaiksai.core.runtime.app.paths import (
     APP_JOURNEY_CATALOG_PATH,
@@ -150,7 +152,7 @@ class _Snapshot:
     build_id: str
     fields: frozenset[tuple[str, str]]
     support_digest: bytes
-    record_id: str | None = None
+    record: BuildRecord | None = None
     generated: RecordChecks | None = None
 
 
@@ -181,7 +183,7 @@ def _form_fields(files: dict[str, str | bytes]) -> frozenset[tuple[str, str]]:
 
 def _snapshot(
     files: dict[str, str | bytes], app_id: str, build_id: str, catalog: AppJourneyCatalog | None,
-    record_id: str | None = None,
+    record: BuildRecord | None = None,
 ) -> _Snapshot:
     manifest = json.loads(files["app.json"])
     if (not build_id or type(manifest.get("authRequired")) is not bool or manifest.get("appId") != app_id
@@ -200,7 +202,7 @@ def _snapshot(
     index = index_file_map(app_id=app_id, artifact_version_id=archive_digest(data), file_map=source)
     identity = build_graph_snapshot_identity(index.app_context_graph)
     return _Snapshot(data, index, identity.identity_digest, build_id, _form_fields(files),
-                     hashlib.sha256(json.dumps(support, sort_keys=True).encode()).digest(), record_id,
+                     hashlib.sha256(json.dumps(support, sort_keys=True).encode()).digest(), record,
                      None if catalog else compile_record_checks(files, index))
 
 
@@ -293,7 +295,7 @@ async def _baseline(
         if record.canonical_inputs_version.get("workflow_bundle"):
             return None, None, "unavailable"
         before = _snapshot(files, catalog.app_id, record.commit_metadata.metadata["build_id"],
-                           None if candidate.generated else catalog, record.id)
+                           None if candidate.generated else catalog, record)
         if candidate.generated:
             if not before.generated or before.generated.catalog != catalog:
                 return before, None, "catalog_changed"
@@ -322,13 +324,18 @@ async def observe_journeys(
     authored = APP_JOURNEY_CATALOG_PATH in files
     catalog = AppJourneyCatalog.from_document(files[APP_JOURNEY_CATALOG_PATH]) if authored else None
     fallback: dict[str, Any] = {"status": "unavailable"}
+
+    async def unavailable() -> dict[str, Any]:
+        await attach_benchmark(context, fallback, {}, image=image, previous=None, matched=False, compiled=None)
+        return fallback
+
     if catalog:
         if catalog.app_id != binding.target_app_id or len(catalog.journeys) > 16:
             return fallback
         fallback["selection"] = {"journey_ids": [row.journey_id for row in catalog.journeys], "reason": "baseline"}
     workflow = (acceptance.get("workflow_integration") or {}).get("metadata") or {}
     if context.get("workflow_bundle_artifact_version_id") or workflow.get("source_artifact_version_id"):
-        return fallback
+        return await unavailable()
     files = browser.bind_preview_target(files, binding.target_app_id)
     # Never even load installed callbacks for an authenticated bundle.
     public = json.loads(files["app.json"]).get("authRequired") is False
@@ -336,14 +343,15 @@ async def observe_journeys(
     candidate = _snapshot(files, binding.target_app_id, binding.build_id, catalog if checks else None)
     if not checks:
         if not candidate.generated:
-            return fallback
+            return await unavailable()
         catalog = candidate.generated.catalog
     assert catalog is not None
     before, observed, source = await _baseline(context, image, catalog, checks, candidate)
     reusable = True
+    action_counts: dict[str, int] = {}
     if candidate.generated:
         seed = before.generated if before and observed else None
-        checks = candidate.generated.checks(seed)
+        checks = candidate.generated.checks(seed, action_counts=action_counts if not authored else None)
         # A future cold run will seed from this build alone.
         if seed:
             reusable = {p.name: p.defaults for p in seed.pages} == {p.name: p.defaults for p in candidate.generated.pages}
@@ -352,8 +360,8 @@ async def observe_journeys(
         baseline_coverage=observed,
     )
     baseline: dict[str, Any] = {"source": source}
-    if before:
-        baseline.update(record_id=before.record_id, build_id=before.build_id, archive_sha256=before.index.artifact_version_id,
+    if before and before.record:
+        baseline.update(record_id=before.record.id, build_id=before.build_id, archive_sha256=before.index.artifact_version_id,
                         graph_digest=before.graph_digest)
     repaired = (acceptance.get("bundle_repair") or {}).get("repaired_paths")
     priority: tuple[str, ...] = ()
@@ -374,5 +382,8 @@ async def observe_journeys(
         result["check_source"] = "generated_private" if candidate.generated.private else "generated"
         # Mechanical checks never certify the author's custom goals.
         if authored:
-            return {**fallback, "generated": result}
+            fallback["generated"] = result
+            return await unavailable()
+    await attach_benchmark(context, result, action_counts, image=image, previous=before.record if before else None,
+                           matched=bool(observed and reusable), compiled=candidate.generated)
     return result

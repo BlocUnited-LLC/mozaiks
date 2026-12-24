@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useChatUI } from '@mozaiks/chat-ui/context/ChatUIContext'
 import ConceptValidation, { ConceptComparison, useConceptValidation } from '../../../workflows/ValueEngine/ui/ValueEngine/components/ConceptValidation.jsx'
+import ValueRecommendation from '../../../workflows/ValueEngine/ui/ValueEngine/components/ValueRecommendation.jsx'
 
 import {
   ActionButton, LinkButton, StatusPill, StudioInlineEmptyState, StudioLoadingState, SurfaceCard,
@@ -29,6 +30,35 @@ function reviewStatus(version, concept) {
     case 'cancelled': return { label: 'Cancelled', tone: 'default' }
     default: return { label: 'Review status unavailable', tone: 'default' }
   }
+}
+
+function Swot({ concept }) {
+  const comparison = concept?.comparison
+  const questions = [
+    ['Strengths', 'What could this app do better?', text(comparison?.proposed_difference)],
+    ['Weaknesses', 'What assumption could prove wrong?', text(concept?.validation_plan?.assumption)],
+    ['Opportunities', 'What need might still be unmet?', text(concept?.opportunity_review?.unmet_need) || text(comparison?.limitation)],
+    ['Threats', 'What might people keep using instead?', text(comparison?.current_approach)],
+  ]
+  return (
+    <details className="rounded-xl border border-border p-4 text-sm [overflow-wrap:anywhere]">
+      <summary className="cursor-pointer font-semibold text-foreground">SWOT analysis</summary>
+      <p className="mt-2 text-muted-foreground">
+        {questions.some(([, , answer]) => answer)
+          ? 'These are possibilities to test. Each answer comes from this version of the concept.'
+          : 'Use these questions to explore your idea. Your saved comparison will add detail here.'}
+      </p>
+      <dl className="mt-4 grid gap-4 sm:grid-cols-2">
+        {questions.map(([label, question, answer]) => (
+          <div key={label} className="min-w-0 space-y-1">
+            <dt className="font-semibold text-foreground">{label}</dt>
+            <dd className="text-muted-foreground">{question}</dd>
+            {answer && <dd className="text-foreground">{answer}</dd>}
+          </div>
+        ))}
+      </dl>
+    </details>
+  )
 }
 
 function Concept({ descriptor, appId, buildRegistryId, versions, selectVersion }) {
@@ -68,7 +98,10 @@ function Concept({ descriptor, appId, buildRegistryId, versions, selectVersion }
         <h3 className="text-sm font-semibold text-muted-foreground">Who it helps</h3>
         <p className="mt-1 text-foreground">{audience || 'No intended user recorded.'}</p>
       </div>
+      <ValueRecommendation concept={concept} scope={validation.scope}
+        historical={version.lifecycle_status !== 'current' || version.validation_status === 'failed'} />
       <ConceptComparison comparison={concept.comparison} suggestions={concept.unique_differentiators} opportunity={concept.opportunity_review} marketEvidence={concept.market_evidence} />
+      <Swot concept={concept} />
       {jobs.length + scope.length > 0 && (
         <div className="grid gap-5 border-t border-border pt-5 sm:grid-cols-2">
           {[['What they need to do', jobs], ['Agreed scope', scope]].map(([label, items]) => items.length > 0 && (
@@ -110,12 +143,16 @@ function FirstInterview({ idea }) {
   }
   return (
     <SurfaceCard accent className="space-y-4 [overflow-wrap:anywhere]">
-      <h2 className="text-base font-semibold">Your saved idea</h2>
-      <p className="whitespace-pre-wrap">{idea.description}</p>
+      <h2 className="text-base font-semibold">
+        {idea.description ? 'Your saved idea' : idea.started ? 'Continue exploring your idea' : 'What could this app do better?'}
+      </h2>
+      {idea.description && <p className="whitespace-pre-wrap">{idea.description}</p>}
       <p className="text-sm text-muted-foreground">
-        First, explore what potential users might ask for. Compare similar apps and their workarounds, then test whether the difference matters.
+        {idea.started ? 'Pick up where you left off in your Value Engine chat.'
+          : idea.description ? 'Start by checking whether a tool people already use could solve this. Value Engine will compare the options and recommend what to try first.'
+          : 'Share an interest, a task or a frustration. Value Engine will suggest a direction and explain whether it’s worth building.'}
       </p>
-      {!idea.started && <details className="text-sm">
+      {idea.description && !idea.started && <details className="text-sm">
         <summary className="cursor-pointer font-medium">Already asked potential users? Add their feedback</summary>
         <label className="mt-3 block">Notes from real conversations (optional)
           <textarea rows={3} maxLength={1200} value={notes} disabled={starting} onChange={e => edit(e.target.value)}
@@ -124,10 +161,14 @@ function FirstInterview({ idea }) {
         </label>
       </details>}
       {modelPicker}
-      <ActionButton onClick={open} disabled={starting || needsModel}>
-        {starting ? 'Opening…' : idea.started ? 'Resume Value Engine' : 'Start Value Engine'}
-      </ActionButton>
+      <div className="flex flex-wrap items-center gap-3">
+        <ActionButton onClick={open} disabled={starting || needsModel}>
+          {starting ? 'Opening…' : idea.started ? 'Resume Value Engine' : 'Start Value Engine'}
+        </ActionButton>
+        {!idea.description && <LinkButton variant="outline" to={`/apps/${encodeURIComponent(idea.dashboard_app_id)}/building`}>Open Project</LinkButton>}
+      </div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <Swot />
     </SurfaceCard>
   )
 }

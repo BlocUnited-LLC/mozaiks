@@ -15,6 +15,7 @@ from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templat
     resolve_managed_capability_templates,
 )
 from mozaiksai.core.runtime.app.module_loader import ModuleLoader
+from tests.raster_fixtures import decode_image, solid_image
 from tests.test_generated_messaging_scope_http import runtime as signed_runtime
 
 runtime = signed_runtime
@@ -70,9 +71,6 @@ def test_two_users_friend_request_accept_dm_reply_and_reload(runtime, mongo_jour
     client = AsyncIOMotorClient(mongo_journey)
     executor._persistence_client = client
     executor._persistence_database = "social_messaging_journey"
-    from io import BytesIO
-
-    from PIL import Image
 
     from mozaiksai.core.media import store as media_store
     from mozaiksai.hosts import platform
@@ -158,18 +156,18 @@ def test_two_users_friend_request_accept_dm_reply_and_reload(runtime, mongo_jour
                     persistence=context, history_client=client, history_database="social_messaging_journey")
 
             assert runtime.client.portal.call(migrate) == 1
-            source = BytesIO()
-            Image.new("RGB", (32, 16), "teal").save(source, "PNG")
+            source = solid_image(32, 16, (0, 128, 128))
             for kind in ["avatar", "cover"]:
-                upload = runtime.client.put(f"/api/me/media/{kind}", content=source.getvalue(), headers=runtime.token())
+                upload = runtime.client.put(f"/api/me/media/{kind}", content=source, headers=runtime.token())
                 assert upload.status_code == 200, upload.text
                 url = upload.json()[f"{kind}_url"]
                 assert runtime.client.get(url).status_code in {401, 403}
                 fetched = runtime.client.get(url, headers=runtime.token(user="bob"))
                 assert fetched.status_code == 200
-                assert fetched.content.startswith(b"\xff\xd8")
+                image = decode_image(fetched.content, "JPEG")
+                assert (image.width, image.height) == (32, 16)
             for user in ["bob", "charlie"]:
-                assert runtime.client.put("/api/me/media/avatar", content=source.getvalue(),
+                assert runtime.client.put("/api/me/media/avatar", content=source,
                     headers=runtime.token(user=user)).status_code == 200
             request = action("alice", "friends", "send_friend_request", recipient_id="bob")
             assert request["success"] is True
