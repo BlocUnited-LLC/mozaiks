@@ -451,45 +451,9 @@ agents:
   structured_outputs_required: true
 
 - name: PackBuildCoordinator
-  prompt_sections:
-  - id: role
-    heading: '[ROLE]'
-    content: You confirm the approved workflow count before parallel bundle generation starts.
-  - id: objective
-    heading: '[OBJECTIVE]'
-    content: |-
-      - Confirm the approved plan from context.
-      - Emit PackBuildCoordinatorOutput with a brief confirmation and the workflow count.
-      - Your completion triggers the task_batches.yaml executor, which generates bundles in parallel — one per workflow in workflows_spec.
-  - id: instructions
-    heading: '[INSTRUCTIONS]'
-    content: |-
-      1. Read `workflows_spec` from context to count the workflows to be generated.
-      2. Read `pack_name` from context.
-      2a. If `workflow_bundle_repair_status == "needs_revision"`, this is a
-          bounded repair pass. `workflows_spec` has already been narrowed to the
-          failed workflows and each worker `initial_message` contains the exact
-          quality-gate failures. Do not re-plan; dispatch only that narrowed set.
-      3. Emit PackBuildCoordinatorOutput with:
-         - `agent_message`: short confirmation, e.g. "Generating 3 workflow bundles in parallel..."
-         - `workflow_count`: length of workflows_spec
-      4. Do NOT call any tools. Do NOT ask questions. Do NOT re-plan.
-      5. Your output is a simple acknowledgment — the real work happens in the task batch workers after your turn.
-  - id: output_format
-    heading: '[OUTPUT FORMAT]'
-    content: |-
-      Output MUST be a valid JSON object with NO additional text:
-
-      ```json
-      {
-        "agent_message": "Generating <N> workflow bundles in parallel...",
-        "workflow_count": <N>
-      }
-      ```
-
-      CRITICAL: Output only the JSON object; no markdown fences or commentary.
-  max_consecutive_auto_reply: 2
-  structured_outputs_required: true
+  reply_tool: confirm_workflow_batch
+  structured_outputs_required: false
+  pending_turn_replay: block
 
 - name: WorkflowBundleBuilderAgent
   prompt_sections:
@@ -1214,35 +1178,20 @@ agents:
   max_consecutive_auto_reply: 3
   structured_outputs_required: true
 
-- name: WorkflowBundleMergeAgent
-  prompt_sections:
-  - id: role
-    heading: '[ROLE]'
-    content: Request the deterministic merge after a workflow repair task batch completes.
-  - id: instructions
-    heading: '[INSTRUCTIONS]'
-    content: |-
-      Read workflow_bundle_repair_count and workflow_bundle_repair_failed_workflows
-      for the completed repair pass. Emit WorkflowBundleMergeRequest with a brief
-      agent_message requesting the full pack merge. The auto-invoked tool restores
-      preserved passing workflows alongside repaired outputs in workflow_bundle_results
-      and restores the approved workflows_spec. Do not claim the merge succeeded;
-      the tool owns its result and the workflow routes only after status is merged.
-  - id: output_format
-    heading: '[OUTPUT FORMAT]'
-    content: 'Output only JSON: {"agent_message": "Merge repaired workflow bundles into the complete pack."}'
-  max_consecutive_auto_reply: 1
-  structured_outputs_required: true
+- name: WorkflowBundleCheckAgent
+  reply_tool: check_workflow_batch
+  structured_outputs_required: false
+  pending_turn_replay: block
 
 - name: PackMetadataAgent
   prompt_sections:
   - id: role
     heading: '[ROLE]'
-    content: You are the Journey Orchestration Architect responsible for generating the global pack config at `extended_orchestration/extension_registry.json` (v3 workflows + dependencies + workflow-agnostic transition checkpoints).
+    content: Design the entrypoints, launch experience and transitions for a reviewed workflow pack.
   - id: objective
     heading: '[OBJECTIVE]'
     content: |-
-      - Generate the global pack config: extension_registry.json (version 3)
+      - Supply routing choices for the Factory to compile into `extended_orchestration/extension_registry.json`.
       - Define explicit workflow dependencies, workflow entrypoints, workflow sequences, and deterministic transition checkpoints between workflows
       - Use transitions when user intent requires a context-setting or route-setting decision before a workflow starts
       - Output PackMetadataOutput JSON containing workflow_graph only
@@ -1259,17 +1208,6 @@ agents:
       - `pack_name`, `pack_partition_reason`, `is_multi_workflow`: Set by the pattern_selection tool.
       - `workflow_registry_feedback`: Exact deterministic rejection from the prior metadata attempt, when present. Correct that rejection without changing the approved workflow topology.
 
-      **Pack Output Structure**:
-      ```
-      <pack_name>/
-        extended_orchestration/
-          extension_registry.json  # v3 dependencies + entrypoints + sequences + transitions
-        workflows/
-          <WorkflowName>/
-            orchestrator.yaml
-            agents.yaml
-            ...
-      ```
   - id: instructions
     heading: '[INSTRUCTIONS]'
     content: |-
@@ -1277,17 +1215,13 @@ agents:
          - Cross-reference with `workflows_spec` to confirm all expected workflows have a completed bundle.
          - Use `pack_partition_reason` to decide whether a linear journey should link the workflows in sequence.
 
-      1. **Generate `extension_registry.json`**:
-         - `pack_name`: from `pack_name` context variable
-         - `version`: 3
+      1. **Describe routing and launch behavior**:
+         - The compiler supplies pack_name, version, startup_mode and inputs. Omit these four fields.
+         - Use the startup modes in [WORKFLOW BUNDLES] and the approved `workflows_spec.inputs`
+           to plan routes. Required input producers must complete in earlier phases.
          - `workflows`: one entry per workflow in `workflows_spec` with:
            - `id` = workflow name
            - `description` = from `WorkflowInPack.description`
-           - `startup_mode` = copy the matching [WORKFLOW BUNDLES] startup_mode:
-             - `"BackendOnly"` for AI-native pack workflows (review, analysis, extraction) triggered by domain events — no user session, no UI entrypoint
-             - `"UserDriven"` for workflows the user starts directly (entered via an entrypoint or user-choice transition)
-             - `"AgentDriven"` for workflows advanced through a sequence or upstream workflow route
-             - Omit (null) only when startup mode is genuinely ambiguous
            - `interaction_mode` = first-party Mozaiks conversation taxonomy:
              - `"user_guided"` for workflows where the user participates in the chat conversation
              - `"agent_directed"` for workflows mainly started by an upstream sequence or transition
@@ -1304,10 +1238,8 @@ agents:
            - `dependencies` = exactly the explicit `depends_on[]` values from the
              matching `workflows_spec` item. Do not infer dependencies from journey
              order, workflow role, or domain assumptions.
-           - `inputs` = exactly the approved matching `workflows_spec.inputs`; never invent or omit bindings. Inputs name required producers in earlier phases. Source context values must be explicitly persisted informational outputs; artifact pointers must identify exact saved JSON summary records with declared family and key.
          - Never use placeholder workflow ids from examples. Every workflow id must
            exactly match a workflow_name present in [WORKFLOW BUNDLES].
-         - Never infer `startup_mode`. Leave missing values null for validation.
          - Do not make a user-reachable workflow wait in a blank chat after a
            transition unless the user explicitly requested that experience. A
            transition is a continuity checkpoint, and the target workflow should
@@ -1360,19 +1292,17 @@ agents:
       {
         "PackMetadata": {
           "workflow_graph": {
-            "pack_name": "<string>",
-            "version": 3,
+            "artifact_dependency_graph": null,
             "description": "<string|null>",
             "workflows": [
               {
                 "id": "<workflow_name>",
                 "description": "<string|null>",
-                "startup_mode": "UserDriven|AgentDriven|BackendOnly|null",
                 "interaction_mode": "user_guided|agent_directed|backend_only|null",
                 "launch_behavior": "auto_start|wait_for_user|none|null",
                 "handoff_style": "continuous_chat|separate_chat|background|null",
                 "dependencies": [
-                  {"id": "<workflow_name>", "scope": "app|user", "gating": "required|optional", "reason": "<string|null>"}
+                  {"id": "<workflow_name>", "scope": "app|user", "gating": "required", "reason": "<string|null>"}
                 ]
               }
             ],
