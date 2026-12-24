@@ -388,8 +388,14 @@ If a service also requires `updated_at`, the smoke fixture must bind both
 inputs to that same row and version. The runtime consumes `expected_updated_at`
 before dispatch. The service receives its declared `updated_at`. A literal
 timestamp or a timestamp from another setup step fails validation.
-The page and assembly checks reject direct calls missing this field. The
-executor also checks dynamic payloads at runtime. See the
+The page and assembly checks reject direct calls missing the precondition.
+ServiceAgent receives the admitted action's remaining backend parameters.
+Service admission rejects direct reads of the consumed key and identifies
+the method and owned source file for repair. Final validation also checks
+module-level functions and class methods, including delegated actions from
+an inherited handler. The [runtime smoke gate](../app/generated-app-functional-acceptance.md#runtime-smoke-gate)
+executes the decisions and edits against stored records. The executor also
+checks dynamic payloads at runtime. See the
 [record precondition](../app/data-contracts.md#reviewed-changes-to-one-record).
 
 This rule does not infer mutations from verbs or extend pack manifests,

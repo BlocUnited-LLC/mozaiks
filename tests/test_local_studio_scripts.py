@@ -454,3 +454,139 @@ def test_local_setup_docs_match_current_repo_dev_scripts() -> None:
 
     assert "http://localhost:8000/health" in setup_skill
     assert "http://localhost:8000/api/health" not in setup_skill
+
+
+# No real daemon or host is required. Copy only the launchers so a developer's
+# checkout, .env, ports and log files cannot participate in the test.
+_LAUNCH_PROBE = r"""
+$ErrorActionPreference = 'Stop'
+function Record-Call([string]$kind) { [IO.File]::AppendAllText($env:TRACE_PATH, $kind + [Environment]::NewLine) }
+function global:docker {
+    if ($args[0] -eq 'info') { Record-Call 'info'; $global:LASTEXITCODE = 0; return }
+    if ($args[0] -eq 'build') { Record-Call 'build'; $global:LASTEXITCODE = 36; return }
+    if ($args[0] -eq 'compose' -and $args[1] -eq 'version') {
+        Record-Call 'compose-version'; $global:LASTEXITCODE = 0; return
+    }
+    if ($args[0] -eq 'compose' -and 'up' -in $args) {
+        Record-Call 'compose-up'; $global:LASTEXITCODE = 36; return
+    }
+    Record-Call 'unexpected'; throw 'unexpected Docker action'
+}
+function global:Start-Process { Record-Call 'backend'; throw 'probe-stop' }
+function global:Stop-Process { Record-Call 'stop'; throw 'unexpected stop' }
+function global:Invoke-WebRequest { throw 'unexpected network' }
+if ((Get-Command docker).CommandType -ne 'Function') { throw 'missing fake CLI' }
+try {
+    if ($env:PROBE -eq 'resolve') {
+        . ./scripts/validator-image.ps1
+        Resolve-ValidatorImage -RepoRoot $PWD.Path
+    } elseif ($env:PROBE -eq 'skip') {
+        & ./scripts/run-studio.ps1 -SkipInfra -SkipValidatorImage -SkipBackendWait
+    } else {
+        & $env:ENTRY
+    }
+} catch {
+    if ($_.Exception.Message -ne 'probe-stop') { [Console]::Error.WriteLine($_.Exception.Message); exit 41 }
+}
+exit $global:LASTEXITCODE
+"""
+
+
+@pytest.mark.parametrize(("entry", "marker", "expected"), [
+    ("run-studio", "supervised", []),
+    ("run-backend", "supervised", []),
+    ("run-infra", "supervised", []),
+    ("skip", "supervised", []),
+    ("resolve", "supervised", []),
+    ("run-studio", "MOZAIKS_RUN_STUDIO_DOCKER_TEST", []),
+    ("run-backend", "MOZAIKS_RUN_GENERATED_APP_DOCKER_SMOKE", []),
+    ("run-infra", "MOZAIKS_RUN_REPO_HOST_DOCKER_SMOKE", []),
+    ("skip", "MOZAIKS_RUN_STUDIO_DOCKER_TEST", []),
+    ("resolve", "MOZAIKS_RUN_REPOSITORY_DOCKER_PROOF", []),
+    ("run-studio", "MOZAIKS_RUN_ACP_CONTAINER_PROOF", []),
+    ("run-studio", "MOZAIKS_RUN_ACP_WORKER_IMAGE_PROOF", []),
+    ("run-backend", "MOZAIKS_RUN_SEALED_DOCKER_SMOKE", []),
+    ("run-backend", "MOZAIKS_RUN_SUBSCRIPTION_TOKEN_DOCKER_SMOKE", []),
+    ("run-infra", "MOZAIKS_TEST_CONTAINED_SMOKE_IMAGE", []),
+    ("run-infra", "MOZAIKS_QUALIFICATION_TEST_IMAGE", []),
+    ("run-studio", None, ["info", "build", "backend"]),
+    ("run-backend", None, ["info", "compose-version", "compose-up"]),
+    ("run-infra", None, ["info", "compose-version", "compose-up"]),
+])
+def test_automated_docker_launch_refuses_before_work(tmp_path, entry, marker, expected):
+    pwsh = shutil.which("pwsh")
+    if not pwsh:
+        pytest.skip("PowerShell 7 (pwsh) is not installed")
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("run-studio", "run-backend", "run-infra", "validator-image", "listening-ports", "dev-path-selection"):
+        shutil.copyfile(REPO_ROOT / "scripts" / f"{name}.ps1", scripts / f"{name}.ps1")
+    compose = tmp_path / "infra/compose/docker-compose.yml"
+    compose.parent.mkdir(parents=True)
+    compose.write_text("services: {}\n", encoding="utf-8")
+    trace = tmp_path / "events"
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "PATHEXT", "TEMP", "TMP") if k in os.environ}
+    env.update(PATH=str(Path(pwsh).resolve().parent), HOME=str(tmp_path), CI="true", ENV="test",
+               MOZAIKS_RUN_STUDIO_DOCKER_TEST="0", POWERSHELL_TELEMETRY_OPTOUT="1",
+               POWERSHELL_UPDATECHECK="Off", ENTRY=str(scripts / f"{entry}.ps1"), PROBE=entry,
+               TRACE_PATH=str(trace))
+    command = [pwsh, "-NoProfile", "-NonInteractive", "-Command", _LAUNCH_PROBE]
+    if marker == "supervised":
+        if sys.platform not in ("linux", "win32"):
+            pytest.skip("The acceptance supervisor requires Linux or Windows")
+        from scripts.isolated_journey_supervisor import (
+            IsolatedJourneySupervisor,
+            JourneyProcessError,
+        )
+
+        log = tmp_path / "launcher.log"
+        original = env.copy()
+        with pytest.raises(JourneyProcessError, match="exit code 41"):
+            with IsolatedJourneySupervisor(timeout_seconds=30) as owner:
+                owner.wait(owner.start(entry, command, cwd=tmp_path, env=env, output_path=log))
+        assert owner.cleanup_verified
+        assert env == original
+        assert not trace.exists()
+        reason = log.read_text(encoding="utf-8")
+        assert "Docker Desktop" in reason and "VHDX" in reason and "backing volume" in reason
+        return
+    if marker:
+        env[marker] = _BUILT_IMAGE_ID if marker.endswith("_IMAGE") else "1"
+    result = subprocess.run(command, env=env, cwd=tmp_path, text=True, capture_output=True, timeout=30)
+    assert (trace.read_text(encoding="utf-8").splitlines() if trace.exists() else []) == expected
+    if marker:
+        assert result.returncode == 41
+        assert "Docker Desktop" in result.stderr and "VHDX" in result.stderr
+        assert "backing volume" in result.stderr and "native Linux" in result.stderr
+    else:
+        assert result.returncode == 36, result.stderr  # the simulated allocation failure
+
+
+async def test_windows_heavy_tests_refuse_before_configuration_or_allocation(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from scripts import _docker_test_run as guard
+    from scripts import isolated_journey_supervisor as supervisor
+    from tests import test_generated_app_container_smoke as smoke
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unverified Desktop reached configuration, allocation or materialization")
+
+    monkeypatch.setattr(guard.sys, "platform", "win32")
+    monkeypatch.setattr(supervisor, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path / "unverified"))
+    monkeypatch.setenv("MOZAIKS_RUN_REPO_HOST_DOCKER_SMOKE", "1")
+    monkeypatch.setenv("MOZAIKS_RUN_GENERATED_APP_DOCKER_SMOKE", "1")
+    monkeypatch.setattr(guard, "_exclusive", unexpected)
+    monkeypatch.setattr(guard._Docker, "command", unexpected)
+    monkeypatch.setattr(smoke, "_assemble_from_payload", unexpected)
+    message = "Docker Desktop.*VHDX.*backing volume.*native Linux"
+    with pytest.raises(guard.GuardError, match=message):
+        guard.ci_preflight()
+    with pytest.raises(guard.GuardError, match=message):
+        smoke.test_repo_host_image_serves_health()
+    with pytest.raises(guard.GuardError, match=message):
+        await smoke.test_materialized_generated_app_image_boots_and_serves_runtime(tmp_path)
+    with pytest.raises(guard.GuardError, match=message):
+        with supervisor.IsolatedJourneySupervisor.docker_journey(timeout_seconds=10, workspace=tmp_path):
+            pytest.fail("unverified Desktop reached a supervised service")

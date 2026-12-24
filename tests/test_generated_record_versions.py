@@ -4,12 +4,22 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
+from factory_app.workflows.AppGenerator.tools.app_validation import (
+    validate_module_implementation_contract,
+)
 from factory_app.workflows.AppGenerator.tools.assembly_phase import _merge_code_files
+from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import (
+    _build_file_contracts_body,
+)
 from mozaiksai.core.workflow.generator_support.code_files import extract_code_file_map_from_payload
+from mozaiksai.core.workflow.generator_support.module_read_actions import (
+    materialize_module_read_implementations,
+)
 from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import (
     SCHEMA_VERSION,
     load_module_smoke_fixtures,
@@ -18,6 +28,7 @@ from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import (
 from mozaiksai.core.workflow.generator_support.module_write_actions import (
     close_module_actions,
     materialize_module_actions,
+    materialize_module_write_implementations,
 )
 from tests.test_appgenerator_module_write_actions import (
     MANIFEST,
@@ -29,6 +40,7 @@ from tests.test_appgenerator_module_write_actions import (
 )
 
 FIXTURES = f"modules/{MODULE}/contracts/fixtures.yaml"
+SERVICE = f"modules/{MODULE}/backend/service.py"
 VERSION = "expected_updated_at"
 
 
@@ -335,3 +347,124 @@ def test_neither_required_timestamp_can_be_substituted(field, substitution):
     files[FIXTURES] = yaml.safe_dump(document)
     with pytest.raises(ValueError, match=f"bind {field} to the same record"):
         load_module_smoke_fixtures(files)
+
+
+def _service_files(source):
+    context = _context("revise", "approve")
+    files = extract_code_file_map_from_payload(close_module_actions(_sample(), **context))
+    files["data/contract.json"] = json.dumps(context["data_contract"])
+    files[SERVICE] = source
+    files[f"modules/{MODULE}/backend/base_handler.py"] = """
+from . import service
+
+class Base:
+    async def revise(self, ctx, **params):
+        return await service.revise(ctx, params)
+
+    async def approve(self, ctx, **params):
+        return await service.approve(ctx, params)
+"""
+    files[f"modules/{MODULE}/backend/handler.py"] = "from .base_handler import Base\nclass TaskManagementHandler(Base):\n    __slots__ = ()\n"
+    files.update(materialize_module_write_implementations(files, owned_paths=[f"modules/{MODULE}/backend/handler.py"], **context))
+    files.update(materialize_module_read_implementations(
+        files, app_build_plan=context["app_build_plan"], data_contract=context["data_contract"],
+        owned_paths=[f"modules/{MODULE}/backend/handler.py"],
+    ))
+    return files
+
+
+def test_service_prompt_projects_post_dispatch_fields_from_the_admitted_module():
+    ctx = _context("revise", "approve")
+    payload = _sample()
+    _actions(payload)["revise"]["input_schema"]["properties"]["title"] = {"type": "string"}
+    ctx["dependency_task_outputs"] = {"contract": close_module_actions(payload, **ctx)}
+    ctx["current_build_task"] = {"capability_pack_id": MODULE, "owned_paths": [SERVICE]}
+    text = _build_file_contracts_body(SimpleNamespace(name="ServiceAgent", context_variables=ctx), {})
+    assert "runtime consumes expected_updated_at" in text
+    assert "  - approve: task_id" in text.splitlines()
+    assert "  - revise: task_id, title" in text.splitlines()
+
+
+def test_task_and_final_validation_reject_consumed_version_in_both_module_functions():
+    files = _service_files("""
+async def revise(ctx, params):
+    return params["expected_updated_at"]
+
+async def approve(ctx, values):
+    return values.get("expected_updated_at")
+""")
+    with pytest.raises(ValueError, match="runtime|Runtime") as caught:
+        materialize_module_write_implementations(files, **_context("revise", "approve"), owned_paths=[SERVICE])
+    assert all(f"{name} receives only ['task_id']" in str(caught.value) for name in ("approve", "revise"))
+    result = validate_module_implementation_contract(files)
+    assert not result["passed"]
+    assert [(d["path"], d["test"]) for d in result["failed_tests"]] == [(SERVICE, "module_service_record_version")] * 2
+    assert all("expected_updated_at" in d["fix_suggestion"] for d in result["failed_tests"])
+
+
+def test_runtime_precondition_keeps_separately_declared_service_timestamp():
+    files = _service_files("""
+async def approve(ctx, params):
+    return params["task_id"]
+
+async def revise(ctx, params):
+    return params["updated_at"]
+""")
+    files.update(_dual_timestamp_files())
+    materialize_module_write_implementations(files, **_context("revise", "approve"), owned_paths=[SERVICE])
+    result = validate_module_implementation_contract(files)
+    assert result["passed"], result["failed_tests"]
+
+
+@pytest.mark.parametrize(("argument", "signature"), [
+    ("params['settings']", "options"), ("options=params.get('settings')", "*, options"),
+    ("**params['settings']", "**options"),
+])
+def test_delegated_object_keys_are_not_top_level_action_inputs(argument, signature):
+    files = _service_files(f"""
+async def revise(ctx, {signature}):
+    return options["enabled"], options.get("expected_updated_at")
+""")
+    base = f"modules/{MODULE}/backend/base_handler.py"
+    files[base] = files[base].replace("service.revise(ctx, params)", f"service.revise(ctx, {argument})")
+    manifest = yaml.safe_load(files[MANIFEST])
+    action = next(a for a in manifest["actions"] if a["id"] == "revise")
+    action["input_schema"]["properties"]["settings"] = {
+        "type": "object", "properties": {"enabled": {"type": "boolean"}, VERSION: {"type": "string"}},
+    }
+    files[MANIFEST] = yaml.safe_dump(manifest)
+    materialize_module_write_implementations(files, **_context("revise", "approve"), owned_paths=[SERVICE])
+    result = validate_module_implementation_contract(files)
+    assert result["passed"], result["failed_tests"]
+
+
+@pytest.mark.parametrize(("argument", "signature"), [
+    ("forwarded", "args"), ("args=forwarded", "*, args"), ("**forwarded", "**args"),
+])
+def test_delegated_request_aliases_keep_the_precondition_check(argument, signature):
+    files = _service_files(f"""
+class Actions:
+    async def revise(self, ctx, {signature}):
+        values = args
+        return values["expected_updated_at"]
+""")
+    base = f"modules/{MODULE}/backend/base_handler.py"
+    files[base] = files[base].replace(
+        "return await service.revise(ctx, params)", f"forwarded = params\n        return await service.Actions().revise(ctx, {argument})",
+    )
+    with pytest.raises(ValueError, match="Runtime consumes expected_updated_at"):
+        materialize_module_write_implementations(files, **_context("revise", "approve"), owned_paths=[SERVICE])
+    result = validate_module_implementation_contract(files)
+    assert [d["test"] for d in result["failed_tests"]] == ["module_service_record_version"]
+
+
+@pytest.mark.parametrize("access", ["request['expected_updated_at']", "request.pop('expected_updated_at')"])
+def test_dispatch_guard_covers_handler_kwargs_and_does_not_reserve_unrelated_business_fields(access):
+    files = _service_files("async def approve(ctx, params):\n    return params['task_id']\n")
+    base = f"modules/{MODULE}/backend/base_handler.py"
+    files[base] = files[base].replace("**params", "**request").replace("ctx, params", "ctx, request")
+    files[base] = files[base].replace("return await service.approve(ctx, request)", "return " + access)
+    result = validate_module_implementation_contract(files)
+    assert [d["test"] for d in result["failed_tests"]] == ["module_handler_record_version"]
+    files["data/contract.json"] = '{"version": "1", "surfaces": []}'
+    assert validate_module_implementation_contract(files)["passed"]

@@ -25,6 +25,25 @@
   Dot-source this file; it defines functions only.
 #>
 
+function Assert-DockerTestPreflight {
+  # Only explicit, process-scoped Docker test opt-ins. Interactive startup can
+  # still proceed without a validator. A governed test cannot use that fallback.
+  if ($env:MOZAIKS_RUN_STUDIO_DOCKER_TEST -eq "1" -or
+      $env:MOZAIKS_RUN_GENERATED_APP_DOCKER_SMOKE -eq "1" -or
+      $env:MOZAIKS_RUN_REPO_HOST_DOCKER_SMOKE -eq "1" -or
+      $env:MOZAIKS_RUN_REPOSITORY_DOCKER_PROOF -eq "1" -or
+      $env:MOZAIKS_RUN_SEALED_DOCKER_SMOKE -eq "1" -or
+      $env:MOZAIKS_RUN_SUBSCRIPTION_TOKEN_DOCKER_SMOKE -eq "1" -or
+      $env:MOZAIKS_RUN_ACP_CONTAINER_PROOF -eq "1" -or
+      $env:MOZAIKS_RUN_ACP_WORKER_IMAGE_PROOF -eq "1" -or
+      $env:MOZAIKS_TEST_CONTAINED_SMOKE_IMAGE -or $env:MOZAIKS_QUALIFICATION_TEST_IMAGE) {
+    throw ("Automated Docker test blocked before startup. This launcher cannot verify Docker Desktop storage. " +
+           "Arrange an attended read-only check binding the active local daemon and builder to the exact " +
+           "VHDX and its physical backing volume, including free space for test growth and reserve. " +
+           "Use the guarded native Linux runner until that binding can be verified.")
+  }
+}
+
 function Get-LocalImageId {
   param([string]$Reference)
 
@@ -180,6 +199,7 @@ function Resolve-ValidatorImage {
     [string]$LogPrefix = "[validator]"
   )
 
+  Assert-DockerTestPreflight
   # Native commands report through exit codes here, never through exceptions.
   $ErrorActionPreference = "Continue"
   $name = "MOZAIKS_APP_RUNTIME_IMAGE_ID"

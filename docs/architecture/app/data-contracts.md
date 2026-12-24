@@ -25,10 +25,11 @@ Module collections read BSON datetimes as timezone-aware UTC values, including
 timestamps inside nested objects. Compare them with an aware clock such as
 `datetime.now(timezone.utc)`. The setting is local to the module collection.
 
-For a conditional edit, include the expected version and any content or state
-conditions in the atomic update filter. A zero `matched_count` means the
-condition failed. A matched write can leave the data unchanged. Return the
-persisted record to the client, including its stored version.
+For a conditional edit, include content and state predicates in the atomic
+update filter. The runtime binds the version for a reviewed record action.
+For a service-managed version the repository must bind it explicitly.
+A zero `matched_count` means the condition failed. A matched write can leave the data unchanged.
+Return the persisted record to the client, including its stored version.
 
 ### Reviewed changes to one record
 
@@ -45,6 +46,11 @@ delete. A successful update advances the timestamp by at least one stored
 millisecond. The service must reread the persisted row and emit success only
 after the write succeeds. Keep prior side effects out of the action.
 
+The browser sends `expected_updated_at` in the request. Handlers and services
+cannot read that key from their arguments. Leave the action schema intact and
+let the runtime enforce the original version even if the service rereads the
+row. A separately declared `updated_at` business input remains available.
+
 Missing or malformed versions return HTTP 400. A failed write precondition
 returns HTTP 409 (`RECORD_CONFLICT`). Keep the unsaved draft visible and offer
 reload and review. Never retry with a freshly fetched version on the user's
@@ -52,8 +58,8 @@ behalf. This is a single-record precondition. It does not make a multi-step
 service transactional.
 
 BSON stores dates to the millisecond. A fresh Python clock value can differ
-from the reread value even after a successful write. When `updated_at` serves
-as a version, use `next_record_timestamp(stored["updated_at"])` from
+from the reread value even after a successful write. Only for service-managed
+versions, use `next_record_timestamp(stored["updated_at"])` from
 `mozaiksai.core.runtime.persistence` for the new value. Pass the current
 database value to this helper. Keep the client's expected version in the
 filter. Even two edits in the same millisecond must have distinct versions.
