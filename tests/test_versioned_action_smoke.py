@@ -116,6 +116,7 @@ async def test_custom_action_without_canonical_create_requires_explicit_setup(tm
     "ignored_edit", "ignored_required_edit", "fixture_ignored_edit", "fixture_normalized", "normalized", None,
     "date_stamp", "offset_stamp", "submillisecond", "wrong_id_only", "wrong_nested_id", "valid_id_only",
     "false_deletion", "wrong_deleted_id", "stale_stamp_only",
+    "mixed_wrong_id", "mixed_stale_stamp", "mixed_valid", "direct_with_metadata",
 ])
 async def test_observer_uses_each_saved_row_once_with_a_real_edit(tmp_path, monkeypatch, defect):
     files = _bundle()
@@ -144,6 +145,14 @@ async def test_observer_uses_each_saved_row_once_with_a_real_edit(tmp_path, monk
         "wrong_id_only": {"task_id": "string"}, "valid_id_only": {"task_id": "string"},
         "wrong_nested_id": {"task_id": "string"}, "stale_stamp_only": {"updated_at": "string"},
     }
+    if defect in {"mixed_wrong_id", "mixed_stale_stamp", "mixed_valid", "direct_with_metadata"}:
+        direct = "task_id" if defect == "mixed_stale_stamp" else "updated_at"
+        for action in module["actions"][-2:]:
+            receipt = dict(action["output_schema"]["properties"])
+            receipt[direct] = {"type": "string"}
+            if defect == "direct_with_metadata":
+                receipt = {**receipt["item"]["properties"], "metadata": receipt["item"]}
+            action["output_schema"] = {"type": "object", "properties": receipt, "required": list(receipt)}
     if defect in receipts:
         props = {name: {"type": kind} for name, kind in receipts[defect].items()}
         receipt = {"type": "object", "properties": props, "required": list(props)}
@@ -198,6 +207,13 @@ async def test_observer_uses_each_saved_row_once_with_a_real_edit(tmp_path, monk
         rows[key]["updated_at"] += timedelta(milliseconds=1)
         output = previous if defect == "old_values" else dict(rows[key])
         output["updated_at"] = rows[key]["updated_at"].replace(tzinfo=UTC).isoformat()
+        if defect == "direct_with_metadata":
+            return 200, {**output, "metadata": {"updated_at": now.isoformat(), "task_id": "other"}}, "200"
+        if defect == "mixed_stale_stamp":
+            return 200, {"task_id": key, "item": {**output, "updated_at": now.isoformat()}}, "200"
+        if defect in {"mixed_wrong_id", "mixed_valid"}:
+            inner = {**output, "task_id": "wrong" if defect == "mixed_wrong_id" else key}
+            return 200, {"updated_at": output["updated_at"], "item": inner}, "200"
         if defect == "wrong_row":
             output["task_id"] = "different"
         if defect == "submillisecond":
@@ -226,7 +242,10 @@ async def test_observer_uses_each_saved_row_once_with_a_real_edit(tmp_path, monk
         assert [row.passed for row in checks] == [False, True]
         assert "edit to title" in checks[0].message
     else:
-        good = {None, "declared_delete", "normalized", "fixture_normalized", "date_stamp", "offset_stamp", "valid_id_only"}
+        good = {
+            None, "declared_delete", "normalized", "fixture_normalized", "date_stamp", "offset_stamp",
+            "valid_id_only", "mixed_valid", "direct_with_metadata",
+        }
         assert all(row.passed == (defect in good) for row in checks)
 
 

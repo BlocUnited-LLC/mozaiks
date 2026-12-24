@@ -2684,18 +2684,24 @@ async def _versioned_action(
     output = _output_schema(module, action)
     member = _declared_member(output, kind="object", canonical="item")
     props = _properties(output)
-    direct = key in props or "updated_at" in props
-    visible = props if direct else _properties(props.get(member or "", {}))
-    returned = body if direct else _response_member(body, output, kind="object", canonical="item")
-    if key in visible and (not isinstance(returned, Mapping) or returned.get(key) != version.identity):
-        return run.record(tag, False, f"{tag} did not return the selected record ID.", path=service_path)
+    # A response can declare both a summary and an item. Check each independently.
+    # A direct row's arbitrary nested objects are business data, not additional rows.
+    receipts = [(props, body)] if key in props or "updated_at" in props else []
+    if member and (not receipts or member == "item"):
+        nested = _properties(props[member])
+        if key in nested or "updated_at" in nested:
+            receipts.append((nested, body.get(member) if isinstance(body, Mapping) else None))
+    for visible, returned in receipts:
+        if key in visible and (not isinstance(returned, Mapping) or returned.get(key) != version.identity):
+            return run.record(tag, False, f"{tag} did not return the selected record ID.", path=service_path)
     deleted = (_schema_type(props.get("deleted", {})) == "boolean"
                and isinstance(body, Mapping) and body.get("deleted") is True)
     if deleted and after is not None:
         return run.record(tag, False, f"{tag} reported deletion but the selected record remains.", path=service_path)
     if after is None:
         # Only a declared, confirmed deletion can explain the loss of the original row.
-        deleted = deleted and "deleted" in (output.get("required") or ()) and "updated_at" not in visible
+        deleted = (deleted and "deleted" in (output.get("required") or ())
+                   and all("updated_at" not in columns for columns, _ in receipts))
         if deleted and "_id" in before:
             deleted = await _stored(run, replace(entity, id_field="_id"), before["_id"]) is None
         if deleted:
@@ -2714,18 +2720,20 @@ async def _versioned_action(
     }
     if edits and edits.isdisjoint(changed):
         return run.record(tag, False, f"{tag} did not persist the edit to {', '.join(sorted(edits))}.", path=service_path)
-    if "updated_at" in visible:
-        # The returned version must be usable verbatim by the next conditional write.
-        value = returned.get("updated_at") if isinstance(returned, Mapping) else None
-        try:
-            receipt = RecordVersion.from_request(
-                module.name, [entity.collection], schema["required"], {key: version.identity, EXPECTED_UPDATED_AT: value},
-            )
-        except (ValueError, OverflowError):
-            return run.record(tag, False, f"{tag} returned an unusable record version.", path=service_path)
-        if receipt.stamp != stamp:
-            return run.record(tag, False, f"{tag} returned a stale updated_at for the selected row.", path=service_path)
-    if isinstance(returned, Mapping) and (key in visible or "updated_at" in visible):
+    for visible, returned in receipts:
+        if not isinstance(returned, Mapping):
+            return run.record(tag, False, f"{tag} omitted the declared record.", path=service_path)
+        if "updated_at" in visible:
+            # The returned version must be usable verbatim by the next conditional write.
+            value = returned.get("updated_at")
+            try:
+                receipt = RecordVersion.from_request(
+                    module.name, [entity.collection], schema["required"], {key: version.identity, EXPECTED_UPDATED_AT: value},
+                )
+            except (ValueError, OverflowError):
+                return run.record(tag, False, f"{tag} returned an unusable record version.", path=service_path)
+            if receipt.stamp != stamp:
+                return run.record(tag, False, f"{tag} returned a stale updated_at for the selected row.", path=service_path)
         for name in sorted(changed & visible.keys()):
             if not _stored_field_matches_input(after.get(name), returned.get(name), fields[name], visible[name]):
                 return run.record(tag, False, f"{tag} returned a stale {name} for the selected row.", path=service_path)
