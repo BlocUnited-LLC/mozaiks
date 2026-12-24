@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import hashlib
 import json
 import logging
@@ -42,6 +43,7 @@ import tempfile
 import threading
 import time
 import traceback
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
@@ -52,7 +54,7 @@ from uuid import uuid4
 
 from anyio import CancelScope
 from fastapi import FastAPI, Request
-from httpx import TimeoutException
+from httpx import HTTPError, TimeoutException
 
 from mozaiksai.core.adapters.local_docker_cli import _docker_cli_env, _docker_prefix
 
@@ -80,6 +82,16 @@ _STEP_TIMEOUT_SECONDS = 20.0
 _REQUEST_TIMEOUT_SECONDS = 10.0
 _UNREACHABLE_SURFACES = frozenset({"internal", "admin_internal"})
 _RUNTIME_LOGGER = "mozaiks.workflow"
+# Contained mode: the probe tags each call, and the app container keeps the
+# action exception its runtime logged for that call, so a failed check can
+# name the error as it does in-process. The app is untrusted: its answer is
+# bounded, and a path is kept only when it names a bundle file.
+_SMOKE_CALL_HEADER = "x-mozaiks-smoke-call"
+_SMOKE_CALL_ID = re.compile(r"[0-9a-f]{32}")
+_SMOKE_CALL: contextvars.ContextVar[str | None] = contextvars.ContextVar("mozaiks_smoke_call", default=None)
+_SERVED_EXCEPTION_CALLS = 256
+_SERVED_EXCEPTION_LIMIT = 500
+_BUNDLE_FILE_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,255}")
 # The child's environment: what a Python process needs to start on this OS. No
 # other host variable (secrets, provider keys, MONGO_URI, MOZAIKS_*) is passed.
 _CHILD_ENVIRONMENT = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR",
@@ -1050,6 +1062,65 @@ class _Entity:
         return read_lookup_field(self.collection)
 
 
+def _describe_exception(record: logging.LogRecord, app_root: Path) -> tuple[str | None, str | None]:
+    """A captured exception as text plus the bundle-relative file it was raised in."""
+    if not record.exc_info or not record.exc_info[1]:
+        return None, None
+    exc = record.exc_info[1]
+    text = f"{type(exc).__name__}: {exc}"
+    path = None
+    root = str(app_root.resolve())
+    for frame in reversed(traceback.extract_tb(record.exc_info[2])):
+        filename = str(Path(frame.filename).resolve())
+        if filename.startswith(root):
+            path = PurePosixPath(Path(filename).relative_to(root)).as_posix()
+            text += f" (at {path}:{frame.lineno})"
+            break
+    return text, path
+
+
+class _SmokeCallMiddleware:
+    """Contained app: bind the probe's call ID to the request while it runs."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        call = None
+        if scope.get("type") == "http":
+            for key, value in scope.get("headers") or ():
+                if key == _SMOKE_CALL_HEADER.encode("ascii"):
+                    candidate = value.decode("latin-1")
+                    call = candidate if _SMOKE_CALL_ID.fullmatch(candidate) else None
+                    break
+        token = _SMOKE_CALL.set(call)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _SMOKE_CALL.reset(token)
+
+
+class _ServedExceptionCapture(logging.Handler):
+    """Contained app: the latest action exception per probe call, bounded."""
+
+    def __init__(self, app_root: Path) -> None:
+        super().__init__(logging.WARNING)
+        self.app_root = app_root
+        self.by_call: OrderedDict[str, tuple[str, str | None]] = OrderedDict()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        call = _SMOKE_CALL.get()
+        if call is None:
+            return
+        text, path = _describe_exception(record, self.app_root)
+        if text is None:
+            return
+        self.by_call[call] = (text, path)
+        self.by_call.move_to_end(call)
+        while len(self.by_call) > _SERVED_EXCEPTION_CALLS:
+            self.by_call.popitem(last=False)
+
+
 class _RunLogCapture(logging.Handler):
     """Keep the runtime's warning and error records (the child runs one smoke)."""
 
@@ -1124,6 +1195,7 @@ class _SmokeRun:
         self.rejected_events: list[tuple[str, str, Any]] = []
         self.reported_rejections: set[tuple[str, str, str, str, str]] = set()
         self.external_server = False
+        self.served_exceptions: _ServedExceptionCapture | None = None
         self.external_probe = False
         self.probe_nonce = ""
 
@@ -1185,20 +1257,33 @@ class _SmokeRun:
     def _exception_detail(self, since: int) -> tuple[str | None, str | None]:
         """The last captured action exception after ``since``: text and bundle-relative file."""
         for record in reversed(self.capture.records[since:]):
-            if not record.exc_info or not record.exc_info[1]:
-                continue
-            exc = record.exc_info[1]
-            text = f"{type(exc).__name__}: {exc}"
-            path = None
-            root = str(self.app_root.resolve())
-            for frame in reversed(traceback.extract_tb(record.exc_info[2])):
-                filename = str(Path(frame.filename).resolve())
-                if filename.startswith(root):
-                    path = PurePosixPath(Path(filename).relative_to(root)).as_posix()
-                    text += f" (at {path}:{frame.lineno})"
-                    break
-            return text, path
+            text, path = _describe_exception(record, self.app_root)
+            if text is not None:
+                return text, path
         return None, None
+
+    async def _served_exception_detail(self, call: str) -> tuple[str | None, str | None]:
+        """Ask the contained app which exception its runtime logged for this call.
+
+        In contained mode the app's logs stay in its own container, so the probe
+        cannot read them directly; the call ID it sent identifies the request.
+        """
+        try:
+            response = await asyncio.wait_for(
+                self.http.get("/__mozaiks_smoke_exception", params={"call": call}),
+                timeout=_REQUEST_TIMEOUT_SECONDS,
+            )
+            body = response.json() if response.status_code == 200 else None
+        except (HTTPError, OSError, TimeoutError, TimeoutException, ValueError):
+            return None, None
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str) or not body["text"].strip():
+            return None, None
+        exception = " ".join(body["text"].split())[:_SERVED_EXCEPTION_LIMIT]
+        path = body.get("path")
+        if (not isinstance(path, str) or not _BUNDLE_FILE_PATH.fullmatch(path)
+                or ".." in PurePosixPath(path).parts):
+            path = None
+        return exception, path
 
     def _with_scopes(self, principal: _Principal, scopes: list[str]) -> _Principal:
         label = f"{principal.label} +{','.join(scopes)}"
@@ -1349,7 +1434,9 @@ class _SmokeRun:
         self.emit("calling", module=module, action=action, principal=principal.label, method=method)
         url = f"/api/modules/{module}/{action}"
         headers = {"Authorization": f"Bearer {principal.token}"}
+        call = uuid4().hex
         if self.external_probe:
+            headers[_SMOKE_CALL_HEADER] = call
             assertion = {
                 "nonce": self.probe_nonce, "user_id": principal.user_id,
                 "workspace_id": principal.workspace_id, "label": principal.label,
@@ -1384,7 +1471,10 @@ class _SmokeRun:
             summary += f": {detail[0].get('msg')} at {detail[0].get('loc')}"
         self.last_exception_path = None
         if response.status_code >= 500:
-            exception, self.last_exception_path = self._exception_detail(since)
+            if self.external_probe:
+                exception, self.last_exception_path = await self._served_exception_detail(call)
+            else:
+                exception, self.last_exception_path = self._exception_detail(since)
             if exception:
                 summary += f"; {exception}"
         return response.status_code, body, summary
@@ -1565,6 +1655,8 @@ async def _boot(run: _SmokeRun, initial_environment: set[str]) -> bool:
     registry.register(executor)
 
     app = FastAPI()
+    if run.external_server:
+        app.add_middleware(_SmokeCallMiddleware)
     app.state.loaded_app_id = run.app_id
     app.state.executor_registry = registry
     app.state.module_action_surfaces = {module.name: module.action_api_surface_map for module in load.modules}
@@ -1635,6 +1727,12 @@ async def _boot(run: _SmokeRun, initial_environment: set[str]) -> bool:
                 "modules": sorted(module.name for module in load.modules),
                 "failed_modules": sorted(load.failed_module_names),
             }
+
+        @app.get("/__mozaiks_smoke_exception")
+        async def smoke_exception(call: str) -> dict[str, Any]:
+            served = run.served_exceptions
+            detail = served.by_call.get(call) if served is not None and _SMOKE_CALL_ID.fullmatch(call) else None
+            return {"text": detail[0], "path": detail[1]} if detail else {"text": None, "path": None}
 
     declared_routers = _declared_extensions(load.modules, "api_router")
     if declared_routers:
@@ -3079,6 +3177,9 @@ async def _serve_imported_app(database_name: str, observer_nonce: str, mongo_uri
     run = _SmokeRun(Path(_CONTAINED_APP_ROOT), client, database_name, lambda *_args, **_kwargs: None)
     run.external_server = True
     run.probe_nonce = observer_nonce
+    run.served_exceptions = _ServedExceptionCapture(run.app_root)
+    runtime_logger = logging.getLogger(_RUNTIME_LOGGER)
+    runtime_logger.addHandler(run.served_exceptions)
     try:
         booted = await _boot(run, set(os.environ))
         if not booted or any(outcome.passed is False for outcome in run.outcomes):
@@ -3090,6 +3191,7 @@ async def _serve_imported_app(database_name: str, observer_nonce: str, mongo_uri
         await server.serve()
         return 0
     finally:
+        runtime_logger.removeHandler(run.served_exceptions)
         if run.http is not None:
             await run.http.aclose()
         client.close()
