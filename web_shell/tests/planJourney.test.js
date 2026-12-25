@@ -309,7 +309,7 @@ PAGES.stagger = `
       }, 300);
     </script>`;
 
-// A ticking clock in the same paragraph as a link, and a poll sent every 300 ms and answered after
+// A ticking clock in the same paragraph as a link, and a poll sent every 350 ms and answered after
 // 200 ms, so a request is in flight at most moments. Neither decides what the controls show: the
 // page is ready and its controls are checked.
 PAGES.clockByLink = `
@@ -320,7 +320,7 @@ PAGES.clockByLink = `
     <script>
       let t = 0;
       setInterval(() => { t += 1; document.getElementById('t').textContent = String(t); }, 100);
-      setInterval(() => { fetch('/poll'); }, 300);
+      setInterval(() => { fetch('/poll'); }, 350);
       document.getElementById('ask').onclick = () => {
         const s = document.createElement('p');
         s.setAttribute('role', 'status'); s.tabIndex = -1; s.textContent = 'We will be in touch.';

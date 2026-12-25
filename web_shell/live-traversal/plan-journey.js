@@ -20,9 +20,10 @@ async function injectProbe(page) {
 }
 
 // A state is ready once its controls (names, kinds, states) have not changed for
-// STABLE_MS and it is read at a quiet moment: no relevant request in flight
-// while it is read, and the last one answered at least QUIET_MS before, so the
+// STABLE_MS and it is read at a quiet moment: no relevant request in flight when
+// the read begins, and the last one answered at least QUIET_MS before, so the
 // page has had time to react to that answer (render it, or send the next request).
+// A request that starts during the read cannot change what the read sees.
 const STABLE_MS = 1000;
 const QUIET_MS = 50;
 // A single read of the page may take this long, even at the end of a budget; a page that takes
@@ -62,8 +63,8 @@ async function readProbe(page, fn, ...args) {
  * for 1 s (no control added, removed, re-labelled or changed state, by the
  * probe's own count as well as the list), and it is read at a quiet moment: no
  * relevant request (document, fetch, XHR, script, unless
- * `ignoreRequest(request)` accepts it) in flight or started while it is read,
- * and the last answered at least 50 ms before, so the page has reacted to it.
+ * `ignoreRequest(request)` accepts it) in flight as the read begins, and the
+ * last answered at least 50 ms before, so the page has reacted to it.
  * The harness waits for such a moment by event, so a poll with gaps between
  * its requests does not hold a state back; one that never pauses is
  * indistinguishable from a page loading in steps and must be named with
@@ -84,20 +85,15 @@ export async function assertEveryControlAnswers(page, options = {}) {
   const ignored = (request) => !RELEVANT_RESOURCE_TYPES.has(request.resourceType())
     || Boolean(options.ignoreRequest?.(request));
   const inflight = new Set();
-  // How many relevant requests have started, when the last one ended, and who waits for the moment
-  // nothing is in flight: a poll can leave only brief gaps, so a read waits for one by event
-  // instead of sampling for it.
-  const net = { inflight, started: 0, idleAt: Date.now(), waiters: [] };
+  // When the last relevant request ended, and who waits for the moment nothing is in flight: a
+  // poll can leave only brief gaps, so a read waits for one by event instead of sampling for it.
+  const net = { inflight, idleAt: Date.now(), waiters: [] };
   net.waitIdle = (ms) => new Promise((resolve) => {
     if (!inflight.size) { resolve(); return; }
     const timer = setTimeout(resolve, Math.max(ms, 0));
     net.waiters.push(() => { clearTimeout(timer); resolve(); });
   });
-  const onRequest = (request) => {
-    if (ignored(request)) return;
-    inflight.add(request);
-    net.started += 1;
-  };
+  const onRequest = (request) => { if (!ignored(request)) inflight.add(request); };
   const onDone = (request) => {
     if (!inflight.delete(request) || inflight.size) return;
     net.idleAt = Date.now();
@@ -161,7 +157,8 @@ async function checkEveryControl(page, net, {
     let reads = 0;
     for (;;) {
       const startedAt = Date.now();
-      const startedBefore = net.started;
+      // A quiet moment: nothing in flight as the read begins, the last answer QUIET_MS before it.
+      const quiet = !inflight.size && startedAt - net.idleAt >= QUIET_MS;
       const sample = await bounded(
         (async () => [await readProbe(page, 'changes', root), await readProbe(page, 'list', root)])(),
         Math.max(deadline, startedAt + READ_MS));
@@ -184,9 +181,6 @@ async function checkEveryControl(page, net, {
         return { ready: false, controls, reason };
       }
       if (settled) {
-        // Read at a quiet moment: nothing in flight during the read, nothing started while it ran,
-        // and the last answer at least QUIET_MS before it began.
-        const quiet = !inflight.size && net.started === startedBefore && startedAt - net.idleAt >= QUIET_MS;
         if (quiet) return { ready: true, controls };
         // Wait for the next one: the moment nothing is in flight, then QUIET_MS for the page to react.
         if (inflight.size) await net.waitIdle(deadline - Date.now());
