@@ -75,6 +75,161 @@ function holdDecision(page) {
   return {held, install, requests};
 }
 
+async function request(page, path, body, status = 200) {
+  return page.evaluate(async ({url, body, status}) => {
+    const headers = {Authorization: 'Bearer ' + await window.mozaiksAuth.getAccessToken(),
+      'Content-Type': 'application/json'};
+    const response = await fetch(url, {headers, method: body ? 'POST' : 'GET', body: JSON.stringify(body)});
+    if (response.status !== status) throw Error('Unexpected Studio status ' + response.status);
+    return response.json();
+  }, {url: api_url + path, body, status});
+}
+
+async function start(client, name, target = {}) {
+  const nonce = randomUUID();
+  const session = await request(client.page, '/api/chats/' + app_id + '/' + name + '/start',
+    {force_new: true, client_request_id: nonce, ...target});
+  assert.equal(session.app_id, app_id);
+  assert.equal(session.user_id, client.id);
+  assert.equal(session.workflow_name, name);
+  assert.equal(session.reused, false);
+  assert.ok(session.chat_id);
+  return {...session, nonce};
+}
+
+const frames = new Map();
+const decisions = new WeakMap();
+function observe(page, session) {
+  const events = [];
+  const posts = [];
+  frames.set(page, events);
+  decisions.set(page, posts);
+  page.on('request', req => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/tool-call/respond')
+      posts.push(req.postDataJSON());
+  });
+  page.on('websocket', ws => {
+    if (new URL(ws.url()).pathname !== session.websocket_url) return;
+    ws.on('framesent', ({payload}) => {
+      if (typeof payload !== 'string' || !payload.startsWith('{')) return;
+      const packet = JSON.parse(payload);
+      if (packet.type === 'user.input.submit') events.push(packet);
+    });
+    ws.on('framereceived', ({payload}) => {
+      if (typeof payload !== 'string' || !payload.startsWith('{')) return;
+      const {type, data, chat_id} = JSON.parse(payload);
+      if (type === 'chat_meta' || type === 'chat.chat_meta') {
+        const same = ['app_id', 'user_id', 'chat_id', 'workflow_name'].every(k => data[k] === session[k]);
+        events.push({type: 'chat_meta', same});
+      }
+      if ((chat_id && chat_id !== session.chat_id) || (data?.chat_id && data.chat_id !== session.chat_id)) return;
+      if (((type === 'chat.text' && data?.replay) || type === 'chat.stream_end') && data?.metadata?.tool_call)
+        events.push({...data.metadata.tool_call, type: 'history.tool_call'});
+      if (['chat.run_complete', 'chat.awaiting_reply', 'chat.tool_call', 'chat.error', 'chat.input_ack'].includes(type))
+        events.push({...data, type});
+    });
+  });
+}
+
+function evidence() {
+  // Fixed labels only. No prompts, headers, OAuth state or arbitrary exception text.
+  const known = new Set(['WORKFLOW_SESSION_TERMINAL', 'CHAT_LOCK_BUSY', 'CHAT_BUSY',
+    'WORKFLOW_EXECUTION_FAILED', 'WORKFLOW_MODEL_UNAVAILABLE', 'WORKFLOW_ACCESS_DENIED']);
+  return Array.from(frames.values(), events => events.map(event => {
+    if (event.type === 'chat.error') return known.has(event.error_code) ? event.error_code : 'error';
+    if (event.type === 'chat.run_complete') return ['paused', 'completed', 'failed'].includes(event.status)
+      ? event.status : 'other';
+    return event.type;
+  }));
+}
+
+const liveApprove = page => page.locator('[data-testid="approval-action-approve"]:not([inert] *)');
+const inlineTitle = 'Approve the runtime UI primitive smoke checkpoint';
+const planTitle = 'Support Triage';
+async function compose(page, text) {
+  const composer = page.locator('form textarea:visible');
+  await expect(composer).toBeEditable();
+  await composer.fill(text);
+  await expect(page.getByRole('button', {name: 'Send message', exact: true})).toBeEnabled();
+  await composer.press('Enter');
+  const sent = () => frames.get(page).filter(e => e.type === 'user.input.submit');
+  await expect.poll(() => sent().length).toBe(1);
+  assert.equal(sent()[0].text, text);
+  assert.ok(sent()[0].context.client_message_id);
+  return sent()[0].context.client_message_id;
+}
+
+async function panel(page) {
+  const region = page.getByRole('region', {name: 'Artifact output stream', exact: true});
+  // A new context has no saved collapsed state. Wait for Studio to open
+  // the panel rather than racing its automatic toggle with a second click.
+  await expect(region).toBeVisible({timeout: 20000});
+  return region;
+}
+
+async function checkPlan(page, session, active) {
+  const {state, fingerprint} = read('plan-before.json');
+  const meta = await request(page, '/api/chats/meta/' + app_id + '/AgentGenerator/' + session.chat_id);
+  assert.equal(meta.chat_id, session.chat_id);
+  assert.equal(meta.workflow_name, session.workflow_name);
+  assert.equal(meta.app_id, app_id);
+  assert.match(fingerprint, /^[0-9a-f]{64}$/);
+  assert.equal(meta.last_artifact.tool_call_id, state.tool_call_id);
+  assert.equal(meta.last_artifact.component_type, 'WorkflowPlanReview');
+  assert.equal(meta.last_artifact.response_available, active);
+  assert.equal(meta.last_artifact.payload.review_id, state.payload.review_id);
+  assert.equal(meta.last_artifact.payload.workflow_count, 1);
+}
+
+const missingReviews = [];
+async function inactive(page, key, region, title) {
+  const {state} = read(key + '-before.json');
+  const meta = () => frames.get(page).filter(e => e.type === 'chat_meta');
+  await expect.poll(() => meta().length, {timeout: 20000}).toBeGreaterThan(0);
+  assert.ok(meta().every(e => e.same));
+  assert.equal(new URL(page.url()).searchParams.get('chat_id'), read(key + '.json').chat_id);
+  if (key === 'inline') {
+    const matched = () => frames.get(page).filter(e => e.tool_call_id === state.tool_call_id &&
+      ['chat.tool_call', 'history.tool_call'].includes(e.type));
+    await expect.poll(() => matched().length, {timeout: 20000}).toBeGreaterThan(0);
+    assert.ok(matched().every(e => e.response_available === false && e.component_type === 'ApprovalCard'));
+    console.log('Matched original inactive inline event on its socket:', matched().map(e => e.type));
+  }
+  const saved = region.getByRole('region', {name: 'Inactive saved review', exact: true});
+  try {
+    await expect(saved).toHaveCount(1, {timeout: 20000});
+  } catch (error) {
+    // Collect the independent stale-denial and resume results on this exact
+    // inactive event even if its card is missing. This still fails the run.
+    if (key !== 'inline' || await saved.count() !== 0) throw error;
+    missingReviews.push(key);
+    console.error('Missing inline card after confirmed inactive replay.');
+  }
+  const inert = saved.locator(':scope > div[inert][aria-disabled=true]');
+  if (!missingReviews.includes(key)) {
+    await expect(saved).toBeVisible();
+    await expect(saved.locator(':scope > p[role=status]')).toContainText('request a fresh review');
+    await expect(inert.locator('h2')).toHaveText(title);
+    await expect(approval(inert)).toBeVisible();
+  }
+  await expect(liveApprove(page)).toHaveCount(0);
+  assert.equal(decisions.get(page).length, 0);
+  assert.equal(frames.get(page).filter(e => e.type === 'user.input.submit').length, 0);
+  const response_data = {action: 'approve', approved: true, status: 'submitted'};
+  if (key === 'plan') {
+    await expect(inert.locator('summary')).toHaveText('Workflow diagram');
+    response_data.review_id = state.payload.review_id;
+  }
+  const denied = await request(page, '/api/tool-call/respond',
+    {event_id: state.tool_call_id, response_data}, 404);
+  assert.match(denied.detail, /event not found or already completed/);
+  assert.equal(decisions.get(page).length, 1);
+  signal(key + '-denied');
+  await wait(key + '-unchanged');
+  if (!missingReviews.includes(key)) await expect(saved).toBeVisible();
+  await expect(liveApprove(page)).toHaveCount(0);
+}
+
 let stage = 'Keycloak sign-in';
 try {
   const {page: stale, id: owner} = await signIn();
@@ -98,14 +253,14 @@ try {
   assert.ok(session.chat_id);
   signal('session.json', {...session, review_id: review});
   await wait('seeded');
-  const chat = base_url + '/chat/' + app_id + '/' + workflow + '?mode=workflow&chat_id=' + session.chat_id;
   const extraStarts = [];
   const sockets = new WeakMap();
-  async function openChat(client) {
+  async function openChat(client, target = session) {
+    const chat = base_url + '/chat/' + app_id + '/' + target.workflow_name + '?mode=workflow&chat_id=' + target.chat_id;
     assert.equal(client.id, owner);
     const page = client.page;
     page.on('websocket', socket => {
-      if (new URL(socket.url()).pathname === session.websocket_url) sockets.set(page, true);
+      if (new URL(socket.url()).pathname === target.websocket_url) sockets.set(page, true);
     });
     page.on('request', req => {
       if (req.method() === 'POST' && new URL(req.url()).pathname.endsWith('/start')) extraStarts.push(1);
@@ -169,6 +324,63 @@ try {
   await active.close();
   console.log('Owner reconnected to the same pending review. Saved once, HTTP confirmation lost.');
 
+  stage = 'start the real AG2 smoke workflow with scripted provider HTTP';
+  const intakeClient = await signIn();
+  const inline = await start(intakeClient, workflow);
+  assert.notEqual(inline.chat_id, session.chat_id);
+  inline.intake = 'Review checkpoint ' + inline.nonce;
+  signal('inline.json', inline);
+  observe(intakeClient.page, inline);
+  const intake = await openChat(intakeClient, inline);
+  stage = 'AG2 intake pause';
+  await expect.poll(() => frames.get(intake).some(event => event.type === 'chat.awaiting_reply' ||
+    (event.type === 'chat.run_complete' && event.awaiting_user_input)), {timeout: 20000}).toBe(true);
+  await expect(intake.getByText('What should we review?', {exact: true})).toBeVisible();
+  stage = 'leave the actual inline review unanswered';
+  const intakeId = await compose(intake, inline.intake);
+  await expect(intake.getByRole('heading', {name: inlineTitle, exact: true})).toBeVisible({timeout: 20000});
+  await approval(intake).click({trial: true});
+  signal('inline-visible');
+  await wait('inline-before.json');
+  assert.equal(decisions.get(intake).length, 0);
+  assert.equal(frames.get(intake).filter(e => e.type === 'chat.input_ack' &&
+    e.client_message_id === intakeId && e.status === 'accepted').length, 1);
+  assert.ok(sockets.has(intake));
+  await intake.close();
+  console.log('Unanswered inline review has a live waiter and one durable pending AG2 turn.');
+
+  stage = 'signed-in draft and build-bound plan review';
+  const planClient = await signIn();
+  assert.equal(planClient.id, owner);
+  const {app: draft} = await request(planClient.page, '/api/studio/apps', {name: planTitle});
+  assert.equal(draft.chat_app_id, app_id);
+  assert.equal(draft.owner_user_id, owner);
+  assert.equal(draft.lifecycle_state, 'draft');
+  assert.ok(draft.build_registry_id && draft.app_id);
+  signal('draft.json', draft);
+  await wait('source.json');
+  const plan = await start(planClient, 'AgentGenerator', {
+    build_registry_id: draft.build_registry_id, source_chat_id: read('source.json').chat,
+  });
+  signal('plan.json', plan);
+  await wait('plan-seeded');
+  observe(planClient.page, plan);
+  const bound = await openChat(planClient, plan);
+  await expect(bound.getByText('Review the triage workflow.', {exact: true}).first()).toBeVisible({timeout: 20000});
+  assert.ok(sockets.has(bound));
+  signal('plan-connected');
+  stage = 'leave interactive WorkflowPlanReview unanswered';
+  const artifact = await panel(bound);
+  await expect(artifact.getByRole('heading', {name: planTitle, exact: true})).toBeVisible({timeout: 20000});
+  await expect(artifact.locator('summary')).toHaveText('Workflow diagram');
+  await approval(artifact).click({trial: true});
+  signal('plan-visible');
+  await wait('plan-before.json');
+  await checkPlan(bound, plan, true);
+  assert.equal(decisions.get(bound).length, 0);
+  await bound.close();
+  console.log('Owned AgentGenerator binding, selection fingerprint and pending plan event verified.');
+  signal('restart-requested');
   stage = 'Studio process restart';
   await promisify(execFile)(environment.python, [launcher, 'restart-api', '--evidence-dir', root], {timeout: 155000});
   await wait('restarted.json');
@@ -208,12 +420,75 @@ try {
   console.log('Incorrect prior-decision messages:', wrong, 'uncaught page errors:', uncaught);
   assert.equal(wrong, 0);
   assert.deepEqual(uncaught, []);
+
+  stage = 'reopen the unanswered plan in a fresh authenticated context';
+  const planUser = await signIn();
+  observe(planUser.page, plan);
+  const savedPlan = await openChat(planUser, plan);
+  await inactive(savedPlan, 'plan', await panel(savedPlan), planTitle);
+  assert.ok(sockets.has(savedPlan));
+  await checkPlan(savedPlan, plan, false);
+  await savedPlan.close();
+  console.log('WorkflowPlanReview reopened inert. Stale event refused, binding and Mongo snapshot unchanged.');
+
+  stage = 'reopen the unanswered inline review without triggering AG2';
+  const resumeUser = await signIn();
+  observe(resumeUser.page, inline);
+  const resumed = await openChat(resumeUser, inline);
+  await inactive(resumed, 'inline', resumed.getByRole('log'), inlineTitle);
+  assert.ok(sockets.has(resumed));
+  console.log('Stale inline event refused, original pending turn and Mongo snapshot unchanged.');
+  stage = 'explicit composer resume of the durable turn';
+  const resumeId = await compose(resumed, 'Resume this checkpoint and request a fresh review.');
+  const fresh = liveApprove(resumed);
+  await expect(fresh).toHaveCount(1, {timeout: 20000});
+  await expect(fresh).toBeEnabled();
+  await expect(fresh.locator('xpath=ancestor::section[1]').locator('h2')).toHaveText(inlineTitle);
+  signal('fresh-visible');
+  await wait('fresh.json');
+  const {event} = read('fresh.json');
+  assert.notEqual(event, read('inline-before.json').state.tool_call_id);
+  stage = 'approve only the newly issued inline event';
+  const submitted = resumed.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname === '/api/tool-call/respond');
+  await fresh.click();
+  const ack = await submitted;
+  assert.equal(ack.status(), 200);
+  assert.deepEqual(await ack.json(), {status: 'success'});
+  const posted = ack.request().postDataJSON();
+  assert.equal(posted.event_id, event);
+  assert.equal(posted.response_data.action, 'approve');
+  assert.equal(posted.response_data.approved, true);
+  stage = 'verify one actual downstream emission and terminal settlement';
+  const terminal = () => frames.get(resumed).filter(e => e.type === 'chat.run_complete' && e.status === 'completed');
+  await expect.poll(() => terminal().length, {timeout: 20000}).toBe(1);
+  assert.equal(terminal()[0].run_completed, true);
+  assert.equal(terminal()[0].awaiting_user_input, false);
+  signal('terminal');
+  await wait('resumed');
+  assert.equal(terminal().length, 1);
+  assert.equal(frames.get(resumed).filter(e => e.type === 'chat.tool_call' &&
+    e.component_type === 'DiagramViewer' && e.awaiting_response === false).length, 1);
+  assert.equal(decisions.get(resumed).length, 2);
+  assert.equal(frames.get(resumed).filter(e => e.type === 'chat.input_ack').length, 0);
+  await expect.poll(() => frames.get(resumed).filter(e => e.type === 'chat.error' &&
+    e.error_code === 'WORKFLOW_SESSION_TERMINAL' && e.delivery_state === 'refused' &&
+    e.client_message_id === resumeId).length).toBe(1);
+  assert.equal(frames.get(resumed).filter(e => e.type === 'user.input.submit').length, 1);
+  await expect(liveApprove(resumed)).toHaveCount(0);
+  assert.deepEqual(extraStarts, []);
+  assert.deepEqual(uncaught, []);
+  console.log('Explicit resume issued a fresh live event. Accepted once, one diagram and terminal completion.');
+  console.log('Recovery settled the pending turn without adding another user turn to the AG2 channel.');
+  stage = 'every unanswered review was visible and inactive before resume';
+  assert.deepEqual(missingReviews, []);
 } catch (error) {
   // Login failures may include an authorization redirect. Only print the stage and local source line.
   const line = error.stack?.match(/approval-recovery\.mjs:(\d+)/)?.[1];
   const category = /context was destroyed|navigation/i.test(error.message) ? 'navigation'
     : /closed/i.test(error.message) ? 'closed' : error.name;
   console.error('Studio approval recovery failed:', stage, category, 'line', line);
+  console.error('Studio workflow frames', JSON.stringify(evidence()));
   process.exitCode = 1;
 } finally {
   await browser.close();

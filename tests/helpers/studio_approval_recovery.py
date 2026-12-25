@@ -1,7 +1,7 @@
 """Signed-in Studio recovery on the disposable Mongo and Keycloak test services.
 
 Run python -m tests.helpers.studio_approval_recovery from an isolated checkout.
-A seeded user turn and a real UI tool replace generation. No model is called.
+Seeded tool cases and one real AG2 workflow with scripted provider HTTP.
 """
 
 from __future__ import annotations
@@ -132,22 +132,315 @@ async def review(root: Path, server) -> None:
         live.write_json(saved, state)
 
 
-async def host(root: Path, port: int) -> None:
-    import uvicorn
+def script_provider(root: Path, patch) -> None:
+    import httpx
 
+    from tests.test_run_live_workflow_smoke_runtime_host import provider
+
+    # The same HTTP boundary as the real-Mongo AG2 delivery test. No recorded
+    # packets, tool events or decisions are injected into Studio or the browser.
+    scenario = provider.__wrapped__(patch)
+    original = scenario.respond
+    replies = {
+        "IntakeAgent": "What should we review?",
+        "ReviewAgent": json.dumps({"agent_message": "Please review the checkpoint."}),
+        "ArtifactAgent": json.dumps({"agent_message": "Preparing the diagram."}),
+        "SynthesisAgent": json.dumps({
+            "agent_message": "Review complete.", "result": "The approved diagram is ready.",
+            "composer_reply_seen": True, "approved": True, "approval_action": "approve",
+            "artifact_emitted": True, "surface_component": "DiagramViewer",
+        }),
+    }
+
+    def respond(request):
+        body = original(request).json()
+        agent = scenario.agents[-1]
+        with (root / "agent-calls").open("a") as log:
+            print(json.dumps([os.getpid(), agent]), file=log)
+        assert (root / "inline.json").exists()
+        body["choices"][0]["message"]["content"] = replies[agent]
+        return httpx.Response(200, json=body)
+
+    patch.setattr(scenario, "respond", respond)
+
+
+def calls(root):
+    return [json.loads(line) for line in (root / "agent-calls").read_text().splitlines()]
+
+
+async def wait_for(path):
+    while not path.exists():
+        await asyncio.sleep(0.1)
+    return json.loads(path.read_text())
+
+
+async def owned(pm, session):
+    doc = await (await pm._coll()).find_one({
+        "_id": session["chat_id"], "user_id": session["user_id"],
+        "app_id": session["app_id"], "workflow_name": session["workflow_name"],
+        "client_request_id": session["nonce"],
+    })
+    assert doc
+    return doc
+
+
+async def unanswered(pm, transport, session, *, cold):
+    chat, app = session["chat_id"], session["app_id"]
+    component = "ApprovalCard" if session["workflow_name"] == WORKFLOW else "WorkflowPlanReview"
+    [state] = await pm.get_workflow_tool_call_states(chat_id=chat, app_id=app)
+    event = state["tool_call_id"]
+    assert state["component_type"] == component and event.startswith(component + "_")
+    assert state["workflow_name"] == session["workflow_name"]
+    assert state["tool_call_status"] == "pending" and state["tool_call_completed"] is False
+    assert state["awaiting_response"] is True
+    key = (chat, event)
+    if cold:
+        assert key not in transport.pending_tool_call_responses
+        assert key not in transport._buffered_tool_call_responses
+        assert key not in transport._ui_tool_metadata
+    else:
+        assert not transport.pending_tool_call_responses[key].done()
+    doc = await owned(pm, session)
+    artifact = doc["workflow_ui_state"].get("last_artifact")
+    if component == "ApprovalCard":
+        assert state["display"] == "inline" and not artifact
+    else:
+        assert state["display"] == "artifact" and artifact["tool_call_id"] == event
+        assert artifact["component_type"] == component and artifact["payload"] == state["payload"]
+    return {"state": state, "artifact": artifact}
+
+
+async def pending_channel(pm, session):
+    from ag2.network import ChannelState, Hub
+
+    from mozaiksai.core.adapters.ag2_knowledge_store import MongoAG2KnowledgeStore
+    from mozaiksai.core.adapters.ag2_workflow_view import WorkflowHistoryAdapter
+
+    chat, app = session["chat_id"], session["app_id"]
+    assert await pm.chat_has_resumable_run(chat, app, WORKFLOW)
+    store = MongoAG2KnowledgeStore(chat_id=chat, app_id=app, read_only=True)
+    # Inspect durable state only. No clients, timers, registration or replay.
+    hub = Hub(store, ttl_sweep_interval=0, expectation_sweep_interval=0)
+    hub.register_adapter(WorkflowHistoryAdapter())
+    try:
+        await hub.hydrate()
+        [channel] = await hub.list_channels(state=ChannelState.ACTIVE)
+        assert channel.labels["workflow_name"] == WORKFLOW
+        agent = hub.find_agent_id("ReviewAgent")
+        assert agent and agent != channel.creator_id
+        [turn] = await hub.pending_turns_for(agent)
+        assert turn.channel_id == channel.channel_id
+        wal = await store.read(f"/channels/{channel.channel_id}/wal.jsonl")
+        assert wal
+        [trigger] = [event for line in wal.splitlines()
+                     if (event := json.loads(line))["event_type"] == "ag2.msg.text"
+                     and event["event_data"]["text"] == session["intake"]]
+        assert trigger["sender_id"] == channel.creator_id
+        assert trigger["envelope_id"] == turn.triggering_envelope_id
+        return {"channel": channel.channel_id, "agent": agent, "wal": wal}
+    finally:
+        await hub.close()
+
+
+def human_turns(wal):
+    return [event["event_data"]["text"] for line in wal.splitlines()
+            if (event := json.loads(line))["event_type"] == "ag2.msg.text"]
+
+
+async def resume_inline(root, pm, transport, session, before):
+    from mozaiksai.core.adapters.ag2_knowledge_store import MongoAG2KnowledgeStore
+    from mozaiksai.core.data.models import WorkflowStatus
+
+    chat, app = session["chat_id"], session["app_id"]
+    scope = {"chat_id": chat, "app_id": app}
+    earlier = before["state"]
+    await wait_for(root / "fresh-visible")
+    states = await pm.get_workflow_tool_call_states(**scope)
+    assert len(states) == 2 and earlier in states
+    [fresh] = [state for state in states if state != earlier]
+    event = fresh["tool_call_id"]
+    assert event != earlier["tool_call_id"] and event.startswith("ApprovalCard_")
+    assert fresh["workflow_name"] == WORKFLOW and fresh["component_type"] == "ApprovalCard"
+    assert fresh["tool_call_status"] == "pending" and fresh["awaiting_response"] is True
+    assert not transport.pending_tool_call_responses[chat, event].done()
+    assert (chat, earlier["tool_call_id"]) not in transport.pending_tool_call_responses
+    assert calls(root) == before["calls"] + [[os.getpid(), "ReviewAgent"]]
+    live.write_json(root / "fresh.json", {"event": event})
+    await wait_for(root / "terminal")
+    async with asyncio.timeout(10):
+        while (doc := await owned(pm, session))["status"] != WorkflowStatus.COMPLETED:
+            await asyncio.sleep(0.1)
+    states = await pm.get_workflow_tool_call_states(**scope)
+    assert len(states) == 2 and earlier in states
+    [done] = [state for state in states if state["tool_call_id"] == event]
+    assert done["tool_call_completed"] is True and done["responded_at"] and done["completed_at"]
+    assert doc["workflow_ui_state"]["last_artifact"]["component_type"] == "DiagramViewer"
+    store = MongoAG2KnowledgeStore(**scope, read_only=True)
+    channel = before["run"]["channel"]
+    assert await store.list("/channels") == [channel + "/"]
+    wal = await store.read(f"/channels/{channel}/wal.jsonl")
+    # Recovery settles the interrupted turn before delivery of the new
+    # message. Terminal recovery must not also admit a second human turn.
+    assert wal and human_turns(wal) == human_turns(before["run"]["wal"])
+    (root / "resumed").touch()
+
+
+async def prepare_plan(root, pm):
+    from mozaiksai.core.session import create_routed_chat_session
+
+    # An owned predecessor session supplies a genuine build binding. Its
+    # workflow never runs and this fixture does not claim a generated build.
+    draft = await wait_for(root / "draft.json")
+    source = await create_routed_chat_session(
+        workflow_id="ValueEngine", app_id=draft["chat_app_id"], user_id=draft["owner_user_id"],
+        context_variables={}, trigger_meta={"trigger_source": "chat"},
+        build_registry_id=draft["build_registry_id"], persistence_manager=pm,
+    )
+    live.write_json(root / "source.json", {"chat": source})
+
+
+async def plan_review(root, pm, session):
+    from factory_app.workflows.AgentGenerator.tools.mermaid_sequence_diagram import mermaid_sequence_diagram
+    from factory_app.workflows.AgentGenerator.tools.pattern_selection import (
+        pattern_selection,
+        selection_fingerprint,
+        validate_selection,
+    )
+    from mozaiksai.core.workflow.context.adapter import create_context_container
+    from mozaiksai.core.workflow.workflow_manager import workflow_manager
+
+    chat, app = session["chat_id"], session["app_id"]
+    assert session["workflow_name"] == "AgentGenerator"
+    record = workflow_manager.get_ui_tool_record("WorkflowPlanReview")
+    assert record["workflow_name"] == "AgentGenerator" and record["agent"] == "ProjectOverviewAgent"
+    assert record["fn"] == "mermaid_sequence_diagram" and record["mode"] == "artifact"
+    binding = (await owned(pm, session))["run_build_binding"]
+    draft = await wait_for(root / "draft.json")
+    source = await (await pm._coll()).find_one({
+        "_id": (await wait_for(root / "source.json"))["chat"], "app_id": app,
+        "user_id": session["user_id"], "workflow_name": "ValueEngine",
+    })
+    assert source["run_build_binding"] == binding and binding["build_id"]
+    assert binding["build_registry_id"] == draft["build_registry_id"]
+    assert binding["target_app_id"] == draft["app_id"] and binding["phase"] == "genesis"
+    scope = {"chat_id": chat, "app_id": app}
+    assert not await pm.load_run_history(**scope)
+    await pm.append_run_user_message(**scope, content="Review the triage workflow.")
+    assert len(await pm.load_run_history(**scope)) == 1
+    (root / "plan-seeded").touch()
+    await wait_for(root / "plan-connected")
+    ctx = create_context_container(initial={
+        **scope, "user_id": session["user_id"], "workflow_name": "AgentGenerator",
+        "run_build_binding": binding, "coding_participation": "collaborative",
+    })
+    selection = {
+        "pack_name": "Support Triage", "is_multi_workflow": False,
+        "pack_partition_reason": "Triage classifies support requests.",
+        "workflows": [{
+            "name": "Triage", "role": "primary", "description": "Classify requests.",
+            "pattern_id": 1, "pattern_name": "Pipeline", "initial_agent": "WorkflowBundleBuilderAgent",
+            "initial_message": "Classify user requests.", "depends_on": [],
+        }],
+    }
+    assert pattern_selection(PatternSelection=selection, context_variables=ctx) == {
+        "outcome": "selected", "workflow_count": 1,
+    }
+    fingerprint = selection_fingerprint(validate_selection(selection, ctx))
+    task = asyncio.create_task(mermaid_sequence_diagram(
+        MermaidSequenceDiagram={
+            "workflow_name": "Triage", "legend": [], "notes": None,
+            "diagram": "sequenceDiagram\n    participant Owner\n    participant Triage\n\n    Owner->>Triage: Classify request",
+            "agent_message": "Review the triage workflow.",
+        },
+        context_variables=ctx,
+    ))
+    try:
+        while not (root / "plan-visible").exists():
+            if task.done():
+                raise AssertionError("Plan review ended without an answer") from task.exception()
+            await asyncio.sleep(0.1)
+        from mozaiksai.hosts import runtime
+
+        snapshot = await unanswered(pm, runtime.simple_transport, session, cold=False)
+        review = ctx.get("workflow_plan_review")
+        assert review["status"] == "pending" and review["selection_hash"] == fingerprint
+        assert review["review_id"].startswith("workflow_review_")
+        assert review["review_id"] == snapshot["state"]["payload"]["review_id"]
+        live.write_json(root / "plan-before.json", {**snapshot, "binding": binding, "fingerprint": fingerprint})
+        while not (root / "host-stop").exists():
+            if task.done():
+                raise AssertionError("Plan review ended without an answer") from task.exception()
+            await asyncio.sleep(0.1)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled() and ctx.get("workflow_plan_review")["status"] == "pending"
+
+
+async def pending_reviews(root, cold):
+    from mozaiksai.hosts import runtime
+
+    pm, transport = runtime.persistence_manager, runtime.simple_transport
+    inline = await wait_for(root / "inline.json")
+    assert inline["workflow_name"] == WORKFLOW
+    if not cold:
+        await wait_for(root / "inline-visible")
+        snapshot = await unanswered(pm, transport, inline, cold=False)
+        run = await pending_channel(pm, inline)
+        assert calls(root) == [[os.getpid(), "IntakeAgent"], [os.getpid(), "ReviewAgent"]]
+        live.write_json(root / "inline-before.json", {**snapshot, "run": run, "calls": calls(root)})
+        await prepare_plan(root, pm)
+        await plan_review(root, pm, await wait_for(root / "plan.json"))
+        return
+
+    before = await wait_for(root / "inline-before.json")
+    for name in ("plan", "inline"):
+        session = await wait_for(root / f"{name}.json")
+        original = await wait_for(root / f"{name}-before.json")
+        await wait_for(root / f"{name}-denied")
+        saved = await unanswered(pm, transport, session, cold=True)
+        assert saved == {key: original[key] for key in saved}
+        assert calls(root) == before["calls"]
+        if name == "plan":
+            assert (await owned(pm, session))["run_build_binding"] == original["binding"]
+        else:
+            assert await pending_channel(pm, inline) == before["run"]
+        (root / f"{name}-unchanged").touch()
+    await resume_inline(root, pm, transport, inline, before)
+
+
+async def host(root: Path, port: int) -> None:
     def local_only(event, args):
         if event == "socket.connect" and isinstance(args[1], tuple) and args[1][0] not in {"127.0.0.1", "::1"}:
             (root / "unexpected-egress").touch()
             raise RuntimeError("Only loopback services are admitted in the recovery test")
 
     sys.addaudithook(local_only)
+    import pytest
+
     os.environ.update(STUDIO)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("OPENAI_API_KEY", "test-only")
+        patch.setenv("OPENAI_BASE_URL", "https://provider.invalid/v1")
+        script_provider(root, patch)
+        await serve(root, port)
+
+
+async def serve(root: Path, port: int) -> None:
+    import uvicorn
+
     from mozaiksai.hosts.studio import app
 
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, lifespan="on", access_log=False))
 
+    async def exercise():
+        cold = (root / "restart-requested").exists()
+        assert cold == (root / "saved.json").exists()
+        await review(root, server)
+        await pending_reviews(root, cold)
+
     async def watch():
-        task = asyncio.create_task(review(root, server))
+        task = asyncio.create_task(exercise())
         try:
             while not (root / "host-stop").exists():
                 if task.done():
@@ -157,6 +450,8 @@ async def host(root: Path, port: int) -> None:
             server.should_exit = True
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            if not task.cancelled():
+                task.result()
 
     watcher = asyncio.create_task(watch())
     try:
@@ -208,6 +503,9 @@ def run(root: Path) -> None:
             owner.wait(timeout=120)
             if (root / "host-error.json").exists():
                 print("Studio child failure:", (root / "host-error.json").read_text(), flush=True)
+            if (root / "agent-calls").is_file():
+                known = {"IntakeAgent", "ReviewAgent", "ArtifactAgent", "SynthesisAgent"}
+                print("Scripted requests:", [a if a in known else "other" for _, a in calls(root)], flush=True)
             final = json.loads(config.read_text())
             assert final["cleanup_status"] == "complete" and not final.get("forced_api_stop")
             print("Studio cleanup complete", flush=True)
@@ -224,6 +522,13 @@ def run(root: Path) -> None:
     ]
     print("Studio processes:", state["api_pid"], final["api_pid"], "one approval hook", flush=True)
     browser.check_returncode()
+    assert (root / "resumed").is_file()
+    assert calls(root) == [
+        [state["api_pid"], "IntakeAgent"], [state["api_pid"], "ReviewAgent"],
+        [final["api_pid"], "ReviewAgent"], [final["api_pid"], "ArtifactAgent"],
+        [final["api_pid"], "SynthesisAgent"],
+    ]
+    print("Scripted AG2 HTTP: intake, interrupted review, fresh review, one artifact, one synthesis.", flush=True)
 
 
 def evidence_path(value: str) -> Path:
