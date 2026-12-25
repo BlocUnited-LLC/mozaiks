@@ -226,7 +226,31 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
         return self._live_ag2_workflow_runs.pop(chat_id, None)
 
     async def close_live_ag2_workflow_runs(self) -> None:
-        """Close process-local paused runs and their owned AG2 resources."""
+        """Settle this host's turns before closing paused runs and the database."""
+        loop = asyncio.get_running_loop()
+        current = asyncio.current_task()
+
+        def owned_pending(tasks):
+            return {
+                task for task in tasks.values()
+                if task is not current and not task.done() and task.get_loop() is loop
+            }
+
+        # Accepted writes can outlive their HTTP/WS request. Allow persistence
+        # and waiter delivery to finish before interrupting any workflow.
+        finalizers = owned_pending(getattr(self, "_tool_call_response_tasks", {}))
+        if finalizers:
+            await asyncio.wait(finalizers)
+
+        # Cancel concurrently. Each turn unwinds its own holder-checked lease
+        # while Mongo is open. A second cancellation can interrupt that release.
+        turns = owned_pending(self._background_tasks)
+        for task in turns:
+            if not task.cancelling():
+                task.cancel()
+        if turns:
+            await asyncio.wait(turns)
+
         live_runs = tuple(self._live_ag2_workflow_runs.values())
         self._live_ag2_workflow_runs.clear()
         for live_run in live_runs:

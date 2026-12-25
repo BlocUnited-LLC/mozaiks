@@ -506,8 +506,38 @@ export function useConversationModeController({
     }
 
     const resolvedWorkflow = targetWorkflow || currentWorkflowName || resolveWorkflow();
+    const sharedWorkflowMessages = sanitizeVisibleWorkflowMessages(workflowMessagesSharedRef.current);
+    const cachedWorkflowMessages = sanitizeVisibleWorkflowMessages(workflowMessagesCacheRef.current);
+    const pendingInlineIds = new Set();
+    const storedWorkflowTranscript = readStoredWorkflowTranscriptSnapshot(targetChatId, pendingInlineIds);
+    const storedWorkflowTranscriptMatches = Boolean(
+      storedWorkflowTranscript
+      && (
+        !storedWorkflowTranscript.workflowName
+        || !resolvedWorkflow
+        || storedWorkflowTranscript.workflowName === resolvedWorkflow
+      )
+    );
+    const storedWorkflowMessages = storedWorkflowTranscriptMatches
+      ? sanitizeVisibleWorkflowMessages(storedWorkflowTranscript.messages)
+      : [];
+    const selectedWorkflowTranscript = selectBestWorkflowTranscriptMessages([
+      { source: 'shared', messages: sharedWorkflowMessages },
+      { source: 'cached', messages: cachedWorkflowMessages },
+      { source: 'stored', messages: storedWorkflowMessages },
+    ]);
+    const selectedWorkflowMessages = selectedWorkflowTranscript?.messages || [];
+
+    // A fresh Ask tab may have only the disk transcript, which omits pending
+    // decisions. Ask the current socket for a scoped replay in that case.
     const replayOnSwitch = options?.replayOnSwitch !== false;
-    const suppressConnectReplay = !replayOnSwitch;
+    const missingReview = storedWorkflowTranscript?.workflowName === resolvedWorkflow
+      && [...pendingInlineIds].some(id => currentChatIdRef?.current !== targetChatId
+        || currentWorkflowNameRef.current !== resolvedWorkflow
+        || !selectedWorkflowMessages.some(row => row.toolCall?.tool_call_id === id
+          && row.toolCall.workflow_name === resolvedWorkflow));
+
+    const suppressConnectReplay = !replayOnSwitch && !missingReview;
 
     setCurrentChatId(targetChatId);
     setActiveChatId(targetChatId);
@@ -528,43 +558,22 @@ export function useConversationModeController({
     logChatPersistence('workflow_resume_requested', {
       chatId: targetChatId,
       workflowName: resolvedWorkflow,
-      replayOnSwitch,
+      replayOnSwitch: !suppressConnectReplay,
       suppressConnectReplay,
     });
-
-    const sharedWorkflowMessages = sanitizeVisibleWorkflowMessages(workflowMessagesSharedRef.current);
-    const cachedWorkflowMessages = sanitizeVisibleWorkflowMessages(workflowMessagesCacheRef.current);
-    const storedWorkflowTranscript = readStoredWorkflowTranscriptSnapshot(targetChatId);
-    const storedWorkflowTranscriptMatches = Boolean(
-      storedWorkflowTranscript
-      && (
-        !storedWorkflowTranscript.workflowName
-        || !resolvedWorkflow
-        || storedWorkflowTranscript.workflowName === resolvedWorkflow
-      )
-    );
-    const storedWorkflowMessages = storedWorkflowTranscriptMatches
-      ? sanitizeVisibleWorkflowMessages(storedWorkflowTranscript.messages)
-      : [];
-    const selectedWorkflowTranscript = selectBestWorkflowTranscriptMessages([
-      { source: 'shared', messages: sharedWorkflowMessages },
-      { source: 'cached', messages: cachedWorkflowMessages },
-      { source: 'stored', messages: storedWorkflowMessages },
-    ]);
-    const selectedWorkflowMessages = selectedWorkflowTranscript?.messages || [];
 
     const sent = sendWsMessage({
       type: 'chat.switch_workflow',
       chat_id: targetChatId,
-      replay_on_switch: replayOnSwitch,
+      replay_on_switch: !suppressConnectReplay,
     });
 
     if (sent) {
       setConversationMode('workflow');
       generalMessagesCacheRef.current = messagesRef.current;
+      // URL synchronization must not submit a second switch on Ask return.
+      if (!replayOnSwitch && queryResumeHandledRef) queryResumeHandledRef.current = `${targetChatId}:${resolvedWorkflow}`;
       if (suppressConnectReplay) {
-        // URL synchronization must not submit a second switch with replay enabled.
-        if (queryResumeHandledRef) queryResumeHandledRef.current = `${targetChatId}:${resolvedWorkflow}`;
         const restoredWorkflowMessages = [...selectedWorkflowMessages];
         workflowReplayPendingRef.current = false;
         workflowMessagesSharedRef.current = restoredWorkflowMessages;
@@ -588,8 +597,7 @@ export function useConversationModeController({
         scheduleArtifactRestore(artifactRevisionRef, () => {
           if (currentChatIdRef && currentChatIdRef.current !== targetChatId) return;
           const restored = restoreStoredArtifactForChat(targetChatId, resolvedWorkflow);
-          // A serialized decision is read-only. On an Ask return there is no
-          // socket replay to restore the live waiter, even on a cache hit.
+          // Revalidate serialized artifacts independently of inline replay.
           if ((!restored || !replayOnSwitch) && typeof hydrateServerArtifactForChat === 'function') {
             Promise.resolve(hydrateServerArtifactForChat({
               chatId: targetChatId,

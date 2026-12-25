@@ -1017,6 +1017,55 @@ test('a chat-only snapshot cannot restore actionable inline approvals', async ()
   assert.equal(messages[1].content,'other');
 });
 
+test('Ask requests one server replay for an inline review missing from the selected chat cache', async () => {
+  const storage = await fs.readFile(path.resolve(shell, '../chat-ui/src/session/chatSessionStorage.js'), 'utf8');
+  const controller = await fs.readFile(path.resolve(shell, '../chat-ui/src/hooks/useConversationModeController.js'), 'utf8');
+  const source = storage.slice(storage.indexOf('export const readStoredWorkflowTranscriptSnapshot'),
+    storage.indexOf('export const writeStoredWorkflowTranscriptSnapshot')).replace('export ', '')
+    + controller.slice(controller.indexOf('const scoreWorkflowTranscriptMessages ='), controller.indexOf('const filterArtifactPanelMessages ='))
+    + controller.slice(controller.indexOf('  const resumeWorkflowSession ='), controller.indexOf('  const handleSelectWorkflowSession ='));
+  const empty = () => {};
+  const row = reviewMessage('pending');
+  const text = {content:'prior turn'};
+  for (const [name, memory, saved, replay, current = 'chat', sent = true] of [
+    ['cold', [], {}, true],
+    ['only text', [text], {}, true],
+    ['other event', [reviewMessage('previous')], {}, true],
+    ['other chat in memory', [row], {}, true, 'elsewhere'],
+    ['warm', [row], {}, false],
+    ['unrelated snapshot', [], {chatId:'elsewhere'}, false],
+    ['wrong workflow', [], {workflowName:'other'}, false],
+    ['completed', [], {messages:[reviewMessage('pending','',true)]}, false],
+    ['disconnected', [], {}, true, 'chat', false],
+  ]) {
+    const policy = {current:{suppressHistoryReplay:true}}, handled = {current:null};
+    const pending = {current:false}, switches = [], visible = [];
+    const currentChatIdRef = {current};
+    const resume = vm.runInNewContext(source + '\nresumeWorkflowSession;', {
+      readJsonValue:()=>({chatId:'chat',workflowName:'DesignDocs',messages:[row,text],...saved}),
+      getWorkflowTranscriptSnapshotKey:id=>id, logChatPersistence:empty, summarizeWorkflowTranscriptSnapshot:empty,
+      summarizeWorkflowMessages:rows=>({total:rows.length,uiMessageCount:rows.filter(m=>m.toolCall).length}),
+      useCallback:fn=>fn, currentChatIdRef, currentWorkflowName:'DesignDocs', currentWorkflowNameRef:{current:'DesignDocs'},
+      workflowMessagesSharedRef:{current:memory}, workflowMessagesCacheRef:{current:[]},
+      generalMessagesCacheRef:{current:[]}, messagesRef:{current:[]}, workflowReplayPendingRef:pending,
+      workflowConnectReplayPolicyRef:policy, queryResumeHandledRef:handled, artifactRevisionRef:{current:0},
+      sanitizeVisibleWorkflowMessages:rows=>rows, setMessagesWithLogging:rows=>visible.push(...rows),
+      sendWsMessage:event=>{switches.push(event);return sent;}, setCurrentChatId:id=>{currentChatIdRef.current=id;},
+      rememberWorkflowChat:empty, setActiveChatId:empty, setCurrentWorkflowName:empty, setActiveWorkflowName:empty,
+      setConversationMode:empty, restoreStoredArtifactForChat:null, hydrateServerArtifactForChat:null,
+    });
+    assert.equal(resume('chat','DesignDocs',{replayOnSwitch:false}),sent,name);
+    assert.equal(switches.length,1,name);
+    assert.equal(switches[0].chat_id,'chat',name);
+    assert.equal(switches[0].replay_on_switch,replay,name);
+    assert.equal(Boolean(policy.current?.suppressHistoryReplay),!replay,name);
+    assert.equal(handled.current,sent ? 'chat:DesignDocs' : null,name);
+    assert.equal(pending.current,sent && replay,name);
+    if (name === 'warm') assert.equal(visible[0],row);
+    else assert.ok(!visible.includes(row),name);
+  }
+});
+
 test('same-event transcript replay still updates one card and preserves its message identity', () => {
   const initial = reviewMessage('same');
   const replay = {...reviewMessage('same','',true),id:'replayed-message'};

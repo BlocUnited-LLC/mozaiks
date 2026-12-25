@@ -237,7 +237,10 @@ async def pending_channel(pm, session):
                      and event["event_data"]["text"] == session["intake"]]
         assert trigger["sender_id"] == channel.creator_id
         assert trigger["envelope_id"] == turn.triggering_envelope_id
-        return {"channel": channel.channel_id, "agent": agent, "wal": wal}
+        return {
+            "channel": channel.channel_id, "agent": agent, "wal": wal,
+            "trigger": turn.triggering_envelope_id,
+        }
     finally:
         await hub.close()
 
@@ -248,6 +251,8 @@ def human_turns(wal):
 
 
 async def resume_inline(root, pm, transport, session, before):
+    from ag2.network import EV_PACKET
+
     from mozaiksai.core.adapters.ag2_knowledge_store import MongoAG2KnowledgeStore
     from mozaiksai.core.data.models import WorkflowStatus
 
@@ -270,10 +275,15 @@ async def resume_inline(root, pm, transport, session, before):
     assert not transport.pending_tool_call_responses[chat, event].done()
     assert (chat, earlier["tool_call_id"]) not in transport.pending_tool_call_responses
     assert calls(root) == before["calls"] + [[os.getpid(), "ReviewAgent"]]
+    fresh_turn = transport._background_tasks[chat]
+    assert not fresh_turn.done()
     await observe_inline_lease(root, "fresh")
     live.write_json(root / "fresh.json", {"event": event})
     await wait_for(root / "terminal")
     async with asyncio.timeout(10):
+        # Wait for this exact input handler to return its own lease, not for TTL.
+        await asyncio.shield(fresh_turn)
+        await observe_inline_lease(root, "settled")
         while (doc := await owned(pm, session))["status"] != WorkflowStatus.COMPLETED:
             await asyncio.sleep(0.1)
     states = await pm.get_workflow_tool_call_states(**scope)
@@ -288,6 +298,14 @@ async def resume_inline(root, pm, transport, session, before):
     # Recovery settles the interrupted turn before delivery of the new
     # message. Terminal recovery must not also admit a second human turn.
     assert wal and human_turns(wal) == human_turns(before["run"]["wal"])
+    # Exactly one native review reply must refer to the original WAL trigger.
+    [reply] = [event for line in wal.splitlines()
+               if (event := json.loads(line))["event_type"] == EV_PACKET
+               and event["sender_id"] == before["run"]["agent"]]
+    assert reply["causation_id"] == before["run"]["trigger"]
+    assert json.loads((root / "native-resume.json").read_text()) == {
+        "agent": before["run"]["agent"], "count": 1,
+    }
     (root / "resumed").touch()
 
 
@@ -462,6 +480,18 @@ async def host(root: Path, port: int) -> None:
         patch.setenv("OPENAI_API_KEY", "test-only")
         patch.setenv("OPENAI_BASE_URL", "https://provider.invalid/v1")
         script_provider(root, patch)
+        if (root / "restart-requested").exists():
+            from ag2.network import AgentClient
+
+            native_resume = AgentClient.resume_pending_turns
+
+            async def observe_resume(client):
+                count = await native_resume(client)
+                with (root / "native-resume.json").open("x") as receipt:
+                    json.dump({"agent": client.agent_id, "count": count}, receipt)
+                return count
+
+            patch.setattr(AgentClient, "resume_pending_turns", observe_resume)
         await serve(root, port)
 
 
@@ -552,7 +582,7 @@ def run(root: Path) -> None:
             if (root / "agent-calls").is_file():
                 known = {"IntakeAgent", "ReviewAgent", "ArtifactAgent", "SynthesisAgent"}
                 print("Scripted requests:", [a if a in known else "other" for _, a in calls(root)], flush=True)
-            for phase in ("reopened", "before-resume", "refused", "fresh"):
+            for phase in ("reopened", "before-resume", "refused", "fresh", "settled"):
                 evidence = root / f"lease-{phase}.json"
                 if evidence.exists():
                     print("Inline chat lease", phase, json.loads(evidence.read_text()), flush=True)
@@ -573,7 +603,7 @@ def run(root: Path) -> None:
     print("Studio processes:", state["api_pid"], final["api_pid"], "one approval hook", flush=True)
     browser.check_returncode()
     assert (root / "resumed").is_file()
-    for phase in ("reopened", "before-resume"):
+    for phase in ("reopened", "before-resume", "settled"):
         observed = json.loads((root / f"lease-{phase}.json").read_text())
         assert not observed["row_present"] and not observed["local_holder"]
         if phase == "reopened":
@@ -585,6 +615,7 @@ def run(root: Path) -> None:
         [final["api_pid"], "ReviewAgent"], [final["api_pid"], "ArtifactAgent"],
         [final["api_pid"], "SynthesisAgent"],
     ]
+    print("Native AG2 resumed one pending turn. One review packet matched its original trigger.", flush=True)
     print("Scripted AG2 HTTP: intake, interrupted review, fresh review, one artifact, one synthesis.", flush=True)
 
 

@@ -289,7 +289,7 @@ const clearStoredArtifactWorkspaceSnapshot = (chatId) => {
   return cleared;
 };
 
-export const readStoredWorkflowTranscriptSnapshot = (chatId) => {
+export const readStoredWorkflowTranscriptSnapshot = (chatId, pendingInlineIds) => {
   if (!chatId) return null;
   const snapshot = readJsonValue(getWorkflowTranscriptSnapshotKey(chatId));
   // This cache is keyed by chat alone. Only the authenticated workflow
@@ -297,8 +297,14 @@ export const readStoredWorkflowTranscriptSnapshot = (chatId) => {
   if (Array.isArray(snapshot?.messages)) {
     snapshot.messages = snapshot.messages.filter(message => {
       const tool = message?.toolCall;
-      return !tool || message.tool_call_completed || tool.display !== 'inline'
-        || (tool.component_type !== 'ApprovalCard' && tool.payload?.workflow_primitive !== 'approval_card');
+      if (!tool || message.tool_call_completed || tool.display !== 'inline'
+        || (tool.component_type !== 'ApprovalCard' && tool.payload?.workflow_primitive !== 'approval_card')) return true;
+      // Only the identity can request a replay. Never restore the saved action.
+      if (snapshot.chatId === chatId && snapshot.workflowName && tool.workflow_name === snapshot.workflowName
+        && typeof tool.tool_call_id === 'string' && tool.tool_call_id.trim()) {
+        pendingInlineIds?.add(tool.tool_call_id);
+      }
+      return false;
     });
   }
   logChatPersistence('read_workflow_transcript_snapshot', {
