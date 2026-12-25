@@ -25,6 +25,18 @@ def test_workspace_parser_install_paths_exclude_the_crashing_tree_sitter_release
         assert "0.27.0" in parser.specifier
 
 
+def test_e2b_extra_excludes_sdk_releases_that_cap_wcmatch_below_its_fix() -> None:
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+    dependencies = (Requirement(line) for line in extras["e2b"])
+    sdk, = (dependency for dependency in dependencies if dependency.name == "e2b")
+    # e2b 2.44.0 (the oldest e2b-code-interpreter 2.10.0 accepts) through 2.68.0
+    # require wcmatch<13; 13.0.0 is the first release fixed for GHSA-5fhc-4v76-7q52.
+    assert not any(version in sdk.specifier for version in ("2.44.0", "2.55.1", "2.67.1", "2.68.0"))
+    assert "2.68.1" in sdk.specifier
+    # The dependency audit installs dev, so dev must carry the same e2b requirements.
+    assert set(extras["e2b"]) <= set(extras["dev"])
+
+
 def test_setup_maps_chat_ui_to_importable_package_bundle() -> None:
     setup_py = (ROOT / "setup.py").read_text(encoding="utf-8")
 
