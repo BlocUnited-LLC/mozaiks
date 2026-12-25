@@ -799,6 +799,44 @@ for (const eventType of ['tool_call', 'ui.render']) {
   }
 }
 
+test('delayed approval failure is confined to the submitting chat, event and review', async () => {
+  const start = chatPage.indexOf('  const handleAgentAction = async');
+  const end = chatPage.indexOf('  const handleAppClick =', start);
+  assert.ok(start > 0 && end > start);
+  const action = {type: 'tool_call_response', tool_call_id: 'event-a', response: {action: 'approve'},
+    payload: {component_type: 'ApprovalCard', display: 'inline', review_id: 'review-a'}};
+  for (const step of ['same chat', 'switched chat', 'switched mode', 'switched before render']) {
+    const currentChatIdRef = {current: 'a'}, conversationModeRef = {current: 'workflow'};
+    const patches = [], updates = [], broadcasts = [];
+    let reject;
+    const handle = vm.runInNewContext(chatPage.slice(start, end) + '\nhandleAgentAction;', {
+      currentChatIdRef, conversationModeRef, activeGeneralChatIdRef: {current: 'other'},
+      api: {}, getAccessToken: () => null,
+      submitToolCallResponse: () => new Promise((_, fail) => { reject = fail; }),
+      setMessagesWithLogging: update => updates.push(update),
+      dynamicUIHandler: {notifyUIUpdate: value => broadcasts.push(value)},
+      patchToolCallMessage: (message, id, patch) => { patches.push([message.id, id, patch.error]); return message; },
+    });
+    const pending = handle(action);
+    if (step === 'switched chat') currentChatIdRef.current = 'b';
+    if (step === 'switched mode') conversationModeRef.current = 'ask';
+    reject(new Error('Unconfirmed'));
+    assert.equal(await pending, false);
+    if (step === 'switched before render') currentChatIdRef.current = 'b';
+    const tool = {tool_call_id: 'event-a', payload: action.payload};
+    const messages = [
+      {id: 1, toolCall: tool},
+      {id: 2, toolCall: {...tool, payload: {...action.payload, review_id: 'review-b'}}},
+      {id: 3, toolCall: {...tool, tool_call_id: 'event-b'}},
+      {id: 4, toolCall: tool, tool_call_completed: true},
+      {id: 5, toolCall: {...tool, response_available: false}},
+    ];
+    for (const update of updates) assert.equal(update(messages).length, messages.length);
+    assert.deepEqual(broadcasts, []);
+    assert.deepEqual(patches, step === 'same chat' ? [[1, 'event-a', 'Unconfirmed']] : [], step);
+  }
+});
+
 for (const outcome of ['accepted', 'rejected', 'missing event']) {
   test(`reopened artifact panel requires acknowledgement (${outcome})`, async () => {
     let requests = 0;

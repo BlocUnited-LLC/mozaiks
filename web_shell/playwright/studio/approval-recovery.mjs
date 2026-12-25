@@ -1,5 +1,5 @@
-// Driven by tests.helpers.studio_approval_recovery. Only the timing and loss
-// of real POSTs is controlled here. Studio owns the review and all responses.
+// Driven by tests.helpers.studio_approval_recovery. Control only delivery timing
+// and connectivity. Studio owns every message, decision and response.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
@@ -48,6 +48,18 @@ async function signIn() {
   const identity = await page.waitForFunction(async () =>
     (await window.mozaiksAuth?.getCurrentUser())?.id || false);
   return {page, id: await identity.jsonValue()};
+}
+
+async function expectOneWarning(page, guidance) {
+  const card = page.getByRole('heading', {level: 2, name: 'Confirm review ' + review, exact: true})
+    .locator('xpath=ancestor::section[1]');
+  const warning = card.getByRole('alert');
+  await expect(warning).toHaveCount(1);
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText(guidance);
+  await expect(page.getByText(/the server did not confirm your decision/i)).toHaveCount(1);
+  await expect(page.getByText(/your decision was not applied|^this review is no longer active/i)).toHaveCount(0);
+  await expect(approval(page)).toBeEnabled();
 }
 
 function holdDecision(page) {
@@ -120,6 +132,16 @@ try {
   console.log('First signed-in click held. Verified the pending Mongo record and live waiter.');
   stage = 'replacement client sign-in';
   const replacement = await signIn();
+  // Once the request is sent, withhold the push confirmation too. A received
+  // completion legitimately closes the card before the HTTP error can render.
+  let disconnected = false;
+  await replacement.page.routeWebSocket(url => url.pathname === session.websocket_url, client => {
+    const server = client.connectToServer();
+    server.onMessage(message => {
+      sockets.set(replacement.page, true);
+      if (!disconnected) client.send(message);
+    });
+  });
   stage = 'same-owner pending replay';
   const active = await openChat(replacement);
   await expect(approval(active)).toBeEnabled({timeout: 20000});
@@ -135,11 +157,13 @@ try {
   assert.equal(body.response_data.action, 'approve');
   assert.equal(body.response_data.approved, true);
   stage = 'commit approval and drop HTTP response';
+  disconnected = true;
   const result = await first.fetch({maxRetries: 0, maxRedirects: 0});
   assert.equal(result.status(), 200);
   assert.deepEqual(await result.json(), {status: 'success'});
   await first.abort('connectionreset');
-  await expect(active.getByText(/server did not confirm your decision/i).first()).toBeVisible();
+  stage = 'one warning for a lost confirmation';
+  await expectOneWarning(active, 'Reconnect to check the current review before retrying.');
   await wait('saved.json');
   assert.equal(read('saved.json').tool_call_id, body.event_id);
   await active.close();
@@ -169,7 +193,10 @@ try {
   assert.equal(retry.status(), 404);
   assert.match((await retry.json()).detail, /already completed/);
   await queuedRoute.fulfill({response: retry});
-  await expect(stale.getByText(/review is no longer active/i).first()).toBeVisible();
+  stage = 'one conditional warning on the stale card';
+  await expectOneWarning(stale, 'If this review is no longer active and work remains, send a message in this chat to resume');
+  await expect(reopened.getByText(/the server did not confirm your decision/i)).toHaveCount(0);
+  console.log('One warning on each originating card. None in the reopened chat.');
   signal('retry-finished');
   await wait('verified');
   await expect(outcome).toHaveCount(1);
