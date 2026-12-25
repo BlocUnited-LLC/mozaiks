@@ -393,9 +393,12 @@ async def _click_and_classify(page: Any, index: int, *, timeout_ms: int, settle_
         while True:
             if navigated or page.url != start_url:
                 return {"answer": "navigation"}
+            # A read may take as long as the answer may still take (a click can start a long task),
+            # and never less than _CONTROL_READ_MS.
+            left = (settle_ms if pending else timeout_ms) - (monotonic_ns() - started) // 1_000_000
             try:
                 last = await _bounded_evaluate(page, "i => globalThis.__mozaiksControlProbe.classify(i)", index,
-                                               _CONTROL_READ_MS)
+                                               max(_CONTROL_READ_MS, left))
             except TimeoutError:
                 return {"answer": None, "reason": "the page did not answer"}
             except Exception:
@@ -486,10 +489,11 @@ async def control_answers(
     the probe's change count as well as the list) and no relevant request
     (document, fetch, XHR, script, unless ``ignore_request`` accepts it) is in
     flight from 50 ms before the read until it ends, so the page has reacted to
-    the last answer. The driver waits for such a moment by event, so a poll
-    whose pauses outlast 50 ms plus one read (a few ms) does not hold a state
-    back; one that pauses less is indistinguishable from a page loading in
-    steps and must be named with ``ignore_request``. A response streaming events (text/event-stream) is not
+    the last answer. The driver waits for such a moment by event, so polling
+    does not hold a state back as long as all relevant requests together pause
+    for longer than 50 ms plus one read (a few ms) now and then; requests that
+    never pause that long are indistinguishable from a page loading in steps
+    and must be named with ``ignore_request``. A response streaming events (text/event-stream) is not
     waited for once it has started. Each state has its own
     ``ready_ms`` budget, which also bounds the navigation and every page read;
     a state not ready within it fails ("did not load", "did not settle")

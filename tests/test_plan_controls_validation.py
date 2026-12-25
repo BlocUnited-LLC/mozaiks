@@ -461,16 +461,16 @@ async def test_a_poll_that_pauses_longer_than_the_quiet_time_does_not_hold_a_pag
 
 
 async def test_a_poll_that_pauses_less_than_the_quiet_time_must_be_named(monkeypatch):
-    # The documented limit: a 30 ms pause is shorter than the 50 ms the page gets to react to an
+    # The documented limit: a 10 ms pause is far shorter than the 50 ms the page gets to react to an
     # answer, so the poll cannot be told from a page loading in steps until it is named.
     monkeypatch.setattr(journeys, "_CONTROL_QUIET_MS", PRODUCTION_QUIET_MS)
     page = _Poll([_control(0, "Choose Pro")], {0: "panel"})
-    page.gap = 0.03
+    page.gap = 0.01
     unnamed = await _poll_result(page)
     assert unnamed["failures"] == [{"tab": None, "index": None, "kind": None,
                                     "reason": "did not settle (requests still in flight)"}]
     named = _Poll([_control(0, "Choose Pro")], {0: "panel"})
-    named.gap = 0.03
+    named.gap = 0.01
     assert await _poll_result(named, ignore_request=lambda request: request.url.endswith("/api/status")) == {
         "status": "passed", "answered": {"panel": 1}, "failures": []}
 

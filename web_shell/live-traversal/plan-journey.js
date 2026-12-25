@@ -45,7 +45,7 @@ const TIMED_OUT = Symbol('timed out');
 // `work`, or TIMED_OUT once `until` passes: no caller step or page read may outlive its budget.
 function bounded(work, until) {
   let timer;
-  const expiry = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), Math.max(until - Date.now(), 0)); });
+  const expiry = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), Math.max(until - performance.now(), 0)); });
   return Promise.race([Promise.resolve(work), expiry]).finally(() => clearTimeout(timer));
 }
 
@@ -79,10 +79,11 @@ function isEventStream(response) {
  * relevant request (document, fetch, XHR, script, unless
  * `ignoreRequest(request)` accepts it) in flight from 50 ms before the read
  * until it ends, so the page has reacted to the last answer. The harness waits
- * for such a moment by event, so a poll whose pauses outlast 50 ms plus one
- * read (a few ms) does not hold a state back; one that pauses less is
+ * for such a moment by event, so polling does not hold a state back as long as
+ * all relevant requests together pause for longer than 50 ms plus one read (a
+ * few ms) now and then; requests that never pause that long are
  * indistinguishable from a page loading in steps and must be named with
- * `ignoreRequest`. A response streaming events (text/event-stream)
+ * `ignoreRequest`. Times are measured on a monotonic clock. A response streaming events (text/event-stream)
  * is not waited for once it has started. Each state has its own `ready` budget (default 10000 ms),
  * which also bounds the reset's navigation, the caller's `reset`/`prepare` and
  * every page read; a state not ready within it fails ("did not load", "did not
@@ -103,7 +104,7 @@ export async function assertEveryControlAnswers(page, options = {}) {
   // How many relevant requests have started, when the last one ended, and who waits for the moment
   // nothing is in flight: a poll can leave only brief gaps, so a read waits for one by event
   // instead of sampling for it.
-  const net = { inflight, started: 0, idleAt: Date.now(), waiters: [] };
+  const net = { inflight, started: 0, idleAt: performance.now(), waiters: [] };
   net.waitIdle = (ms) => new Promise((resolve) => {
     if (!inflight.size) { resolve(); return; }
     const timer = setTimeout(resolve, Math.max(ms, 0));
@@ -116,7 +117,7 @@ export async function assertEveryControlAnswers(page, options = {}) {
   };
   const onDone = (request) => {
     if (!inflight.delete(request) || inflight.size) return;
-    net.idleAt = Date.now();
+    net.idleAt = performance.now();
     for (const wake of net.waiters.splice(0)) wake();
   };
   const onResponse = (response) => { if (isEventStream(response)) onDone(response.request()); };
@@ -146,15 +147,15 @@ async function checkEveryControl(page, net, {
   const { inflight } = net;
   const startUrl = page.url();
   // Reset within the readiness budget that ends at `until`; false when the page did not load in time.
-  const restart = async (until = Date.now() + Math.max(ready, 0)) => {
+  const restart = async (until = performance.now() + Math.max(ready, 0)) => {
     try {
       if (reset) {
         // A caller's reset need not navigate, so requests still running stay tracked.
         if (await bounded(reset(page), until) === TIMED_OUT) return false;
       } else {
         inflight.clear(); // navigating abandons the previous page's requests
-        net.idleAt = Date.now();
-        await page.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: Math.max(until - Date.now(), 1) });
+        net.idleAt = performance.now();
+        await page.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: Math.max(until - performance.now(), 1) });
       }
       if (prepare && await bounded(prepare(page), until) === TIMED_OUT) return false;
       return await bounded(injectProbe(page), until) !== TIMED_OUT;
@@ -167,20 +168,20 @@ async function checkEveryControl(page, net, {
   // Read a state once it is ready, by `until` at the latest: { ready, controls, reason }. Expiry is
   // judged first, so a state that becomes ready only after its deadline still fails.
   const readReady = async (until) => {
-    const deadline = until ?? Date.now() + Math.max(ready, 0);
+    const deadline = until ?? performance.now() + Math.max(ready, 0);
     let last = null;
     let stableSince = 0;
     let reads = 0; // equal reads in a row
     let taken = 0; // reads in all
     let everShown = false; // some read showed a control
     for (;;) {
-      const startedAt = Date.now();
+      const startedAt = performance.now();
       const startedBefore = net.started;
       // Quiet as the read begins: nothing in flight, the last answer QUIET_MS before it.
       const quietBefore = !inflight.size && startedAt - net.idleAt >= QUIET_MS;
       // The change count and the list are read at one instant.
       const sample = await bounded(readProbe(page, 'sample', root), Math.max(deadline, startedAt + READ_MS));
-      const now = Date.now();
+      const now = performance.now();
       if (sample === TIMED_OUT) return { ready: false, controls: [], reason: 'the page did not answer' };
       const { changes: touched, controls } = sample;
       taken += 1;
@@ -208,8 +209,8 @@ async function checkEveryControl(page, net, {
         if (quietBefore && net.started === startedBefore && !inflight.size) return { ready: true, controls };
         // Wait for the next one: the moment nothing is in flight, then QUIET_MS for the page to react
         // (on the driver's own clock, so the read follows at once).
-        if (inflight.size) await net.waitIdle(deadline - Date.now());
-        const react = Math.min(QUIET_MS - (Date.now() - net.idleAt), deadline - Date.now());
+        if (inflight.size) await net.waitIdle(deadline - performance.now());
+        const react = Math.min(QUIET_MS - (performance.now() - net.idleAt), deadline - performance.now());
         if (react > 0) await new Promise((resolve) => { setTimeout(resolve, react); });
         continue;
       }
@@ -226,7 +227,7 @@ async function checkEveryControl(page, net, {
   // Tab states: the initial view, then each tab that is not selected at start.
   // Tabs and controls are identified by position, never by label, so two
   // controls with the same text are checked separately.
-  const firstDeadline = Date.now() + Math.max(ready, 0);
+  const firstDeadline = performance.now() + Math.max(ready, 0);
   const first = (await restart(firstDeadline))
     ? await readReady(firstDeadline)
     : { ready: false, controls: [], reason: 'did not load' };
@@ -250,7 +251,7 @@ async function checkEveryControl(page, net, {
   // Returns { target } or { reason }.
   const findAfterReset = async (state, wanted, until) => {
     const want = shapeOf(state);
-    const deadline = until ?? Date.now() + Math.max(ready, 0);
+    const deadline = until ?? performance.now() + Math.max(ready, 0);
     let otherShape = false; // a ready state that showed other controls was seen
     for (;;) {
       const now = await readReady(deadline);
@@ -260,7 +261,7 @@ async function checkEveryControl(page, net, {
         const target = now.controls.find((item) => same(item, wanted));
         return target ? { target } : { reason: 'changed between resets' };
       }
-      if (Date.now() >= deadline) return { reason: 'changed between resets' };
+      if (performance.now() >= deadline) return { reason: 'changed between resets' };
     }
   };
 
@@ -271,15 +272,15 @@ async function checkEveryControl(page, net, {
   // the visit ends on, for the read that follows.
   let deadline = 0;
   const visit = async (tab) => {
-    deadline = Date.now() + Math.max(ready, 0);
+    deadline = performance.now() + Math.max(ready, 0);
     if (!(await restart(deadline))) return 'did not load after a reset';
     if (!tab) return null;
     const found = await findAfterReset(initial, tab, deadline);
     if (!found.target) return found.reason;
-    deadline = Date.now() + Math.max(ready, 0); // the tab state's budget includes its click
+    deadline = performance.now() + Math.max(ready, 0); // the tab state's budget includes its click
     try {
       await page.locator(`[data-mozaiks-control="${found.target.index}"]`)
-        .click({ timeout: Math.max(Math.min(5000, deadline - Date.now()), 1) });
+        .click({ timeout: Math.max(Math.min(5000, deadline - performance.now()), 1) });
     } catch (error) {
       if (error?.name === 'TimeoutError') return 'could not be clicked';
       throw error;
@@ -358,7 +359,7 @@ async function clickAndClassify(page, control, { timeout, settle, clickTimeout =
   page.on('request', onRequest);
   page.on('popup', onPopup);
   try {
-    if (await bounded(readProbe(page, 'arm', control.index), Date.now() + READ_MS) === TIMED_OUT) {
+    if (await bounded(readProbe(page, 'arm', control.index), performance.now() + READ_MS) === TIMED_OUT) {
       return { answer: null, reason: 'the page did not answer' };
     }
     try {
@@ -366,13 +367,17 @@ async function clickAndClassify(page, control, { timeout, settle, clickTimeout =
     } catch {
       return { answer: null, reason: 'could not be clicked: not visible, enabled and stable' };
     }
-    const started = Date.now();
+    const started = performance.now();
+    let pending = false; // a busy answer was seen, with or without text
     let pendingText = null;
     let last = { answer: null, reason: 'nothing happened' };
     for (;;) {
       if (navigated || page.url() !== startUrl) return { answer: 'navigation' };
+      // A read may take as long as the answer may still take (a click can start a long task), and
+      // never less than READ_MS.
+      const left = (pending ? settle : timeout) - (performance.now() - started);
       try {
-        last = await bounded(readProbe(page, 'classify', control.index), Date.now() + READ_MS);
+        last = await bounded(readProbe(page, 'classify', control.index), performance.now() + Math.max(READ_MS, left));
         if (last === TIMED_OUT) return { answer: null, reason: 'the page did not answer' };
       } catch {
         // The document unloaded: only a navigation does that.
@@ -380,12 +385,15 @@ async function clickAndClassify(page, control, { timeout, settle, clickTimeout =
         last = { answer: null, reason: 'the page context was lost without a navigation' };
       }
       if (last.answer && !last.pending) return last;
-      if (last.pending) pendingText = last.text || pendingText;
-      const limit = pendingText ? settle : timeout;
-      if (Date.now() - started > limit) {
+      if (last.pending) {
+        pending = true;
+        pendingText = last.text || pendingText;
+      }
+      if (performance.now() - started > (pending ? settle : timeout)) {
         return {
           answer: null,
-          reason: pendingText ? `still pending after ${settle} ms ("${pendingText}")` : last.reason || 'no answer',
+          reason: !pending ? last.reason || 'no answer'
+            : `still pending after ${settle} ms${pendingText ? ` ("${pendingText}")` : ''}`,
         };
       }
       await sleep(page, 50);

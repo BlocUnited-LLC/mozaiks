@@ -193,6 +193,7 @@
   // count, and neither does list() marking the controls it finds.
   let controlChanges = 0;
   let watched = null; // { selector, root, print }
+  let lastAsked = 0; // when a driver last asked for the count
   const STATE_ATTRS = new Set(['disabled', 'hidden', 'inert', 'open', 'value', 'role', 'href', 'type', 'tabindex',
     'aria-disabled', 'aria-hidden', 'aria-expanded', 'aria-selected', 'aria-busy', 'aria-describedby',
     'aria-label', 'aria-labelledby']);
@@ -224,7 +225,9 @@
     watched = { selector: watched.selector, root, print };
   }
   new MutationObserver((records) => {
-    if (!watched) return;
+    // Nothing to keep once no driver has asked for 5 s (a reset that does not navigate leaves the
+    // probe on the page); the next changes() call starts a fresh look.
+    if (!watched || performance.now() - lastAsked > 5000) return;
     const real = records.filter((record) => record.attributeName !== ATTR);
     if (!real.length) return;
     if (real.some(touchesControl)) controlChanges += 1;
@@ -235,7 +238,6 @@
   // CSS animations and transitions can show or hide a control without any DOM change, so while a
   // driver is reading (asked within the last 5 s) the report is also looked at every frame: what a
   // person could see change, the count sees.
-  let lastAsked = 0;
   let ticking = false;
   function tick() {
     if (performance.now() - lastAsked > 5000) {
@@ -247,9 +249,10 @@
   }
   // The count for the root `selector` names (the root list() reads); a new root starts a new watch.
   function changes(selector) {
+    const idle = performance.now() - lastAsked > 5000;
     lastAsked = performance.now();
     const root = rootOf(selector);
-    if (!watched || watched.selector !== selector || watched.root !== root) {
+    if (!watched || idle || watched.selector !== selector || watched.root !== root) {
       watched = { selector, root, print: printOf(root) };
       controlChanges += 1;
     } else {

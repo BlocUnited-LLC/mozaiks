@@ -309,9 +309,10 @@ PAGES.stagger = `
       }, 300);
     </script>`;
 
-// A ticking clock in the same paragraph as a link, and a poll sent every 300 ms and answered after
-// 200 ms, so a request is in flight at most moments. Neither decides what the controls show: the
-// page is ready and its controls are checked.
+// A ticking clock in the same paragraph as a link, and a poll sent every 450 ms and answered after
+// 250 ms, so a request is in flight most of the time. Neither decides what the controls show: the
+// page is ready and its controls are checked. The test also records the pauses the driver saw: they
+// must outlast the 50 ms quiet time, or the fixture would be asking for the documented limit.
 PAGES.clockByLink = `
     <main id="c">
       <p>Prices updated <span id="t">0</span> s ago. <a href="/signup">Start free</a></p>
@@ -320,7 +321,7 @@ PAGES.clockByLink = `
     <script>
       let t = 0;
       setInterval(() => { t += 1; document.getElementById('t').textContent = String(t); }, 100);
-      setInterval(() => { fetch('/poll'); }, 300);
+      setInterval(() => { fetch('/poll'); }, 450);
       document.getElementById('ask').onclick = () => {
         const s = document.createElement('p');
         s.setAttribute('role', 'status'); s.tabIndex = -1; s.textContent = 'We will be in touch.';
@@ -328,8 +329,10 @@ PAGES.clockByLink = `
       };
     </script>`;
 
-// A page loading in steps: the first answer arrives at once, the page sends the second request
-// 20 ms later, and a dead "Manage plan" button arrives with the second answer. It must be found.
+// A page loading in steps: the first answer arrives after 1.5 s, by which time the controls have
+// been still for over a second; the page sends the second request 20 ms later, and a dead "Manage
+// plan" button arrives with its answer. Read at the first answer, the page would pass without it;
+// the 50 ms the page gets to react keeps the driver waiting, so it must be found.
 PAGES.steps = `
     <main id="st"><button id="pro">Choose Pro</button></main>
     <script>
@@ -338,7 +341,7 @@ PAGES.steps = `
         s.setAttribute('role', 'status'); s.tabIndex = -1; s.textContent = 'Pro chosen.';
         document.getElementById('st').appendChild(s); s.focus();
       };
-      fetch('/status')
+      fetch('/slow')
         .then((answer) => answer.json())
         .then(() => new Promise((resolve) => { setTimeout(resolve, 20); }))
         .then(() => fetch('/slow'))
@@ -426,7 +429,7 @@ async function withPage(t, name) {
       return; // never answered: a request still in flight, or an open stream
     }
     if (url.pathname === '/poll') {
-      await new Promise((resolve) => { setTimeout(resolve, 200); });
+      await new Promise((resolve) => { setTimeout(resolve, 250); });
       await route.fulfill({ json: { ok: true } });
       return;
     }
@@ -560,9 +563,31 @@ test('a page loading in steps is read only once its last step has answered', asy
   });
 });
 
-test('a clock beside a link and a poll in flight at most moments do not hold a page back', async (t) => {
+test('a clock beside a link and a poll in flight most of the time do not hold a page back', async (t) => {
   const page = await withPage(t, 'clockByLink');
-  const report = await assertEveryControlAnswers(page, { root: 'main', ready: 5000 });
+  // The pauses between polls as a driver sees them (from the end of one to the start of the next).
+  const pauses = [];
+  let busy = 0;
+  let idleSince = null;
+  const isPoll = (request) => request.url().endsWith('/poll');
+  page.on('request', (request) => {
+    if (!isPoll(request)) return;
+    if (!busy && idleSince !== null) pauses.push(Math.round(performance.now() - idleSince));
+    busy += 1;
+  });
+  const ended = (request) => {
+    if (!isPoll(request) || !busy) return;
+    busy -= 1;
+    if (!busy) idleSince = performance.now();
+  };
+  page.on('requestfinished', ended);
+  page.on('requestfailed', ended);
+  const report = await assertEveryControlAnswers(page, { root: 'main', ready: 5000 }).catch((error) => {
+    error.message += `\npauses the driver saw between polls: ${pauses.join(', ')} ms`;
+    throw error;
+  });
+  assert.ok(pauses.length >= 3 && pauses.filter((pause) => pause > 60).length >= pauses.length / 2,
+    `the fixture's premise: most pauses outlast the 50 ms quiet time (saw ${pauses.join(', ')} ms)`);
   assert.deepEqual(Object.fromEntries(report.answered.map((item) => [item.name, item.answer])), {
     'Start free': 'navigation',
     'Ask about Team': 'status',
