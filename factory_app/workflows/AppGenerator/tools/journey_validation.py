@@ -404,10 +404,9 @@ async def _click_and_classify(page: Any, index: int, *, timeout_ms: int, settle_
 # A state is ready once its controls (names, kinds, states) have not changed for _CONTROL_STABLE_MS
 # and no relevant request is in flight at that moment.
 _CONTROL_STABLE_MS = 1000
-# Requests that never decide what a state shows (streams, sockets, media) are not waited for.
-_IGNORED_RESOURCE_TYPES = frozenset({
-    "eventsource", "websocket", "image", "media", "font", "stylesheet", "ping", "manifest", "texttrack",
-})
+# The requests that can decide what a state shows; others (streams, sockets, media, beacons) are
+# never waited for.
+_RELEVANT_RESOURCE_TYPES = frozenset({"document", "fetch", "xhr", "script"})
 
 
 async def control_answers(
@@ -421,10 +420,12 @@ async def control_answers(
     position and kind only, never by their text.
 
     A state (the first view, each tab, and each state again after a reset) is
-    checked only once it is ready: its controls have not changed for 1 s and no
-    relevant request is in flight at that moment. A state that is not ready
-    within ``ready_ms`` fails ("did not settle") instead of being read part-way;
-    so does a root with no control.
+    checked only once it is ready: nothing has touched its controls for 1 s (by
+    the probe's change count as well as the list) and no relevant request
+    (document, fetch, XHR, script) is in flight at that moment. ``ready_ms``
+    covers the navigation too; a state not ready within it fails ("did not
+    load", "did not settle") instead of being read part-way, and so does a root
+    with no control.
     """
     # The page's relevant requests in flight, by identity (a request need not be hashable).
     # Playwright's networkidle is a load state reached once per navigation, so it never sees a
@@ -432,7 +433,7 @@ async def control_answers(
     inflight: set[int] = set()
 
     def on_request(request: Any) -> None:
-        if getattr(request, "resource_type", "fetch") not in _IGNORED_RESOURCE_TYPES:
+        if getattr(request, "resource_type", "fetch") in _RELEVANT_RESOURCE_TYPES:
             inflight.add(id(request))
 
     def on_done(request: Any) -> None:
@@ -457,13 +458,20 @@ async def _control_answers(
     target_path = urlsplit(url).path
     unavailable = {"status": "unavailable", "reason": "the route redirected"}
 
-    async def restart() -> None:
+    async def restart(deadline: int) -> bool:
+        """Navigate within the readiness budget ending at ``deadline``; False when it did not load."""
         inflight.clear()  # navigating abandons the previous page's requests
-        # Not "networkidle": a long-running request would hold the navigation to Playwright's own
-        # timeout. Readiness below waits for the requests that matter, within ready_ms.
-        await page.goto(url, wait_until="domcontentloaded")
+        # Not "networkidle": a long-running request would hold the navigation. Readiness below
+        # waits for the requests that matter, within the same budget.
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=max(deadline - now_ms(), 1))
+        except Exception as error:  # noqa: BLE001 - only a timeout is the page's answer
+            if type(error).__name__ == "TimeoutError":
+                return False
+            raise
         if urlsplit(page.url).path == target_path:
             await page.evaluate(probe)
+        return True
 
     async def controls() -> list[dict[str, Any]]:
         return list(await page.evaluate("r => globalThis.__mozaiksControlProbe.list(r)", root))
@@ -483,17 +491,19 @@ async def _control_answers(
                 await page.wait_for_timeout(100)
                 continue
             listed = await controls()
+            touched = await page.evaluate("() => globalThis.__mozaiksControlProbe.changes()")
             now = now_ms()
-            print_ = json.dumps(listed, sort_keys=True)
+            print_ = json.dumps([touched, listed], sort_keys=True)
             if print_ != last:
                 last, stable_since, reads = print_, now, 1
             else:
                 reads += 1
-            if listed and reads >= 2 and now - stable_since >= _CONTROL_STABLE_MS and not inflight:
-                return {"ready": True, "controls": listed}
+            # Expiry first: a state that becomes ready only after its deadline still fails.
             if now >= deadline:
                 reason = "no control found" if not listed else "requests still in flight" if inflight else "still changing"
                 return {"ready": False, "reason": reason}
+            if listed and reads >= 2 and now - stable_since >= _CONTROL_STABLE_MS and not inflight:
+                return {"ready": True, "controls": listed}
             await page.wait_for_timeout(100)
 
     def same(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
@@ -505,30 +515,37 @@ async def _control_answers(
     def shape(listed: list[dict[str, Any]]) -> list[tuple[Any, Any, Any]]:
         return [(c["index"], c["name"], c["kind"]) for c in listed]
 
-    async def find_after_reset(state: list[dict[str, Any]], wanted: dict[str, Any]) -> dict[str, Any]:
+    async def find_after_reset(state: list[dict[str, Any]], wanted: dict[str, Any],
+                               deadline_ms: int | None = None) -> dict[str, Any]:
         # After a reset the state must be ready again and show the same controls in the same places
         # as the state it came from, so a page still rendering never lends one control's position
         # to another. Returns {"target": ...}, {"redirected": True} or {"reason": ...}.
         want = shape(state)
-        deadline = now_ms() + max(ready_ms, 0)
+        deadline = deadline_ms if deadline_ms is not None else now_ms() + max(ready_ms, 0)
+        other_shape = False  # a ready state that showed other controls was seen
         while True:
             now = await read_ready(deadline)
             if now.get("redirected"):
                 return now
             if not now.get("ready"):
+                if other_shape:
+                    return {"reason": "changed between resets"}
                 return {"reason": f"did not settle after a reset ({now['reason']})"}
-            if shape(now["controls"]) == want:
+            other_shape = shape(now["controls"]) != want
+            if not other_shape:
                 target = next((c for c in now["controls"] if same(c, wanted)), None)
                 return {"target": target} if target else {"reason": "changed between resets"}
             if now_ms() >= deadline:
                 return {"reason": "changed between resets"}
 
-    await restart()
-    first = await read_ready()
+    first_deadline = now_ms() + max(ready_ms, 0)
+    first = (await read_ready(first_deadline) if await restart(first_deadline)
+             else {"ready": False, "reason": "did not load"})
     if first.get("redirected"):
         return unavailable
     if not first.get("ready"):
-        reason = "no control found" if first["reason"] == "no control found" else f"did not settle ({first['reason']})"
+        reason = ("no control found" if first["reason"] == "no control found"
+                  else "did not load" if first["reason"] == "did not load" else f"did not settle ({first['reason']})")
         return {"status": "failed", "answered": {},
                 "failures": [{"tab": None, "index": None, "kind": None, "reason": reason}]}
     initial = first["controls"]
@@ -541,15 +558,18 @@ async def _control_answers(
                          "kind": control["kind"], "reason": reason})
 
     async def visit(tab: dict[str, Any] | None) -> dict[str, Any]:
-        """Reset and open the tab state: {} when open, {"redirected": True}, or {"reason": ...}."""
-        await restart()
+        """Reset and open the tab state, within one readiness budget (returned as "deadline"):
+        {"deadline": ...} when open, {"redirected": True}, or {"reason": ...}."""
+        deadline = now_ms() + max(ready_ms, 0)
+        if not await restart(deadline):
+            return {"reason": "did not load after a reset"}
         if tab is None:
-            return {}
-        found = await find_after_reset(initial, tab)
+            return {"deadline": deadline}
+        found = await find_after_reset(initial, tab, deadline)
         if "target" not in found:
             return found
         await page.locator(f'[data-mozaiks-control="{found["target"]["index"]}"]').click(timeout=5000)
-        return {}
+        return {"deadline": deadline}
 
     for tab in (None, *tabs):
         listed = initial
@@ -582,7 +602,7 @@ async def _control_answers(
             if "reason" in opened:
                 record(control, tab, f"its tab {opened['reason']}")
                 continue
-            found = await find_after_reset(listed, control)
+            found = await find_after_reset(listed, control, opened["deadline"])
             if found.get("redirected"):
                 return unavailable
             if "target" not in found:
@@ -595,8 +615,9 @@ async def _control_answers(
             else:
                 record(control, tab, str(result.get("reason") or "no answer"))
     for tab in tabs:
-        await visit(None)
-        found = await find_after_reset(initial, tab)
+        opened = await visit(None)
+        found = (opened if "deadline" not in opened
+                 else await find_after_reset(initial, tab, opened["deadline"]))
         if found.get("redirected"):
             return unavailable
         result = (await _click_and_classify(page, found["target"]["index"], timeout_ms=timeout_ms,

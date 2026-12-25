@@ -218,6 +218,42 @@ PAGES.busyButReady = `
       };
     </script>`;
 
+// A control added and removed again between any two reads: the list always looks the same, but
+// the controls never stop changing.
+PAGES.flicker = `
+    <main id="f"><button id="keep">Choose plan</button></main>
+    <script>
+      setInterval(() => {
+        const ghost = document.createElement('button');
+        ghost.textContent = 'Ghost';
+        document.getElementById('f').appendChild(ghost);
+        ghost.remove();
+      }, 50);
+    </script>`;
+
+// "Ask" starts a request that, 1.5 s later, adds a dead button. The caller's reset does not
+// navigate, so the request is still running after it and the next state must wait for it.
+PAGES.resetKeepsWork = `
+    <main id="k">
+      <button id="ask">Ask about Team</button> <button id="other">Choose Pro</button>
+    </main>
+    <script>
+      const k = document.getElementById('k');
+      const say = (button, text) => {
+        button.onclick = () => {
+          const s = document.createElement('p');
+          s.setAttribute('role', 'status'); s.tabIndex = -1; s.textContent = text;
+          k.appendChild(s); s.focus();
+        };
+      };
+      say(document.getElementById('other'), 'Pro chosen.');
+      document.getElementById('ask').addEventListener('click', () => {
+        fetch('/slow').then(() => { const d = document.createElement('button'); d.textContent = 'Late'; k.appendChild(d); });
+      });
+      say(document.getElementById('ask'), 'We will be in touch.');
+      window.resetStatus = () => k.querySelectorAll('[role="status"]').forEach((s) => s.remove());
+    </script>`;
+
 // Two working "Choose plan" placeholders render at once; 800 ms later the first is replaced by a
 // dead one with the same label. The placeholder must never be clicked for it.
 PAGES.placeholder = `
@@ -389,6 +425,19 @@ test('a clock, an animation, a short poll and an open stream do not hold a page 
     'Start free': 'navigation',
     'Ask about Team': 'status',
   });
+});
+
+test('a control added and removed between reads keeps a state unsettled', async (t) => {
+  const page = await withPage(t, 'flicker');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 2000 }),
+    /the page did not settle within 2000 ms \(still changing\)/);
+});
+
+test('a reset that does not navigate keeps waiting for a request still running', async (t) => {
+  const page = await withPage(t, 'resetKeepsWork');
+  const reset = (p) => p.evaluate(() => window.resetStatus());
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', reset }),
+    /"Choose Pro" \(control 1\) changed between resets/);
 });
 
 test('a dead plan button fails the harness', async (t) => {

@@ -173,5 +173,31 @@
     return { answer: null, reason: 'focus moved, but not into a dialog, result panel or message' };
   }
 
-  globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen };
+  // Every change that touches a control since the probe was injected: a control added or removed,
+  // its state or label changed, or an element around one shown or hidden. Sampling the list alone
+  // can miss a control that flickers between two reads; this count cannot. Animation and text
+  // outside controls do not count, nor does list() marking the controls it finds.
+  let controlChanges = 0;
+  const touchesControl = (node) => {
+    const el = node && (node.nodeType === 1 ? node : node.parentElement);
+    if (!el || typeof el.matches !== 'function') return false;
+    return el.matches(CONTROLS) || Boolean(el.closest(CONTROLS)) || Boolean(el.querySelector(CONTROLS));
+  };
+  new MutationObserver((records) => {
+    for (const record of records) {
+      const nodes = record.type === 'childList' ? [...record.addedNodes, ...record.removedNodes] : [record.target];
+      if (nodes.some(touchesControl)) {
+        controlChanges += 1;
+        return;
+      }
+    }
+  }).observe(document.documentElement, {
+    subtree: true, childList: true, characterData: true, attributes: true,
+    attributeFilter: ['disabled', 'hidden', 'inert', 'open', 'class', 'style', 'role', 'href', 'type', 'tabindex',
+      'aria-disabled', 'aria-hidden', 'aria-expanded', 'aria-selected', 'aria-busy', 'aria-describedby',
+      'aria-label', 'aria-labelledby'],
+  });
+  const changes = () => controlChanges;
+
+  globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen, changes };
 })();

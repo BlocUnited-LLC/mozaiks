@@ -22,8 +22,9 @@ async function injectProbe(page) {
 // A state is ready once its controls (names, kinds, states) have not changed for
 // STABLE_MS and no relevant request is in flight at that moment.
 const STABLE_MS = 1000;
-// Requests that never decide what a state shows (streams, sockets, media) are not waited for.
-const IGNORED_RESOURCE_TYPES = new Set(['eventsource', 'websocket', 'image', 'media', 'font', 'stylesheet', 'ping', 'manifest', 'texttrack']);
+// The requests that can decide what a state shows; others (streams, sockets, media, beacons) are
+// never waited for.
+const RELEVANT_RESOURCE_TYPES = new Set(['document', 'fetch', 'xhr', 'script']);
 
 function sleep(page, ms) {
   return page.waitForTimeout(ms);
@@ -51,12 +52,16 @@ async function readProbe(page, fn, ...args) {
  * receives { index, name, kind, disabled, reason, inTabpanel }.
  *
  * Readiness: a state (the first view, each tab, and each state again after a
- * reset) is checked only once it is ready: its controls have not changed for
- * 1 s and no relevant request is in flight at that moment. Streams, sockets
- * and media are not relevant, nor is any request `ignoreRequest(request)`
- * accepts. A state that is not ready within `ready` ms (default 10000) fails
- * ("did not settle") instead of being read part-way; so does a root with no
- * control. Animation or text outside the controls does not hold a state back.
+ * reset) is checked only once it is ready: nothing has touched its controls
+ * for 1 s (no control added, removed, re-labelled or changed state, by the
+ * probe's own count as well as the list) and no relevant request (document,
+ * fetch, XHR, script, unless `ignoreRequest(request)` accepts it) is in flight
+ * at that moment. The `ready` budget (default 10000 ms) covers the reset's
+ * navigation too; a state not ready within it fails ("did not load", "did not
+ * settle") instead of being read part-way, and so does a root with no control.
+ * Animation or text outside the controls does not hold a state back.
+ * Requests are tracked from the call on: with a `reset` that does not
+ * navigate, work started before the call is not seen.
  *
  * Throws an Error listing every control that did not answer (error.failures).
  * Resolves to { root, answered: [{ name, index, tab, answer }], skipped: [{ name, index, why }] }.
@@ -64,7 +69,7 @@ async function readProbe(page, fn, ...args) {
 export async function assertEveryControlAnswers(page, options = {}) {
   // The page's relevant requests in flight. Playwright's networkidle is a load state reached
   // once per navigation, so it never sees a request a later click (a tab loading its panel) starts.
-  const ignored = (request) => IGNORED_RESOURCE_TYPES.has(request.resourceType())
+  const ignored = (request) => !RELEVANT_RESOURCE_TYPES.has(request.resourceType())
     || Boolean(options.ignoreRequest?.(request));
   const inflight = new Set();
   const onRequest = (request) => { if (!ignored(request)) inflight.add(request); };
@@ -91,19 +96,27 @@ async function checkEveryControl(page, inflight, {
   exclude,
 } = {}) {
   const startUrl = page.url();
-  const restart = async () => {
-    if (reset) {
-      // A caller's reset need not navigate, so requests still running stay tracked.
-      await reset(page);
-    } else {
-      inflight.clear(); // navigating abandons the previous page's requests
-      await page.goto(startUrl, { waitUntil: 'domcontentloaded' });
+  // Reset within the readiness budget that ends at `until`; false when the page did not load in time.
+  const restart = async (until = Date.now() + Math.max(ready, 0)) => {
+    try {
+      if (reset) {
+        // A caller's reset need not navigate, so requests still running stay tracked.
+        await reset(page);
+      } else {
+        inflight.clear(); // navigating abandons the previous page's requests
+        await page.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: Math.max(until - Date.now(), 1) });
+      }
+      if (prepare) await prepare(page);
+      await injectProbe(page);
+      return true;
+    } catch (error) {
+      if (error?.name === 'TimeoutError') return false;
+      throw error;
     }
-    if (prepare) await prepare(page);
-    await injectProbe(page);
   };
 
-  // Read a state once it is ready, by `until` at the latest: { ready, controls, reason }.
+  // Read a state once it is ready, by `until` at the latest: { ready, controls, reason }. Expiry is
+  // judged first, so a state that becomes ready only after its deadline still fails.
   const readReady = async (until) => {
     const deadline = until ?? Date.now() + Math.max(ready, 0);
     let last = null;
@@ -111,8 +124,9 @@ async function checkEveryControl(page, inflight, {
     let reads = 0;
     for (;;) {
       const controls = await readProbe(page, 'list', root);
+      const touched = await readProbe(page, 'changes');
       const now = Date.now();
-      const print = JSON.stringify(controls);
+      const print = JSON.stringify([touched, controls]);
       if (print !== last) {
         last = print;
         stableSince = now;
@@ -120,12 +134,12 @@ async function checkEveryControl(page, inflight, {
       } else {
         reads += 1;
       }
-      if (controls.length && reads >= 2 && now - stableSince >= STABLE_MS && inflight.size === 0) {
-        return { ready: true, controls };
-      }
       if (now >= deadline) {
         const reason = !controls.length ? 'no control found' : inflight.size ? 'requests still in flight' : 'still changing';
         return { ready: false, controls, reason };
+      }
+      if (controls.length && reads >= 2 && now - stableSince >= STABLE_MS && inflight.size === 0) {
+        return { ready: true, controls };
       }
       await page.waitForTimeout(100);
     }
@@ -140,8 +154,10 @@ async function checkEveryControl(page, inflight, {
   // Tab states: the initial view, then each tab that is not selected at start.
   // Tabs and controls are identified by position, never by label, so two
   // controls with the same text are checked separately.
-  await restart();
-  const first = await readReady();
+  const firstDeadline = Date.now() + Math.max(ready, 0);
+  const first = (await restart(firstDeadline))
+    ? await readReady(firstDeadline)
+    : { ready: false, controls: [], reason: 'did not load' };
   if (!first.ready) {
     throw fail([first.reason === 'no control found'
       ? `no control found under ${root}`
@@ -160,13 +176,15 @@ async function checkEveryControl(page, inflight, {
   // the same places as the state it came from before a control is taken, so a
   // page still rendering never lends one control's position to another.
   // Returns { target } or { reason }.
-  const findAfterReset = async (state, wanted) => {
+  const findAfterReset = async (state, wanted, until) => {
     const want = shapeOf(state);
-    const deadline = Date.now() + Math.max(ready, 0);
+    const deadline = until ?? Date.now() + Math.max(ready, 0);
+    let otherShape = false; // a ready state that showed other controls was seen
     for (;;) {
       const now = await readReady(deadline);
-      if (!now.ready) return { reason: `did not settle after a reset (${now.reason})` };
-      if (shapeOf(now.controls) === want) {
+      if (!now.ready) return { reason: otherShape ? 'changed between resets' : `did not settle after a reset (${now.reason})` };
+      otherShape = shapeOf(now.controls) !== want;
+      if (!otherShape) {
         const target = now.controls.find((item) => same(item, wanted));
         return target ? { target } : { reason: 'changed between resets' };
       }
@@ -176,10 +194,14 @@ async function checkEveryControl(page, inflight, {
 
   // Reset and open the tab state (each click starts from a fresh page); null
   // when open, else why the tab could not be opened.
+  // Each visit has its own readiness budget, which covers the reset's navigation; `deadline` is
+  // that budget, for the read that follows.
+  let deadline = 0;
   const visit = async (tab) => {
-    await restart();
+    deadline = Date.now() + Math.max(ready, 0);
+    if (!(await restart(deadline))) return 'did not load after a reset';
     if (!tab) return null;
-    const found = await findAfterReset(initial, tab);
+    const found = await findAfterReset(initial, tab, deadline);
     if (!found.target) return found.reason;
     await page.locator(`[data-mozaiks-control="${found.target.index}"]`).click({ timeout: 5000 });
     return null;
@@ -220,7 +242,7 @@ async function checkEveryControl(page, inflight, {
         failures.push(`${describe(item, tab)}: its tab ${why}`);
         continue;
       }
-      const found = await findAfterReset(controls, item);
+      const found = await findAfterReset(controls, item, deadline);
       if (!found.target) {
         failures.push(`${describe(item, tab)} ${found.reason}`);
         continue;
@@ -233,8 +255,8 @@ async function checkEveryControl(page, inflight, {
 
   // Every selectable tab must answer in place too.
   for (const tab of tabs) {
-    await visit(null);
-    const found = await findAfterReset(initial, tab);
+    const why = await visit(null);
+    const found = why ? { reason: why } : await findAfterReset(initial, tab, deadline);
     const result = found.target ? await clickAndClassify(page, found.target, { timeout, settle }) : { reason: found.reason };
     if (result.answer) answered.push({ name: tab.name, index: tab.index, tab: null, answer: result.answer });
     else failures.push(`tab ${describe(tab, null)} did not answer: ${result.reason}`);

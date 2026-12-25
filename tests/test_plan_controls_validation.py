@@ -52,6 +52,7 @@ class _Page:
         self.stages = [*(stages or []), controls]
         self.reads_since_goto = 0
         self.click_stages: list[int] = []
+        self.control_changes = 0
         self.url = "about:blank"
         self.main_frame = object()
         self.listeners: dict[str, list[Any]] = {"request": [], "popup": [], "requestfinished": [], "requestfailed": []}
@@ -62,7 +63,7 @@ class _Page:
     def stage(self) -> int:
         return min(self.reads_since_goto, len(self.stages)) - 1 if self.reads_since_goto else 0
 
-    async def goto(self, url: str, wait_until: str) -> None:
+    async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
         self.url = browser._ORIGIN + "/login" if self.redirect else url
         self.reads_since_goto = 0
 
@@ -73,6 +74,8 @@ class _Page:
         assert state == "networkidle" and timeout > 0
 
     async def evaluate(self, expression: str, arg: Any = None) -> Any:
+        if "__mozaiksControlProbe.changes" in expression:
+            return self.control_changes
         if "__mozaiksControlProbe.list" in expression:
             shown = self.stages[min(self.reads_since_goto, len(self.stages) - 1)]
             self.reads_since_goto += 1
@@ -179,9 +182,9 @@ async def test_a_tab_gone_after_a_reset_fails_the_page_and_keeps_what_was_found(
     class _TabGoesAway(_Page):
         gotos = 0
 
-        async def goto(self, url: str, wait_until: str) -> None:
+        async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
             self.gotos += 1
-            await super().goto(url, wait_until)
+            await super().goto(url, wait_until, timeout)
 
         async def evaluate(self, expression: str, arg: Any = None) -> Any:
             shown = await super().evaluate(expression, arg)
@@ -206,9 +209,9 @@ async def test_a_request_a_tab_starts_is_waited_for_before_its_panel_is_read():
                 return [dict(control) for control in self.controls[:2]]
             return await super().evaluate(expression, arg)
 
-        async def goto(self, url: str, wait_until: str) -> None:
+        async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
             self.selected_ai, self.pending = False, None
-            await super().goto(url, wait_until)
+            await super().goto(url, wait_until, timeout)
 
         async def wait_for_timeout(self, ms: int) -> None:
             self.ticks += 1
@@ -241,9 +244,9 @@ async def test_a_request_started_while_the_page_settles_is_waited_for():
     # The page starts a request only once it has begun rendering; its dead button appears when the
     # request ends. The state is not read while that request is in flight.
     class _LateRequest(_Page):
-        async def goto(self, url: str, wait_until: str) -> None:
+        async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
             self.started, self.pending, self.ticks = False, None, 0
-            await super().goto(url, wait_until)
+            await super().goto(url, wait_until, timeout)
 
         async def evaluate(self, expression: str, arg: Any = None) -> Any:
             if "__mozaiksControlProbe.list" in expression and not self.started:
@@ -282,8 +285,8 @@ async def test_a_page_that_never_stops_changing_fails_instead_of_being_read_part
 
 async def test_a_request_that_never_ends_fails_instead_of_being_read_part_way():
     class _Hanging(_Page):
-        async def goto(self, url: str, wait_until: str) -> None:
-            await super().goto(url, wait_until)
+        async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
+            await super().goto(url, wait_until, timeout)
             for listener in list(self.listeners["request"]):
                 listener(SimpleNamespace(resource_type="fetch"))
 
@@ -296,8 +299,8 @@ async def test_a_request_that_never_ends_fails_instead_of_being_read_part_way():
 
 async def test_a_stream_or_a_media_request_does_not_hold_a_page_back():
     class _Streaming(_Page):
-        async def goto(self, url: str, wait_until: str) -> None:
-            await super().goto(url, wait_until)
+        async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
+            await super().goto(url, wait_until, timeout)
             for kind in ("eventsource", "websocket", "image"):
                 for listener in list(self.listeners["request"]):
                     listener(SimpleNamespace(resource_type=kind))
@@ -305,6 +308,52 @@ async def test_a_stream_or_a_media_request_does_not_hold_a_page_back():
     page = _Streaming([_control(0, "Choose Pro")], {0: "panel"})
     result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200, ready_ms=2000)
     assert result == {"status": "passed", "answered": {"panel": 1}, "failures": []}
+
+
+async def test_the_stability_window_is_waited_for_in_real_time(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(journeys, "_CONTROL_STABLE_MS", 250)
+
+    class _Clocked(_Page):
+        async def wait_for_timeout(self, ms: int) -> None:
+            await asyncio.sleep(ms / 1000)
+
+    full = [_control(0, "Choose Pro")]
+    page = _Clocked(full, {0: "panel"}, stages=[[_control(0, "Loading")], [_control(0, "Loading")]])
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200, ready_ms=3000)
+    assert result == {"status": "passed", "answered": {"panel": 1}, "failures": []}
+    assert page.click_stages == [len(page.stages) - 1]
+
+
+async def test_a_control_flickering_between_two_reads_is_still_changing():
+    # The list looks the same at every read, but the probe counts a control added and removed
+    # between reads: the state never settles.
+    class _Flicker(_Page):
+        async def evaluate(self, expression: str, arg: Any = None) -> Any:
+            if "__mozaiksControlProbe.changes" in expression:
+                self.control_changes += 1
+            return await super().evaluate(expression, arg)
+
+    result = await journeys.control_answers(_Flicker([_control(0, "Choose Pro")], {0: "panel"}), URL,
+                                            timeout_ms=100, ready_ms=50)
+    assert result["failures"] == [{"tab": None, "index": None, "kind": None,
+                                   "reason": "did not settle (still changing)"}]
+
+
+async def test_a_page_that_does_not_load_within_the_budget_fails():
+    class TimeoutError(Exception):  # noqa: A001 - Playwright's class name is what is matched
+        pass
+
+    class _Stalled(_Page):
+        async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
+            assert timeout is not None and timeout <= 50
+            raise TimeoutError("navigation timed out")
+
+    result = await journeys.control_answers(_Stalled([_control(0, "Choose Pro")], {0: "panel"}), URL,
+                                            timeout_ms=100, ready_ms=50)
+    assert result == {"status": "failed", "answered": {},
+                      "failures": [{"tab": None, "index": None, "kind": None, "reason": "did not load"}]}
 
 
 async def test_a_redirected_route_is_unavailable_not_passed():
@@ -315,7 +364,7 @@ async def test_a_redirected_route_is_unavailable_not_passed():
 
 def test_the_shared_probe_ships_with_web_shell():
     source = journeys.control_answer_probe()
-    assert "globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen }" in source
+    assert "globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen, changes }" in source
     assert "elementFromPoint" in source
 
 
