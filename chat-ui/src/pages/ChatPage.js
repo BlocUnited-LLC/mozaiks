@@ -87,6 +87,7 @@ import {
 } from '../utils/supportLinks';
 import {
   buildComposerArtifactContext,
+  restoreInlineReviews,
   patchToolCallMessage,
   projectSavedArtifact,
   refreshOpenPermissionsBreakdown,
@@ -703,6 +704,9 @@ const ChatPage = () => {
           indexByKey.set(key, merged.length);
           merged.push(message);
         } else {
+          if (merged[existingIndex].tool_call_completed && !message.tool_call_completed
+            && message.toolCall?.tool_call_id
+            && message.toolCall.tool_call_id === merged[existingIndex].toolCall?.tool_call_id) continue;
           merged[existingIndex] = {
             ...merged[existingIndex],
             ...message,
@@ -773,6 +777,7 @@ const ChatPage = () => {
 
       if (
         last
+        && !last.toolCall && !nextMessage.toolCall
         && last.sender === nextMessage.sender
         && last.agentName === nextMessage.agentName
         && String(last.content || '').trim() === String(nextMessage.content || '').trim()
@@ -1227,6 +1232,8 @@ const ChatPage = () => {
     'MozaiksAI'
   ).trim() || 'MozaiksAI';
   const currentUserId = user?.id || user?.user_id || user?.sub || getUserIdFromToken() || 'anonymous';
+  const reviewOwnerRef = useRef(null);
+  reviewOwnerRef.current = { app_id: currentAppId, user_id: currentUserId };
   const composerScope = JSON.stringify([conversationMode, currentAppId, currentUserId, currentWorkflowName,
     conversationMode === 'ask' ? activeGeneralChatId : currentChatId]);
   const removeRefusedMessage = useCallback((id, chatId) => {
@@ -4742,8 +4749,18 @@ const ChatPage = () => {
               && data.data?.from_chat_id === currentChatIdRef.current
               && data.data?.to_chat_id && data.data?.workflow_name
             )) return;
+            const boundary = data?.type === 'chat.resume_boundary';
             if (handleIncomingRef.current) {
               handleIncomingRef.current(data);
+            }
+            if (boundary) {
+              const scope = {app_id: currentAppId, user_id: currentUserId, chat_id: connection.chatId, workflow_name: workflowName};
+              setMessagesWithLogging(rows => (
+                wsRef.current === connection && scope.chat_id === currentChatIdRef.current
+                && conversationModeRef.current === 'workflow' && currentWorkflowNameRef.current === workflowName
+                && reviewOwnerRef.current.app_id === currentAppId && reviewOwnerRef.current.user_id === currentUserId
+                  ? restoreInlineReviews(rows, data, scope) : rows
+              ));
             }
           },
           onError: (error) => {
