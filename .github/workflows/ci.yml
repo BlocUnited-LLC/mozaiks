@@ -414,6 +414,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -494,6 +495,40 @@ jobs:
         env:
           MOZAIKS_FACTORY_APP_PATH: ${{ github.workspace }}/factory_app
           MOZAIKS_CHAT_UI_PATH: ${{ github.workspace }}/chat-ui
+
+      - name: Check for changes to Studio approval recovery
+        id: recovery
+        working-directory: .
+        run: |
+          if git diff --quiet HEAD^ HEAD -- \
+            .github/workflows/ci.yml tests/helpers/studio_approval_recovery.py \
+            web_shell/playwright/studio/approval-recovery.mjs examples/canonical-apps/community/scripts/live_environment.py \
+            mozaiksai/core/{transport,workflow}/ui_tools.py mozaiksai/core/transport/run_replay.py \
+            mozaiksai/core/data/persistence/persistence_manager.py mozaiksai/hosts/{runtime,studio}.py \
+            chat-ui/src/{adapters/uiToolResponse.js,core/ui/ApprovalCard.js,pages/ChatPage.js,components/chat/ChatInterface.jsx}; then
+            echo 'run=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Python for signed-in Studio recovery
+        if: steps.recovery.outputs.run == 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Studio approval recovery with MongoDB and Keycloak
+        if: steps.recovery.outputs.run == 'true'
+        working-directory: .
+        timeout-minutes: 15
+        env:
+          PYTHON_DOTENV_DISABLED: '1'
+        run: |
+          python -m pip install -e ".[dev]"
+          bash scripts/ci/mongo_service.sh pull
+          docker pull quay.io/keycloak/keycloak:26.0
+          python -m tests.helpers.studio_approval_recovery
 
   visual-regression:
     # Visual regression comparison against committed Playwright screenshot baselines.

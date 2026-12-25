@@ -270,7 +270,7 @@ test('concept review stays concise and preserves declared review actions on desk
     await page.getByRole('button', {name: 'Next draft', exact: true}).click();
     await page.evaluate(() => {window.staleReview = true;});
     await approve.click();
-    await expect(page.getByRole('alert')).toHaveText('This review is no longer active. Your decision was not applied. If the workflow is unfinished, send a message in this chat to resume it and request a fresh review.');
+    await expect(page.getByRole('alert')).toHaveText('The server did not confirm your decision. Check this chat for the outcome. If this review is no longer active and work remains, send a message in this chat to resume with a fresh review.');
     await expect(page.getByRole('status').filter({hasText: 'Concept approved.'})).toHaveCount(0);
     await expect(approve).toBeEnabled();
     await page.evaluate(() => {window.staleReview = false;});

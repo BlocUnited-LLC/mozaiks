@@ -7,10 +7,11 @@ const fallbackActions = [
   { id: 'request_changes', label: 'Request Changes', variant: 'secondary', approved: false },
 ];
 
-export default function ApprovalCard({ payload = {}, onResponse, onCancel, workflowName }) {
+export default function ApprovalCard({ payload = {}, onResponse, onCancel, workflowName, toolCallId }) {
   const [rationale, setRationale] = useState('');
   const [submittingAction, setSubmittingAction] = useState('');
   const [requestingChanges, setRequestingChanges] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(null);
   const responseInFlight = useRef(false);
   const actions = normalizePrimitiveActions(payload, fallbackActions);
   const checkpoints = Array.isArray(payload.checkpoints) ? payload.checkpoints : payload.items || [];
@@ -24,12 +25,16 @@ export default function ApprovalCard({ payload = {}, onResponse, onCancel, workf
       return;
     }
     responseInFlight.current = true;
+    setUnconfirmed(null);
     setSubmittingAction(action.id);
     try {
       await sendPrimitiveResponse(onResponse, action, {
         rationale: rationale.trim(),
         workflow_name: workflowName,
       });
+    } catch {
+      // The host can supply more specific guidance on the same card.
+      setUnconfirmed({ toolCallId, reviewId: payload.review_id });
     } finally {
       responseInFlight.current = false;
       setSubmittingAction('');
@@ -60,6 +65,8 @@ export default function ApprovalCard({ payload = {}, onResponse, onCancel, workf
     );
   }
 
+  const failedHere = unconfirmed && unconfirmed.toolCallId === toolCallId && unconfirmed.reviewId === payload.review_id;
+  const error = payload.error || (failedHere ? 'The server did not confirm your decision. Check this chat for the outcome.' : '');
   return (
     <SurfaceCard
       title={payload.title || 'Approval required'}
@@ -71,7 +78,7 @@ export default function ApprovalCard({ payload = {}, onResponse, onCancel, workf
       )}
     >
       <div className="space-y-4">
-        {payload.error ? <Alert message={payload.error} variant="warning" /> : null}
+        {error ? <Alert key={error} message={error} variant="warning" /> : null}
 
         {!canOpenBreakdown && checkpoints.length > 0 ? (
           <ul className="space-y-2">
