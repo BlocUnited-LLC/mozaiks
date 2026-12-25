@@ -356,6 +356,13 @@ def plan_control_routes(context: Any) -> tuple[str, ...]:
     return PLAN_CONTROL_ROUTES if PLAN_CONTROL_PACK in selected else ()
 
 
+async def _bounded_evaluate(page: Any, expression: str, arg: Any, ms: int) -> Any:
+    """``page.evaluate`` that raises TimeoutError once ``ms`` pass: a page that stops answering
+    never holds the check."""
+    async with asyncio.timeout(max(ms, 0) / 1000):
+        return await page.evaluate(expression, arg)
+
+
 async def _click_and_classify(page: Any, index: int, *, timeout_ms: int, settle_ms: int) -> dict[str, Any]:
     start_url = page.url
     navigated = False
@@ -372,7 +379,10 @@ async def _click_and_classify(page: Any, index: int, *, timeout_ms: int, settle_
     page.on("request", on_request)
     page.on("popup", on_popup)
     try:
-        await page.evaluate("i => globalThis.__mozaiksControlProbe.arm(i)", index)
+        try:
+            await _bounded_evaluate(page, "i => globalThis.__mozaiksControlProbe.arm(i)", index, _CONTROL_READ_MS)
+        except TimeoutError:
+            return {"answer": None, "reason": "the page did not answer"}
         try:
             await page.locator(f'[data-mozaiks-control="{index}"]').click(timeout=5000)
         except Exception:
@@ -384,7 +394,10 @@ async def _click_and_classify(page: Any, index: int, *, timeout_ms: int, settle_
             if navigated or page.url != start_url:
                 return {"answer": "navigation"}
             try:
-                last = await page.evaluate("i => globalThis.__mozaiksControlProbe.classify(i)", index)
+                last = await _bounded_evaluate(page, "i => globalThis.__mozaiksControlProbe.classify(i)", index,
+                                               _CONTROL_READ_MS)
+            except TimeoutError:
+                return {"answer": None, "reason": "the page did not answer"}
             except Exception:
                 if navigated or page.url != start_url:
                     return {"answer": "navigation"}
@@ -473,9 +486,11 @@ async def control_answers(
     (document, fetch, XHR, script, unless ``ignore_request`` accepts it) is in
     flight as the read begins, and the last answered at least 50 ms before, so
     the page has reacted to it. The driver waits for such a moment
-    by event, so a poll with gaps between its requests does not hold a state
-    back; one that never pauses is indistinguishable from a page loading in
-    steps and must be named with ``ignore_request``. Each state has its own
+    by event, so a poll that pauses at least 50 ms between its requests does
+    not hold a state back; one that never pauses that long is
+    indistinguishable from a page loading in steps and must be named with
+    ``ignore_request``. A response streaming events (text/event-stream) is not
+    waited for once it has started. Each state has its own
     ``ready_ms`` budget, which also bounds the navigation and every page read;
     a state not ready within it fails ("did not load", "did not settle")
     instead of being read part-way, and so does a root with no control.
@@ -495,7 +510,14 @@ async def control_answers(
     def on_done(request: Any) -> None:
         inflight.done(request)
 
+    def on_response(response: Any) -> None:
+        # A response streaming events stays open by design and decides nothing once it has started.
+        headers = getattr(response, "headers", None) or {}
+        if str(headers.get("content-type", "")).lower().startswith("text/event-stream"):
+            inflight.done(response.request)
+
     page.on("request", on_request)
+    page.on("response", on_response)
     page.on("requestfinished", on_done)
     page.on("requestfailed", on_done)
     try:
@@ -503,6 +525,7 @@ async def control_answers(
                                       settle_ms=settle_ms, ready_ms=ready_ms)
     finally:
         page.remove_listener("request", on_request)
+        page.remove_listener("response", on_response)
         page.remove_listener("requestfinished", on_done)
         page.remove_listener("requestfailed", on_done)
 
@@ -532,15 +555,15 @@ async def _control_answers(
         return True
 
     async def sample() -> tuple[Any, list[dict[str, Any]]]:
-        touched = await page.evaluate("r => globalThis.__mozaiksControlProbe.changes(r)", root)
-        listed = list(await page.evaluate("r => globalThis.__mozaiksControlProbe.list(r)", root))
-        return touched, listed
+        # The change count and the list are read at one instant.
+        read = await page.evaluate("r => globalThis.__mozaiksControlProbe.sample(r)", root)
+        return read["changes"], list(read["controls"])
 
     async def read_ready(deadline_ms: int | None = None) -> dict[str, Any]:
         """{"ready": True, "controls": [...]}, {"redirected": True}, or {"ready": False, "reason": ...}."""
         deadline = deadline_ms if deadline_ms is not None else now_ms() + max(ready_ms, 0)
         last: str | None = None
-        stable_since, reads = 0, 0
+        stable_since, reads, taken = 0, 0, 0  # equal reads in a row; reads in all
         while True:
             if urlsplit(page.url).path != target_path:
                 if not inflight or now_ms() >= deadline:
@@ -556,6 +579,7 @@ async def _control_answers(
                     touched, listed = await sample()
             except TimeoutError:
                 return {"ready": False, "reason": "the page did not answer"}
+            taken += 1
             now = now_ms()
             print_ = json.dumps([touched, listed], sort_keys=True)
             if print_ != last:
@@ -567,7 +591,8 @@ async def _control_answers(
             if now >= deadline:
                 # Settled controls never read at a quiet moment were held back by requests.
                 reason = ("no control found" if not listed
-                          else "requests still in flight" if inflight or settled else "still changing")
+                          else "requests still in flight" if inflight or settled
+                          else "its budget ran out" if taken < 2 else "still changing")
                 return {"ready": False, "reason": reason}
             if settled:
                 if quiet:
@@ -645,8 +670,9 @@ async def _control_answers(
         found = await find_after_reset(initial, tab, deadline)
         if "target" not in found:
             return found
+        deadline = now_ms() + max(ready_ms, 0)  # the tab state's budget includes its click
         await page.locator(f'[data-mozaiks-control="{found["target"]["index"]}"]').click(timeout=5000)
-        return {"deadline": now_ms() + max(ready_ms, 0)}
+        return {"deadline": deadline}
 
     for tab in (None, *tabs):
         listed = initial

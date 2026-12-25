@@ -367,6 +367,35 @@ PAGES.wrapperFlicker = `
       setInterval(() => { const w = document.getElementById('w'); w.hidden = true; w.hidden = false; }, 50);
     </script>`;
 
+// Changes that are undone 10 ms later, every 60 ms, so most reads see the page as it was. Each
+// changes what the control list reports while it lasts, so the state never settles.
+// A wrapper hidden by a CSS class.
+PAGES.cssFlicker = `
+    <style>.gone { display: none; }</style>
+    <main><div id="w"><button>Choose plan</button></div></main>
+    <script>
+      const w = document.getElementById('w');
+      setInterval(() => { w.classList.add('gone'); setTimeout(() => w.classList.remove('gone'), 10); }, 60);
+    </script>`;
+
+// A disabled control's described reason emptied.
+PAGES.reasonFlicker = `
+    <main>
+      <button disabled aria-describedby="why">Current plan</button><p id="why">This is your current plan.</p>
+    </main>
+    <script>
+      const why = document.getElementById('why');
+      setInterval(() => { why.textContent = ''; setTimeout(() => { why.textContent = 'This is your current plan.'; }, 10); }, 60);
+    </script>`;
+
+// The root itself taken out of the page and put back.
+PAGES.rootFlicker = `
+    <main id="m"><button>Choose plan</button></main>
+    <script>
+      const m = document.getElementById('m');
+      setInterval(() => { m.remove(); setTimeout(() => document.body.prepend(m), 10); }, 60);
+    </script>`;
+
 async function withPage(t, name) {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
@@ -531,6 +560,18 @@ test('a wrapper hiding its control between reads keeps a state unsettled', async
   await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 2000 }),
     /the page did not settle within 2000 ms \(still changing\)/);
 });
+
+for (const [name, what] of [
+  ['cssFlicker', 'a wrapper hidden by a CSS class'],
+  ['reasonFlicker', 'a disabled control losing its reason'],
+  ['rootFlicker', 'the root taken out and put back'],
+]) {
+  test(`${what} between reads keeps a state unsettled`, async (t) => {
+    const page = await withPage(t, name);
+    await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 2000 }),
+      /the page did not settle within 2000 ms \((still changing|no control found)\)/);
+  });
+}
 
 test('a tab state has its own budget, which starts when its tab is clicked', async (t) => {
   // Reaching the AI tab again after a reset takes over a second; its panel then needs about 2.6 s

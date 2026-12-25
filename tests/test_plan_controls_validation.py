@@ -56,7 +56,8 @@ class _Page:
         self.control_changes = 0
         self.url = "about:blank"
         self.main_frame = object()
-        self.listeners: dict[str, list[Any]] = {"request": [], "popup": [], "requestfinished": [], "requestfailed": []}
+        self.listeners: dict[str, list[Any]] = {"request": [], "popup": [], "response": [], "requestfinished": [],
+                                                "requestfailed": []}
         self.clicks: list[int] = []
         self.polls: dict[int, int] = {}
         self.probe_loaded = 0
@@ -75,6 +76,12 @@ class _Page:
         assert state == "networkidle" and timeout > 0
 
     async def evaluate(self, expression: str, arg: Any = None) -> Any:
+        if "__mozaiksControlProbe.sample" in expression:
+            # One read, as the probe answers it; through evaluate so a scripted page's own count or
+            # list applies.
+            changes = await self.evaluate("r => globalThis.__mozaiksControlProbe.changes(r)", arg)
+            controls = await self.evaluate("r => globalThis.__mozaiksControlProbe.list(r)", arg)
+            return {"changes": changes, "controls": controls}
         if "__mozaiksControlProbe.changes" in expression:
             assert arg == journeys._CONTROL_ROOT, "changes are counted under the root the list reads"
             return self.control_changes
@@ -142,7 +149,7 @@ async def test_every_answering_control_passes_and_results_carry_no_page_text():
     result = await journeys.control_answers(page, URL, timeout_ms=200, settle_ms=2000)
     assert result == {"status": "passed", "answered": {"panel": 1, "navigation": 1, "alert": 1}, "failures": []}
     assert page.clicks == [0, 1, 2]
-    assert page.listeners == {"request": [], "popup": [], "requestfinished": [], "requestfailed": []}
+    assert page.listeners == {"request": [], "popup": [], "response": [], "requestfinished": [], "requestfailed": []}
     assert page.probe_loaded >= 4
 
 
@@ -534,6 +541,59 @@ async def test_a_page_that_stops_answering_fails_within_the_budget(frozen, reaso
                       "failures": [{"tab": None, "index": None, "kind": None, "reason": reason}]}
 
 
+@pytest.mark.parametrize("frozen", ["__mozaiksControlProbe.arm", "__mozaiksControlProbe.classify"])
+async def test_a_page_that_stops_answering_a_click_check_fails_that_control(monkeypatch, frozen):
+    import asyncio
+
+    monkeypatch.setattr(journeys, "_CONTROL_READ_MS", 100)
+
+    class _Frozen(_Page):
+        async def evaluate(self, expression: str, arg: Any = None) -> Any:
+            if frozen in expression:
+                await asyncio.Event().wait()
+            return await super().evaluate(expression, arg)
+
+    result = await asyncio.wait_for(
+        journeys.control_answers(_Frozen([_control(0, "Choose Pro")], {0: "panel"}), URL,
+                                 timeout_ms=100, ready_ms=2000),
+        timeout=5)
+    assert result["failures"] == [{"tab": None, "index": 0, "kind": "control", "reason": "the page did not answer"}]
+
+
+async def test_an_event_stream_does_not_hold_a_page_back_once_it_has_started():
+    class _Stream(_Page):
+        async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
+            await super().goto(url, wait_until, timeout)
+            stream = _fetch()
+            _emit(self, "request", stream)
+            _emit(self, "response", SimpleNamespace(request=stream, headers={"content-type": "text/event-stream"}))
+
+    result = await journeys.control_answers(_Stream([_control(0, "Choose Pro")], {0: "panel"}), URL,
+                                            timeout_ms=100, settle_ms=200, ready_ms=2000)
+    assert result == {"status": "passed", "answered": {"panel": 1}, "failures": []}
+
+
+async def test_a_tab_budget_includes_its_click():
+    # The tab's click takes 400 ms (it waits on the page); the panel is then ready at once. A 300 ms
+    # budget that started after the click would pass; the budget includes the click, so it fails.
+    import asyncio
+
+    class _SlowClick(_Locator):
+        async def click(self, timeout: int) -> None:
+            if self.index == 1:
+                await asyncio.sleep(0.4)
+            await super().click(timeout)
+
+    class _Page2(_Page):
+        def locator(self, selector: str) -> _Locator:
+            return _SlowClick(self, int(selector.split('"')[1]))
+
+    page = _Page2([_control(0, "Apps", "tab", selected=True), _control(1, "AI", "tab"),
+                   _control(2, "Extra AI usage", inTabpanel=True)], {1: "tab", 2: "panel"})
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200, ready_ms=300)
+    assert {"tab": None, "index": 1, "kind": "tab", "reason": "did not settle (its budget ran out)"} in result["failures"]
+
+
 async def test_a_page_that_does_not_load_within_the_budget_fails():
     class TimeoutError(Exception):  # noqa: A001 - Playwright's class name is what is matched
         pass
@@ -557,7 +617,7 @@ async def test_a_redirected_route_is_unavailable_not_passed():
 
 def test_the_shared_probe_ships_with_web_shell():
     source = journeys.control_answer_probe()
-    assert "globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen, changes }" in source
+    assert "globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen, changes, sample }" in source
     assert "elementFromPoint" in source
 
 

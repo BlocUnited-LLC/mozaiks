@@ -88,27 +88,35 @@
     return selector ? document.querySelector(selector) : document.body;
   }
 
-  function list(selector) {
-    const root = rootOf(selector);
-    document.querySelectorAll(`[${ATTR}]`).forEach((el) => el.removeAttribute(ATTR));
+  // The visible controls under the root, in order, as list() reports them; reads only.
+  function shown(root) {
     const found = [];
     if (!root) return found;
     for (const el of root.querySelectorAll(CONTROLS)) {
       if (!visible(el)) continue;
-      const index = found.length;
-      el.setAttribute(ATTR, String(index));
       const isTab = el.getAttribute('role') === 'tab';
       found.push({
-        index,
-        name: controlName(el),
-        kind: isTab ? 'tab' : el.tagName === 'SUMMARY' || el.hasAttribute('aria-expanded') ? 'disclosure' : 'control',
-        selected: isTab && el.getAttribute('aria-selected') === 'true',
-        inTabpanel: !!el.closest('[role="tabpanel"]'),
-        disabled: disabled(el),
-        reason: disabled(el) ? describedReason(el) : '',
+        el,
+        entry: {
+          index: found.length,
+          name: controlName(el),
+          kind: isTab ? 'tab' : el.tagName === 'SUMMARY' || el.hasAttribute('aria-expanded') ? 'disclosure' : 'control',
+          selected: isTab && el.getAttribute('aria-selected') === 'true',
+          inTabpanel: !!el.closest('[role="tabpanel"]'),
+          disabled: disabled(el),
+          reason: disabled(el) ? describedReason(el) : '',
+        },
       });
     }
     return found;
+  }
+
+  function list(selector) {
+    document.querySelectorAll(`[${ATTR}]`).forEach((el) => el.removeAttribute(ATTR));
+    return shown(rootOf(selector)).map(({ el, entry }) => {
+      el.setAttribute(ATTR, String(entry.index));
+      return entry;
+    });
   }
 
   function control(index) {
@@ -173,54 +181,64 @@
     return { answer: null, reason: 'focus moved, but not into a dialog, result panel or message' };
   }
 
-  // Every change to a control under the watched root since the probe was injected: a control
-  // added or removed, its state or value changed, or its own text changed. Sampling the list alone
-  // can miss a control that flickers between two reads; this count cannot. Changes outside the
-  // root, on neighbours of a control (a clock beside a link), styling or classes on a wrapper (an
-  // animated container), and list() marking the controls it finds do not count; a wrapper shown or
-  // hidden by attribute does.
+  // Every change to the controls under the watched root since watching began, counted the moment it
+  // happens, so a change that is undone before the next read is still seen. Two kinds count:
+  //   - what list() would report changed (a control shown or hidden by any means, including CSS,
+  //     re-labelled, its state or described reason changed), or the root itself was replaced,
+  //     removed or put back: judged after every batch of DOM changes;
+  //   - a change that touches a control directly, even when it is undone within the same task (a
+  //     control added and removed, its value set and restored, a wrapper hidden and shown).
+  // Anything else (a clock beside a link, an animated wrapper, content outside the root) does not
+  // count, and neither does list() marking the controls it finds.
   let controlChanges = 0;
-  let watchedRoot = null;
+  let watched = null; // { selector, root, print }
+  const STATE_ATTRS = new Set(['disabled', 'hidden', 'inert', 'open', 'value', 'role', 'href', 'type', 'tabindex',
+    'aria-disabled', 'aria-hidden', 'aria-expanded', 'aria-selected', 'aria-busy', 'aria-describedby',
+    'aria-label', 'aria-labelledby']);
+  const HIDING = new Set(['hidden', 'inert', 'open', 'aria-hidden']);
   const elementOf = (node) => (node && node.nodeType === 1 ? node : node?.parentElement || null);
   const isOrHasControl = (node) => node?.nodeType === 1
     && (node.matches(CONTROLS) || Boolean(node.querySelector(CONTROLS)));
-  const HIDING = new Set(['hidden', 'inert', 'open', 'aria-hidden']);
-  const inRoot = (node) => Boolean(watchedRoot && node && (node === watchedRoot || watchedRoot.contains(node)));
-  new MutationObserver((records) => {
-    for (const record of records) {
-      if (!inRoot(record.target)) continue;
-      let touched = false;
-      if (record.type === 'childList') {
-        // An element that is, or holds, a control came or went; or a control's own text changed.
-        touched = [...record.addedNodes, ...record.removedNodes].some(isOrHasControl)
-          || Boolean(elementOf(record.target)?.closest(CONTROLS));
-      } else if (record.type === 'characterData') {
-        touched = Boolean(elementOf(record.target)?.closest(CONTROLS));
-      } else {
-        // A control's own state, or a wrapper holding controls shown or hidden by attribute.
-        touched = Boolean(record.target.matches?.(CONTROLS))
-          || (HIDING.has(record.attributeName) && isOrHasControl(record.target));
-      }
-      if (touched) {
-        controlChanges += 1;
-        return;
-      }
+  const holdsRoot = (node) => node?.nodeType === 1 && Boolean(watched?.root) && node.contains(watched.root);
+  const inRoot = (node) => Boolean(watched?.root && node && watched.root.contains(node));
+  const printOf = (root) => JSON.stringify(shown(root).map(({ entry }) => entry));
+  function touchesControl(record) {
+    const moved = [...record.addedNodes, ...record.removedNodes];
+    if (moved.some(holdsRoot)) return true; // the root itself went or came back
+    if (!inRoot(record.target)) return false;
+    if (record.type === 'childList') {
+      return moved.some(isOrHasControl) || Boolean(elementOf(record.target)?.closest(CONTROLS));
     }
+    if (record.type === 'characterData') return Boolean(elementOf(record.target)?.closest(CONTROLS));
+    if (!STATE_ATTRS.has(record.attributeName)) return false;
+    return Boolean(record.target.matches?.(CONTROLS))
+      || (HIDING.has(record.attributeName) && isOrHasControl(record.target));
+  }
+  new MutationObserver((records) => {
+    if (!watched) return;
+    const real = records.filter((record) => record.attributeName !== ATTR);
+    if (!real.length) return;
+    const root = rootOf(watched.selector);
+    const print = printOf(root);
+    if (real.some(touchesControl) || root !== watched.root || print !== watched.print) controlChanges += 1;
+    watched = { selector: watched.selector, root, print };
   }).observe(document.documentElement, {
     subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ['disabled', 'hidden', 'inert', 'open', 'value', 'role', 'href', 'type', 'tabindex',
-      'aria-disabled', 'aria-hidden', 'aria-expanded', 'aria-selected', 'aria-busy', 'aria-describedby',
-      'aria-label', 'aria-labelledby'],
   });
-  // The count for the root `selector` names (the root list() reads); watching starts on the first call.
-  const changes = (selector) => {
+  // The count for the root `selector` names (the root list() reads); a new root starts a new watch.
+  function changes(selector) {
     const root = rootOf(selector);
-    if (root !== watchedRoot) {
-      watchedRoot = root;
-      controlChanges += 1; // a new root is a change of its own
+    if (!watched || watched.selector !== selector || watched.root !== root) {
+      watched = { selector, root, print: printOf(root) };
+      controlChanges += 1;
     }
     return controlChanges;
-  };
+  }
 
-  globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen, changes };
+  // One read: the change count and the list at the same instant.
+  function sample(selector) {
+    return { changes: changes(selector), controls: list(selector) };
+  }
+
+  globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen, changes, sample };
 })();

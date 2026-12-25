@@ -41,6 +41,20 @@ async function readProbe(page, fn, ...args) {
   return page.evaluate(([name, values]) => globalThis.__mozaiksControlProbe[name](...values), [fn, args]);
 }
 
+const TIMED_OUT = Symbol('timed out');
+// `work`, or TIMED_OUT once `until` passes: no caller step or page read may outlive its budget.
+function bounded(work, until) {
+  let timer;
+  const expiry = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), Math.max(until - Date.now(), 0)); });
+  return Promise.race([Promise.resolve(work), expiry]).finally(() => clearTimeout(timer));
+}
+
+// A response that streams events (text/event-stream) stays open by design and decides nothing
+// about the controls once it has started.
+function isEventStream(response) {
+  return (response.headers()['content-type'] || '').toLowerCase().startsWith('text/event-stream');
+}
+
 /**
  * Click every enabled control under `root` and require a visible answer.
  *
@@ -65,10 +79,11 @@ async function readProbe(page, fn, ...args) {
  * relevant request (document, fetch, XHR, script, unless
  * `ignoreRequest(request)` accepts it) in flight as the read begins, and the
  * last answered at least 50 ms before, so the page has reacted to it.
- * The harness waits for such a moment by event, so a poll with gaps between
- * its requests does not hold a state back; one that never pauses is
- * indistinguishable from a page loading in steps and must be named with
- * `ignoreRequest`. Each state has its own `ready` budget (default 10000 ms),
+ * The harness waits for such a moment by event, so a poll that pauses at least
+ * 50 ms between its requests does not hold a state back; one that never pauses
+ * that long is indistinguishable from a page loading in steps and must be
+ * named with `ignoreRequest`. A response streaming events (text/event-stream)
+ * is not waited for once it has started. Each state has its own `ready` budget (default 10000 ms),
  * which also bounds the reset's navigation, the caller's `reset`/`prepare` and
  * every page read; a state not ready within it fails ("did not load", "did not
  * settle") instead of being read part-way, and so does a root with no control.
@@ -99,13 +114,16 @@ export async function assertEveryControlAnswers(page, options = {}) {
     net.idleAt = Date.now();
     for (const wake of net.waiters.splice(0)) wake();
   };
+  const onResponse = (response) => { if (isEventStream(response)) onDone(response.request()); };
   page.on('request', onRequest);
+  page.on('response', onResponse);
   page.on('requestfinished', onDone);
   page.on('requestfailed', onDone);
   try {
     return await checkEveryControl(page, net, options);
   } finally {
     page.off('request', onRequest);
+    page.off('response', onResponse);
     page.off('requestfinished', onDone);
     page.off('requestfailed', onDone);
   }
@@ -122,13 +140,6 @@ async function checkEveryControl(page, net, {
 } = {}) {
   const { inflight } = net;
   const startUrl = page.url();
-  const TIMED_OUT = Symbol('timed out');
-  // `work`, or TIMED_OUT once `until` passes: no caller step or page read may outlive a budget.
-  const bounded = (work, until) => {
-    let timer;
-    const expiry = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), Math.max(until - Date.now(), 0)); });
-    return Promise.race([Promise.resolve(work), expiry]).finally(() => clearTimeout(timer));
-  };
   // Reset within the readiness budget that ends at `until`; false when the page did not load in time.
   const restart = async (until = Date.now() + Math.max(ready, 0)) => {
     try {
@@ -154,17 +165,18 @@ async function checkEveryControl(page, net, {
     const deadline = until ?? Date.now() + Math.max(ready, 0);
     let last = null;
     let stableSince = 0;
-    let reads = 0;
+    let reads = 0; // equal reads in a row
+    let taken = 0; // reads in all
     for (;;) {
       const startedAt = Date.now();
       // A quiet moment: nothing in flight as the read begins, the last answer QUIET_MS before it.
       const quiet = !inflight.size && startedAt - net.idleAt >= QUIET_MS;
-      const sample = await bounded(
-        (async () => [await readProbe(page, 'changes', root), await readProbe(page, 'list', root)])(),
-        Math.max(deadline, startedAt + READ_MS));
+      // The change count and the list are read at one instant.
+      const sample = await bounded(readProbe(page, 'sample', root), Math.max(deadline, startedAt + READ_MS));
       const now = Date.now();
       if (sample === TIMED_OUT) return { ready: false, controls: [], reason: 'the page did not answer' };
-      const [touched, controls] = sample;
+      const { changes: touched, controls } = sample;
+      taken += 1;
       const print = JSON.stringify([touched, controls]);
       if (print !== last) {
         last = print;
@@ -177,7 +189,8 @@ async function checkEveryControl(page, net, {
       if (now >= deadline) {
         // Settled controls that were never read at a quiet moment were held back by requests.
         const reason = !controls.length ? 'no control found'
-          : inflight.size || settled ? 'requests still in flight' : 'still changing';
+          : inflight.size || settled ? 'requests still in flight'
+            : taken < 2 ? 'its budget ran out' : 'still changing';
         return { ready: false, controls, reason };
       }
       if (settled) {
@@ -251,8 +264,8 @@ async function checkEveryControl(page, net, {
     if (!tab) return null;
     const found = await findAfterReset(initial, tab, deadline);
     if (!found.target) return found.reason;
+    deadline = Date.now() + Math.max(ready, 0); // the tab state's budget includes its click
     await page.locator(`[data-mozaiks-control="${found.target.index}"]`).click({ timeout: 5000 });
-    deadline = Date.now() + Math.max(ready, 0);
     return null;
   };
 
@@ -327,7 +340,9 @@ async function clickAndClassify(page, control, { timeout, settle, clickTimeout =
   page.on('request', onRequest);
   page.on('popup', onPopup);
   try {
-    await readProbe(page, 'arm', control.index);
+    if (await bounded(readProbe(page, 'arm', control.index), Date.now() + READ_MS) === TIMED_OUT) {
+      return { answer: null, reason: 'the page did not answer' };
+    }
     try {
       await page.locator(`[data-mozaiks-control="${control.index}"]`).click({ timeout: clickTimeout });
     } catch {
@@ -339,7 +354,8 @@ async function clickAndClassify(page, control, { timeout, settle, clickTimeout =
     for (;;) {
       if (navigated || page.url() !== startUrl) return { answer: 'navigation' };
       try {
-        last = await readProbe(page, 'classify', control.index);
+        last = await bounded(readProbe(page, 'classify', control.index), Date.now() + READ_MS);
+        if (last === TIMED_OUT) return { answer: null, reason: 'the page did not answer' };
       } catch {
         // The document unloaded: only a navigation does that.
         if (navigated || page.url() !== startUrl) return { answer: 'navigation' };
