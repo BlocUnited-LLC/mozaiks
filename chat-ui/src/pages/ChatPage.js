@@ -6001,6 +6001,10 @@ const ChatPage = () => {
       if (action.type === 'tool_call_response') {
         // Keep the review available until the server accepts this decision.
         if (action.tool_call_id) {
+          const mode = conversationModeRef.current;
+          const chatId = mode === 'ask' ? activeGeneralChatIdRef.current : currentChatIdRef.current;
+          const stillHere = () => mode === conversationModeRef.current
+            && chatId === (mode === 'ask' ? activeGeneralChatIdRef.current : currentChatIdRef.current);
           let failure = null;
           try {
             await submitToolCallResponse(action.tool_call_id, action.response, {
@@ -6009,7 +6013,18 @@ const ChatPage = () => {
           } catch (error) {
             failure = error.message;
           }
+          if (!stillHere()) return false;
           if (failure) {
+            // Keep a failed approval on its own card. A broadcast also reaches other chat surfaces.
+            if (action.payload?.component_type === 'ApprovalCard' && (action.payload.display || 'inline') === 'inline') {
+              setMessagesWithLogging(prev => !stillHere() ? prev : prev.map(message => {
+                const tool = message.toolCall;
+                if (tool?.tool_call_id !== action.tool_call_id || tool.payload?.review_id !== action.payload.review_id
+                    || message.tool_call_completed || tool.response_available === false) return message;
+                return patchToolCallMessage(message, action.tool_call_id, { error: failure });
+              }));
+              return false;
+            }
             dynamicUIHandler.notifyUIUpdate({
               type: 'ui.update', tool_call_id: action.tool_call_id, patch: { error: failure },
             });
