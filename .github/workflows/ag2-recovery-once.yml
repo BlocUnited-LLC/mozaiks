@@ -1,0 +1,171 @@
+name: AG2 recovery once (scripted Studio)
+'on':
+  push:
+    branches: ['test/ag2-recovery-93e2bff8-22760177']
+    paths: ['.github/workflows/ag2-recovery-once.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    if: github.repository == 'BlocUnited-LLC/mozaiks' && !github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHON_DOTENV_DISABLED: '1'
+      PYTHONOPTIMIZE: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Verify the single workflow commit and detach at its reviewed parent
+        env:
+          CANDIDATE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git show -s --format=%P HEAD)" = "$CANDIDATE"
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/ag2-recovery-once.yml'
+          git switch --detach "$CANDIDATE"
+          test "$(git show -s --format=%P HEAD)" = '93e2bff8538c204f5f7756cf42438dc7b48e72b5'
+          py=tests/helpers/studio_approval_recovery.py
+          js=web_shell/playwright/studio/approval-recovery.mjs
+          git diff --quiet HEAD^ HEAD -- . ":(exclude)$py" ":(exclude)$js"
+          test "$(git ls-tree HEAD -- "$py" | cut -f1)" = '100644 blob a0aa331361f5f3b937996714ad2614d6c6388300'
+          test "$(git ls-tree HEAD -- "$js" | cut -f1)" = '100644 blob 55c933a01d991d58f0ec35eec13786ca10309162'
+          echo "Scripted Studio recovery candidate $(git rev-parse HEAD), workflow $GITHUB_SHA"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '20.20.2'
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.11.18'
+
+      - name: Install locked clients, Chromium and Python packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd chat-ui && npm ci --no-audit --no-fund)
+          (cd web_shell && npm ci --no-audit --no-fund && ./node_modules/.bin/playwright install --with-deps chromium)
+          # Version set from public frontend job 160202696913 plus explicit build tools.
+          python -m pip install --only-binary=:all: --no-deps \
+            MarkupSafe==3.0.4 PyJWT==2.15.1 a2a-sdk==1.4.1 ag2==1.4.4 agent-client-protocol==1.1.0 \
+            aiohappyeyeballs==2.7.1 aiohttp==3.14.5 aiologic==0.17.1 aiosignal==1.4.0 annotated-doc==0.0.7 \
+            annotated-types==0.8.0 anyio==4.16.0 ast-serialize==0.13.1 attrs==26.1.0 certifi==2026.11.20 \
+            cffi==2.1.1 charset_normalizer==3.5.3 click==8.5.1 coverage==7.18.0 cryptography==51.0.1 \
+            culsans==0.11.0 deprecated==1.3.1 distro==1.9.0 dnspython==2.9.2 fast-depends==3.0.11 \
+            fastapi==0.168.5 frozenlist==1.8.0 google-api-core==2.46.2 google-auth==2.63.7 \
+            google-genai==3.12.0 googleapis-common-protos==1.76.0 grpcio==1.86.1 grpcio-reflection==1.86.1 \
+            grpcio-tools==1.86.1 h11==0.16.0 httpcore==1.0.9 httpcore2==2.18.2 httptools==0.9.0 \
+            httpx==0.29.0 httpx2==2.18.2 idna==3.22 iniconfig==2.3.1 jinja2==3.1.6 jiter==0.21.0 \
+            json-rpc==1.15.3 jsonschema==4.26.0 jsonschema-specifications==2025.9.1 librt==0.17.0 \
+            limits==5.8.0 mcp==2.4.1 mcp-types==2.4.1 motor==3.7.1 multidict==7.3.0 mypy==2.5.0 \
+            mypy_extensions==1.2.0 openai==3.76.1 opentelemetry-api==1.46.2 opentelemetry-sdk==1.46.2 \
+            opentelemetry-semantic-conventions==0.67b2 packaging==26.4 pathspec==1.1.1 pluggy==1.7.0 \
+            propcache==0.5.4 proto-plus==1.29.0 protobuf==7.37.1 pyasn1==0.6.5 pyasn1-modules==0.4.2 \
+            pycparser==3.12 pydantic==2.14.4 pydantic-core==2.50.5 pygments==2.21.1 pymongo==4.20.3 \
+            pytest==9.1.1 pytest-asyncio==1.5.0 pytest-cov==7.1.0 pytest-mock==3.17.0 \
+            pytest-rerunfailures==16.7 python-dateutil==4.0.0 python-dotenv==1.2.4 python-multipart==0.0.37 \
+            pkgconfig==1.5.5 pyvips-binary==8.18.8 pyyaml==6.0.5 referencing==0.37.0 requests==2.34.2 \
+            rpds-py==2026.9.1 ruff==0.17.8 sniffio==1.3.1 sse-starlette==4.0.2 starlette==1.11.2 \
+            tenacity==9.1.4 tree-sitter==0.27.0 tree-sitter-css==0.25.0 tree-sitter-javascript==0.25.0 \
+            tree-sitter-python==0.25.0 tree-sitter-typescript==0.23.2 truststore==0.10.5 \
+            types-PyYAML==6.0.12.20261223 typing-inspection==0.4.5 typing_extensions==4.16.0 tzdata==2026.6 \
+            urllib3==2.8.1 uvicorn==0.58.0 uvloop==0.24.0 watchdog==7.1.1 watchfiles==1.3.0 \
+            websockets==17.4 wrapt==2.5.2 yarl==1.25.1 setuptools==83.0.0 wheel==0.46.3
+          # PyPI publishes pyvips as source. Build with the pinned setuptools, cffi and pkgconfig.
+          printf '%s\n' 'pyvips==3.2.0 --hash=sha256:5fa47cdce4e7f450747c118c12fde913e0710850c6015d8ec4f5af490003a347' \
+            | python -m pip install --no-deps --no-build-isolation --no-binary=pyvips --require-hashes -r /dev/stdin
+          python -m pip install --no-build-isolation --no-deps -e '.[dev]'
+          python -m pip check
+
+      - name: Pin the two local fixture images from the qualified job
+        shell: bash
+        run: |
+          set -euo pipefail
+          mongo=public.ecr.aws/docker/library/mongo@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
+          idp=quay.io/keycloak/keycloak@sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858
+          docker pull "$mongo"
+          docker tag "$(docker image inspect --format '{{.Id}}' "$mongo")" mongo:7
+          docker pull "$idp"
+          docker tag "$(docker image inspect --format '{{.Id}}' "$idp")" quay.io/keycloak/keycloak:26.0
+
+      - name: Signed-in Chromium with scripted AG2 HTTP only (no production acceptance)
+        shell: python
+        run: |
+          import pathlib, re, signal, socket, subprocess, sys, tempfile, time
+
+          def require_clean():
+              containers = subprocess.check_output([
+                  "docker", "ps", "-aq", "--filter", "label=io.mozaiks.community-acceptance"
+              ], timeout=15)
+              root = pathlib.Path(".local/evidence/community-env")
+              if containers.strip() or (root.exists() and any(root.iterdir())):
+                  raise RuntimeError("Fixture resources remain")
+              deadline = time.monotonic() + 75
+              while True:
+                  try:
+                      for port in (18443, 14443, 28443, 27443):
+                          with socket.socket() as sock:
+                              sock.bind(("127.0.0.1", port))
+                      return
+                  except OSError:
+                      if time.monotonic() >= deadline:
+                          raise RuntimeError("Fixture ports still in use") from None
+                      time.sleep(1)
+
+          results = {"ask-return": "not-run", "crash": "not-run"}
+          passed = []
+          try:
+              require_clean()
+              for mode, marker in (
+                  ("ask-return", "Cold Ask return evidence"),
+                  ("crash", "Crash refusal retained the draft. One explicit retry sent after measured lease expiry."),
+              ):
+                  print(f"Starting {mode} with disposable local services", flush=True)
+                  results[mode] = "started"
+                  # Never wait for EOF from an inherited pipe. Signal only our direct driver.
+                  cmd = [sys.executable, "-u", "-m", "tests.helpers.studio_approval_recovery", "--" + mode]
+                  with tempfile.TemporaryFile() as log, subprocess.Popen(
+                      cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                  ) as run:
+                      try:
+                          run.wait(timeout=480)
+                      except subprocess.TimeoutExpired:
+                          results[mode] = "timed-out"
+                          run.send_signal(signal.SIGINT)  # Allow the driver's own finally block to stop the owner.
+                          try:
+                              run.wait(timeout=150)
+                          except subprocess.TimeoutExpired:
+                              run.kill()
+                              run.wait(timeout=10)
+                          require_clean()
+                          raise RuntimeError("Driver timed out. No further cases permitted.") from None
+                      results[mode] = run.returncode
+                      print(f"{mode} exit={run.returncode}", flush=True)
+                      log.seek(0)
+                      lines = log.read(1048576).decode(errors="replace").splitlines()
+                  for line in lines:
+                      if line.startswith(("Studio approval recovery failed:", "Cold Ask return evidence",
+                                          "Crash refusal retained", "Inline chat lease ", "Scripted requests:",
+                                          "Native AG2 resumed ", "Studio cleanup complete")) or re.fullmatch(
+                          r"  (switches|requested|replayed|saved|actionable|submissions|posts): (true|false|\d+),?", line
+                      ):
+                          print(line[:320])
+                  require_clean()
+                  if lines.count("Studio cleanup complete") != 1:
+                      raise RuntimeError("Missing unique teardown receipt")
+                  print(f"{mode} disposal verified", flush=True)
+                  if (run.returncode == 0 and sum(line.startswith(marker) for line in lines) == 1
+                          and lines.count("Native AG2 resumed one pending turn. One review packet matched its original trigger.") == 1):
+                      passed.append(mode)
+          finally:
+              print("Scripted infrastructure results", results, "verified cases", passed, flush=True)
+          if passed != ["ask-return", "crash"]:
+              raise SystemExit(1)
