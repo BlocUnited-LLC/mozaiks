@@ -47,7 +47,8 @@ SPLIT_MODULES: tuple[tuple[str, str], ...] = (
     ("support", "support"),
 )
 
-EXPECTED_ACTION_COUNT = 70
+# 71 since #1325 added billing_portal.get_my_subscription (the profile Plan & billing page).
+EXPECTED_ACTION_COUNT = 71
 
 
 def _module_yaml(pack: str, module: str) -> dict[str, Any]:

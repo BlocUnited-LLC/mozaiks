@@ -41,6 +41,58 @@ actions:
         on_free_plan: {type: boolean}
     permissions: [billing_portal.read]
 
+  - id: get_my_subscription
+    description: >
+      Return the signed-in customer's own plan for the profile billing page:
+      plan name, price display, status, period end, any scheduled change and
+      the plan's included allowances. Reads only the authenticated customer's
+      entitlement assignment and subscriptions.yaml. Takes no input, so no
+      caller can select another customer. Never returns provider, customer or
+      subscription identifiers.
+    handler_method: get_my_subscription
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties: {}
+    output_schema:
+      type: object
+      required: [success]
+      properties:
+        success: {type: boolean}
+        error_code: {type: string}
+        on_free_plan: {type: boolean}
+        plan_id: {type: string, nullable: true}
+        name: {type: string, nullable: true}
+        price_display: {type: string, nullable: true}
+        status:
+          type: string
+          enum: [free, active, trialing, pending, past_due, ended, unknown]
+        current_period_end: {type: string, nullable: true}
+        cancel_at_period_end: {type: boolean, nullable: true}
+        scheduled_change:
+          type: object
+          nullable: true
+          properties:
+            plan_id: {type: string}
+            name: {type: string}
+            effective_at: {type: string}
+        allowances:
+          type: array
+          items:
+            type: object
+            properties:
+              wallet_id: {type: string}
+              label: {type: string, nullable: true}
+              unit: {type: string}
+              amount: {type: integer}
+              cadence: {type: string}
+              # Optional usage this period, in the allowance's unit; a host
+              # adapter may supply it. The pack's profile page reads balances
+              # from /api/me/tokens instead.
+              used: {type: number}
+              period_end: {type: string}
+    permissions: [billing_portal.read]
+
   - id: review_subscription_change
     description: Read the current subscriber's renewal notices and eligible alternatives.
     handler_method: review_subscription_change
@@ -147,6 +199,8 @@ actions:
         success: {type: boolean}
         revision: {type: integer}
         default_plan_id: {type: string}
+        # Present only for a signed-in customer: their own current plan.
+        current_plan_id: {type: string}
         plans:
           type: array
           items:

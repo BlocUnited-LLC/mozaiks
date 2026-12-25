@@ -32,6 +32,54 @@ class ProductPlanSelection:
     allowances_snapshot: Any | None = None
 
 
+@dataclass(frozen=True)
+class SubscriptionAssignmentView:
+    """Display projection of one scope's assignment. Holds no provider identifiers.
+
+    ``cancel_at_period_end`` and the scheduled change come from optional,
+    provider-neutral fulfillment metadata (``cancel_at_period_end``,
+    ``scheduled_plan_id``, ``scheduled_change_at``); ``None`` means unknown.
+
+    ``plan_label``, ``plan_price`` and ``token_allowances`` are the subscriber's
+    own terms from the stored plan snapshot (``None`` when not recorded), so a
+    retired offer still shows what this subscriber bought.
+    """
+
+    product_id: str | None
+    plan_id: str | None
+    status: str | None
+    starts_at: str | None
+    expires_at: str | None
+    cancel_at_period_end: bool | None = None
+    scheduled_plan_id: str | None = None
+    scheduled_change_at: str | None = None
+    plan_label: str | None = None
+    plan_price: Mapping[str, Any] | None = None
+    token_allowances: tuple[Mapping[str, Any], ...] | None = None
+
+
+_SNAPSHOT_PRICE_FIELDS = ("amount_cents", "currency", "interval", "display")
+
+
+def _snapshot_terms(
+    record: Mapping[str, Any], store: SubscriptionAssignmentStoreDef,
+) -> tuple[str | None, Mapping[str, Any] | None, tuple[Mapping[str, Any], ...] | None]:
+    """Display-safe terms the subscriber bought: label, price and allowances only."""
+    snapshot = _field_value(record, store.plan_snapshot_field)
+    snapshot = snapshot if isinstance(snapshot, Mapping) else {}
+    label = str(snapshot.get("label") or "").strip() or None
+    raw_price = snapshot.get("price")
+    price = (
+        {key: raw_price[key] for key in _SNAPSHOT_PRICE_FIELDS if key in raw_price}
+        if isinstance(raw_price, Mapping) else None
+    ) or None
+    raw = _field_value(record, "token_allowances")
+    if raw is None:
+        raw = snapshot.get("token_allowances")
+    allowances = tuple(dict(item) for item in raw if isinstance(item, Mapping)) if isinstance(raw, list) else None
+    return label, price, allowances
+
+
 def _default_database_name() -> str:
     return (
         os.getenv("MOZAIKS_APP_DATA_DATABASE_NAME")
@@ -368,6 +416,60 @@ class ConfiguredEntitlementAdapter:
             return ProductPlanSelection(
                 product_id=product.product_id, plan_id=None, source="unavailable"
             )
+
+    async def subscription_view(
+        self,
+        *,
+        app_id: str,
+        user_id: str | None = None,
+        tenant_id: str | None = None,
+        workspace_id: str | None = None,
+    ) -> SubscriptionAssignmentView | None:
+        """Read the scope's assignment for display, never for authorization.
+
+        Uses the same scope resolution as ``check``. A v2 catalog reads its
+        default (or first) product. Returns ``None`` when no assignment store
+        is configured or no record matches. Read failures propagate, so a
+        caller can say the plan is unavailable instead of claiming none.
+        """
+        app_id = str(app_id or "").strip()
+        if not self._config or not app_id:
+            return None
+        store = self._config.assignment_store
+        product_id: str | None = None
+        if self._config.products:
+            product = next(
+                (item for item in self._config.products if item.product_id == self._config.default_product_id),
+                self._config.products[0],
+            )
+            store, product_id = product.assignment_store, product.product_id
+        if store is None:
+            return None
+        record = await self._find_assignment(
+            store, app_id=app_id, user_id=user_id, tenant_id=tenant_id, workspace_id=workspace_id,
+        )
+        if not record:
+            return None
+        metadata = _field_value(record, "billing_fulfillment.metadata", {})
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        cancel_flag = metadata.get("cancel_at_period_end")
+        scheduled_plan = str(metadata.get("scheduled_plan_id") or "").strip() or None
+        scheduled_at = str(metadata.get("scheduled_change_at") or "").strip() or None
+        starts_at = _field_value(record, store.starts_at_field)
+        plan_label, plan_price, token_allowances = _snapshot_terms(record, store)
+        return SubscriptionAssignmentView(
+            product_id=product_id,
+            plan_id=str(_field_value(record, store.plan_id_field, "") or "").strip() or None,
+            status=str(_field_value(record, store.status_field, "") or "").strip().lower() or None,
+            starts_at=starts_at.isoformat() if isinstance(starts_at, datetime) else (str(starts_at) if starts_at else None),
+            expires_at=self._expires_at(record, store),
+            cancel_at_period_end=cancel_flag if isinstance(cancel_flag, bool) else None,
+            scheduled_plan_id=scheduled_plan if scheduled_plan and scheduled_at else None,
+            scheduled_change_at=scheduled_at if scheduled_plan and scheduled_at else None,
+            plan_label=plan_label,
+            plan_price=plan_price,
+            token_allowances=token_allowances,
+        )
 
     def _check_default_plan(self, capability_id: str) -> EntitlementResult:
         if self._config is None:

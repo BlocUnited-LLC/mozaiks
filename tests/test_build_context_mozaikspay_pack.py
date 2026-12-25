@@ -248,6 +248,7 @@ def test_billing_portal_module_declares_expected_actions() -> None:
 
     assert _action_ids(module_yaml) == {
         "get_subscription_status",
+        "get_my_subscription",
         "review_subscription_change",
         "decide_subscription_change",
         "get_usage_status",
@@ -514,10 +515,11 @@ def test_billing_portal_profile_page_is_private() -> None:
     )
     assert profile["schema_version"] == "mozaiks.profile.v2"
     page, = profile["pages"]
-    assert page["id"] == page["route"] == "tokens"
+    assert page["id"] == page["route"] == "billing"
     assert page["visibility"] == "owner_only"
-    assert "action" not in page
-    assert page["component"] == "TokenStatusTab"
+    # Hydrated by the signed-in customer's own plan; the action takes no subject.
+    assert page["action"] == "get_my_subscription"
+    assert page["component"] == "SubscriptionProfileTab"
 
 
 def test_billing_portal_admin_panels_declared_for_usage_page() -> None:

@@ -61,6 +61,19 @@ async def _observe_ui(
             assets = await verified_bundle_assets(context, files)
             bundle: dict[str, str | bytes] = {**files, **assets}
             observation = await check_generated_ui(files=bundle, image_id=image, context_variables=context)
+            if observation["status"] in {"passed", "not_applicable"} and _matches_snapshot(context, digest):
+                try:
+                    from factory_app.workflows.AppGenerator.tools.journey_validation import (
+                        check_plan_controls,
+                    )
+
+                    # Evidence for MozaiksPay builds: every pricing and billing control answers.
+                    async with asyncio.timeout(300):
+                        plan_controls = await check_plan_controls(bundle, image, context)
+                    if plan_controls["status"] != "not_applicable":
+                        observation["plan_controls"] = plan_controls
+                except Exception:
+                    observation["plan_controls"] = {"status": "unverified"}
             if (observation["status"] in {"passed", "not_applicable"}
                     and (APP_JOURNEY_CATALOG_PATH in bundle or APP_DATA_CONTRACT_PATH in bundle)
                     and _matches_snapshot(context, digest)):

@@ -334,6 +334,10 @@ callbacks:
         - app_id
         - plan_id
         - status
+      # Optional, provider-neutral `metadata` keys the customer's profile page
+      # reads from the stored assignment (billing_portal.get_my_subscription):
+      #   cancel_at_period_end: boolean   (absent = unknown; never shown as "Renews")
+      #   scheduled_plan_id: string       with scheduled_change_at: ISO 8601
     - event_type: subscription_cancelled
       normalized_command: BillingFulfillmentCommand
       required_fields:

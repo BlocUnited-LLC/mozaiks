@@ -230,8 +230,8 @@
   },
   "PricingCatalog": {
     "tier": "default",
-    "use": "Render live plans and add-ons via billing_portal.list_plans. Use subscriber_controls on the authenticated billing page to review renewal changes.",
-    "avoid": "Do not use for payment-provider setup, invoices, settlement logic, or pages with hardcoded plan data when a subscription config exists.",
+    "use": "Render live plans and add-ons via billing_portal.list_plans. Bind plan_action as a submit to billing_portal.start_subscription_checkout so each plan button opens checkout and answers under its card. Use subscriber_controls on the authenticated billing page to review renewal changes. entry_line, strip, faq and compare add copy under the cards.",
+    "avoid": "Do not use for payment-provider setup, invoices, settlement logic, or pages with hardcoded plan data when a subscription config exists. Do not promise features in strip, faq or compare that plans do not grant.",
     "required": [],
     "properties": {
       "subscriber_controls": "boolean — Show authenticated renewal decisions in the billing_portal catalog.",
@@ -248,10 +248,14 @@
       "plan_action_label": "string",
       "add_on_action_label": "string",
       "plans": "array of {plan_id,label,description?,price_display?,cta_label?,highlights?,managed_ai?,usage_limits?,pricing?,is_default?}",
-      "groups": "array of {group_id,label,description?,kind?,plan_ids?,capability_groups?,add_on_ids?}",
+      "groups": "array of {group_id,label,description?,kind?,plan_ids?,capability_groups?,add_on_ids?,show_plans?,entry_line?,strip?,faq?,compare?}",
       "add_ons": "array of {id?,add_on_id?,label,description?,price_display?,price?,cta_label?,highlights?}",
-      "plan_action": "action object",
-      "add_on_action": "action object"
+      "plan_action": "action object — Runs on the button of a card with that plan as selected_row. A submit to the checkout action of the installed billing adapter (billing_portal.start_subscription_checkout) starts checkout and shows its result under the card.",
+      "add_on_action": "action object",
+      "entry_line": "{text,action?} — One line under the cards, e.g. a free entry point, with an optional in-app link.",
+      "strip": "array of string — Short, true assurances shown as one line under the cards, e.g. \"Cancel anytime\".",
+      "faq": "array of {question,answer}",
+      "compare": "{title?,columns?,rows} — A \"compare all features\" table; only list what plans really grant."
     }
   },
   "ResourceTable": {

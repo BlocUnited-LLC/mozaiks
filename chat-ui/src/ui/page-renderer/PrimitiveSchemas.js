@@ -16,31 +16,87 @@
  *   3. Regenerate primitive_schemas.json (run: node scripts/export-primitive-schemas.js)
  */
 
+/** The page action shape; SHARED_DEFINITIONS.action refers to this object. */
+const SHARED_ACTION = {
+  type: 'object',
+  required: ['label', 'action_type'],
+  properties: {
+    id:                 { type: 'string' },
+    label:              { type: 'string' },
+    variant:            { type: 'string', enum: ['primary', 'secondary', 'ghost', 'destructive'] },
+    action_type:        { type: 'string', enum: ['navigate', 'event', 'workflow', 'submit', 'delete'] },
+    href:               { type: 'string', description: 'navigate: an app route. submit/delete: one fixed /api/modules/{module_id}/{action_id}. Not carried by event or workflow actions.' },
+    event_type:         { type: 'string', description: 'event actions only: the ui.* reaction to emit.' },
+    modal_id:           { type: 'string', description: 'event actions targeting ui.modal.open/close: the id of a Modal declared on this page.' },
+    workflow_id:        { type: 'string', description: 'workflow actions only: the runtime workflow registry id.' },
+    journey_id:         { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$', description: 'workflow actions only: an existing workflow_sequence id containing workflow_id.' },
+    context_variables:  { type: 'object', description: 'workflow actions only.' },
+    payload:            { type: 'object' },
+    requires_selection: { type: 'boolean', default: false },
+    closes_modal:       { type: 'boolean', default: true },
+  },
+  allOf: [{
+    if: { required: ['journey_id'] },
+    then: { properties: { action_type: { const: 'workflow' } } },
+  }],
+};
+
+/**
+ * Pricing tab copy: the same shapes on a PricingCatalog section (every tab) and on
+ * a pricing group (one tab), matching subscriptions.yaml pricing_catalog groups.
+ */
+const PRICING_ENTRY_LINE = {
+  type: 'object',
+  required: ['text'],
+  properties: {
+    text:   { type: 'string' },
+    action: {
+      type: 'object',
+      required: ['label', 'href'],
+      properties: {
+        label: { type: 'string' },
+        href:  { type: 'string', description: 'An app path starting with a single /, such as /signup.' },
+      },
+    },
+  },
+  description: 'One line under the cards, e.g. a free entry point, with an optional in-app link.',
+};
+const PRICING_STRIP = { type: 'array', maxItems: 4, items: { type: 'string' }, description: 'Short, true assurances shown as one line under the cards, e.g. "Cancel anytime".' };
+const PRICING_FAQ = {
+  type: 'array',
+  maxItems: 12,
+  items: {
+    type: 'object',
+    required: ['question', 'answer'],
+    properties: { question: { type: 'string' }, answer: { type: 'string' } },
+  },
+};
+const PRICING_COMPARE = {
+  type: 'object',
+  required: ['rows'],
+  properties: {
+    title:   { type: 'string' },
+    columns: { type: 'array', items: { type: 'string' }, description: 'plan_ids in column order; defaults to the visible plans of the tab.' },
+    rows: {
+      type: 'array',
+      minItems: 1,
+      items: {
+        type: 'object',
+        required: ['label', 'values'],
+        properties: {
+          label:  { type: 'string' },
+          note:   { type: 'string' },
+          values: { type: 'object', description: 'plan_id -> true (included), false (not included) or short text.' },
+        },
+      },
+    },
+  },
+  description: 'A "compare all features" table; only list what plans really grant.',
+};
+
 /** Shared definitions referenced by multiple primitive schemas. */
 const SHARED_DEFINITIONS = {
-  action: {
-    type: 'object',
-    required: ['label', 'action_type'],
-    properties: {
-      id:                 { type: 'string' },
-      label:              { type: 'string' },
-      variant:            { type: 'string', enum: ['primary', 'secondary', 'ghost', 'destructive'] },
-      action_type:        { type: 'string', enum: ['navigate', 'event', 'workflow', 'submit', 'delete'] },
-      href:               { type: 'string', description: 'navigate: an app route. submit/delete: one fixed /api/modules/{module_id}/{action_id}. Not carried by event or workflow actions.' },
-      event_type:         { type: 'string', description: 'event actions only: the ui.* reaction to emit.' },
-      modal_id:           { type: 'string', description: 'event actions targeting ui.modal.open/close: the id of a Modal declared on this page.' },
-      workflow_id:        { type: 'string', description: 'workflow actions only: the runtime workflow registry id.' },
-      journey_id:         { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$', description: 'workflow actions only: an existing workflow_sequence id containing workflow_id.' },
-      context_variables:  { type: 'object', description: 'workflow actions only.' },
-      payload:            { type: 'object' },
-      requires_selection: { type: 'boolean', default: false },
-      closes_modal:       { type: 'boolean', default: true },
-    },
-    allOf: [{
-      if: { required: ['journey_id'] },
-      then: { properties: { action_type: { const: 'workflow' } } },
-    }],
-  },
+  action: SHARED_ACTION,
   columnObject: {
     type: 'object',
     required: ['key'],
@@ -149,9 +205,14 @@ const SHARED_DEFINITIONS = {
       label:             { type: 'string' },
       description:       { type: 'string' },
       kind:              { type: 'string', enum: ['subscription', 'service', 'add_on', 'mixed'] },
-      plan_ids:          { type: 'array', items: { type: 'string' } },
+      plan_ids:          { type: 'array', items: { type: 'string' }, description: 'Plans on this tab. Empty or missing means every plan, unless kind is add_on or show_plans is false.' },
       capability_groups: { type: 'array', items: { type: 'string' } },
       add_on_ids:        { type: 'array', items: { type: 'string' } },
+      show_plans:        { type: 'boolean', default: true, description: 'false: no plan cards on this tab (only its add-ons and copy); plan_ids must then be empty.' },
+      entry_line:        PRICING_ENTRY_LINE,
+      strip:             PRICING_STRIP,
+      faq:               PRICING_FAQ,
+      compare:           PRICING_COMPARE,
     },
   },
   pricingCatalogPlan: {
@@ -261,8 +322,12 @@ export const PRIMITIVE_SCHEMAS = {
       plans:               { type: 'array', items: SHARED_DEFINITIONS.pricingCatalogPlan },
       groups:              { type: 'array', items: SHARED_DEFINITIONS.pricingCatalogGroup },
       add_ons:             { type: 'array', items: SHARED_DEFINITIONS.pricingCatalogAddOn },
-      plan_action:         SHARED_DEFINITIONS.action,
+      plan_action:         { ...SHARED_DEFINITIONS.action, description: 'Runs on the button of a card with that plan as selected_row. A submit to the checkout action of the installed billing adapter (billing_portal.start_subscription_checkout) starts checkout and shows its result under the card.' },
       add_on_action:       SHARED_DEFINITIONS.action,
+      entry_line:          PRICING_ENTRY_LINE,
+      strip:               PRICING_STRIP,
+      faq:                 PRICING_FAQ,
+      compare:             PRICING_COMPARE,
     },
   },
 

@@ -19,6 +19,9 @@ class BillingPortalBaseHandler:
     async def get_subscription_status(self, ctx: Any, **params: Any) -> dict[str, Any]:
         return await self._service.get_subscription_status(ctx)
 
+    async def get_my_subscription(self, ctx: Any, **params: Any) -> dict[str, Any]:
+        return await self._service.get_my_subscription(ctx)
+
     async def review_subscription_change(self, ctx: Any, **params: Any) -> dict[str, Any]:
         return await self._service.review_subscription_change(ctx, **params)
 
