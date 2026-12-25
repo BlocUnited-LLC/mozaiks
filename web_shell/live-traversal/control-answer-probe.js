@@ -173,28 +173,5 @@
     return { answer: null, reason: 'focus moved, but not into a dialog, result panel or message' };
   }
 
-  // Resolves once nothing in the document changed for `quietMs`, or after `capMs`: a page still
-  // rendering (a mount that loads its data, a tab panel filling in) is read only after it settles.
-  // Call it before list(): list() marks the controls it finds, which is itself a change.
-  function quiet(quietMs, capMs) {
-    return new Promise((resolve) => {
-      let timer = null;
-      let stop = null;
-      const done = () => {
-        observer.disconnect();
-        clearTimeout(timer);
-        clearTimeout(stop);
-        resolve(true);
-      };
-      const observer = new MutationObserver(() => {
-        clearTimeout(timer);
-        timer = setTimeout(done, quietMs);
-      });
-      observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
-      timer = setTimeout(done, quietMs);
-      stop = setTimeout(done, Math.max(capMs, quietMs));
-    });
-  }
-
-  globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen, quiet };
+  globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen };
 })();

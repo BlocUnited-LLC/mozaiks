@@ -185,6 +185,39 @@ PAGES.tabLateFetch = `
       };
     </script>`;
 
+// A control whose label never stops changing: the page never settles.
+PAGES.restless = `
+    <main><button id="r">Choose plan 0</button></main>
+    <script>
+      let n = 0;
+      setInterval(() => { n += 1; document.getElementById('r').textContent = 'Choose plan ' + n; }, 200);
+    </script>`;
+
+// A request that never answers: the page never settles.
+PAGES.hanging = `
+    <main><button>Choose plan</button></main>
+    <script>fetch('/hang');</script>`;
+
+// Work that never decides what the controls show: a clock, an animation, a short status poll and
+// an open event stream. The page is ready and its controls are checked.
+PAGES.busyButReady = `
+    <main id="busy">
+      <p id="clock">0</p><div id="spinner"></div>
+      <a href="/signup">Start free</a> <button id="notice">Ask about Team</button>
+    </main>
+    <script>
+      let t = 0;
+      setInterval(() => { t += 1; document.getElementById('clock').textContent = String(t); }, 100);
+      setInterval(() => { document.getElementById('spinner').classList.toggle('on'); }, 100);
+      setInterval(() => { fetch('/status'); }, 300);
+      new EventSource('/events');
+      document.getElementById('notice').onclick = () => {
+        const s = document.createElement('p');
+        s.setAttribute('role', 'status'); s.tabIndex = -1; s.textContent = 'We will be in touch.';
+        document.getElementById('busy').appendChild(s); s.focus();
+      };
+    </script>`;
+
 // Two working "Choose plan" placeholders render at once; 800 ms later the first is replaced by a
 // dead one with the same label. The placeholder must never be clicked for it.
 PAGES.placeholder = `
@@ -246,6 +279,13 @@ async function withPage(t, name) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   await page.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname === '/hang' || url.pathname === '/events') {
+      return; // never answered: a request still in flight, or an open stream
+    }
+    if (url.pathname === '/status') {
+      await route.fulfill({ json: { ok: true } });
+      return;
+    }
     if (url.pathname === '/slow') {
       // A panel's data, answered after 1.5 s with no change to the page meanwhile.
       await new Promise((resolve) => { setTimeout(resolve, 1500); });
@@ -289,7 +329,7 @@ test('controls that render after a reset are waited for, not reported as changed
 
 test('a page with no control fails rather than passing with nothing checked', async (t) => {
   const page = await withPage(t, 'empty');
-  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', settle: 600 }), /no control found under main/);
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 1500 }), /no control found under main/);
 });
 
 test('a tab panel that fills in after its tab is selected is checked once it has', async (t) => {
@@ -310,7 +350,7 @@ test('a control still rendering never lends its position to another with the sam
 
 test('a root that never mounted fails instead of checking the rest of the page', async (t) => {
   const page = await withPage(t, 'noMain');
-  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', settle: 600 }), /no control found under main/);
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 1500 }), /no control found under main/);
 });
 
 test('a tab panel that loads its data with a request is read once the request has answered', async (t) => {
@@ -328,6 +368,27 @@ test('a request a tab starts while its panel settles is waited for', async (t) =
 test('a placeholder replaced later by a dead control with the same label is not clicked for it', async (t) => {
   const page = await withPage(t, 'placeholder');
   await assert.rejects(assertEveryControlAnswers(page, { root: 'main' }), /"Choose plan" \(control 0\) did not answer/);
+});
+
+test('a page whose controls never stop changing fails instead of being read part-way', async (t) => {
+  const page = await withPage(t, 'restless');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 2000 }),
+    /the page did not settle within 2000 ms \(still changing\)/);
+});
+
+test('a page with a request that never answers fails instead of being read part-way', async (t) => {
+  const page = await withPage(t, 'hanging');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 2000 }),
+    /the page did not settle within 2000 ms \(requests still in flight\)/);
+});
+
+test('a clock, an animation, a short poll and an open stream do not hold a page back', async (t) => {
+  const page = await withPage(t, 'busyButReady');
+  const report = await assertEveryControlAnswers(page, { root: 'main' });
+  assert.deepEqual(Object.fromEntries(report.answered.map((item) => [item.name, item.answer])), {
+    'Start free': 'navigation',
+    'Ask about Team': 'status',
+  });
 });
 
 test('a dead plan button fails the harness', async (t) => {

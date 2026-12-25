@@ -19,10 +19,11 @@ async function injectProbe(page) {
   await page.evaluate(PROBE_SOURCE);
 }
 
-// How long a page must stay unchanged to count as rendered (see readSettled).
-const QUIET_MS = 1000;
-// How long no request may be in flight for the network to count as quiet.
-const NETWORK_QUIET_MS = 500;
+// A state is ready once its controls (names, kinds, states) have not changed for
+// STABLE_MS and no relevant request is in flight at that moment.
+const STABLE_MS = 1000;
+// Requests that never decide what a state shows (streams, sockets, media) are not waited for.
+const IGNORED_RESOURCE_TYPES = new Set(['eventsource', 'websocket', 'image', 'media', 'font', 'stylesheet', 'ping', 'manifest', 'texttrack']);
 
 function sleep(page, ms) {
   return page.waitForTimeout(ms);
@@ -49,25 +50,30 @@ async function readProbe(page, fn, ...args) {
  * `exclude(control)` may skip a control, for example a sign-out link; it
  * receives { index, name, kind, disabled, reason, inTabpanel }.
  *
- * A state (the first view, each tab) is read once it has settled: the network
- * quiet and the document unchanged for 1 s, within `settle` ms. A page must
- * render its controls by then; one that changes later is read as it was. A
- * root with no control at all fails.
+ * Readiness: a state (the first view, each tab, and each state again after a
+ * reset) is checked only once it is ready: its controls have not changed for
+ * 1 s and no relevant request is in flight at that moment. Streams, sockets
+ * and media are not relevant, nor is any request `ignoreRequest(request)`
+ * accepts. A state that is not ready within `ready` ms (default 10000) fails
+ * ("did not settle") instead of being read part-way; so does a root with no
+ * control. Animation or text outside the controls does not hold a state back.
  *
  * Throws an Error listing every control that did not answer (error.failures).
  * Resolves to { root, answered: [{ name, index, tab, answer }], skipped: [{ name, index, why }] }.
  */
 export async function assertEveryControlAnswers(page, options = {}) {
-  // The page's requests in flight. Playwright's networkidle is a load state reached once per
-  // navigation, so it never sees a request that a later click (a tab loading its panel) starts.
-  const net = { inflight: new Set(), changedAt: Date.now() };
-  const onRequest = (request) => { net.inflight.add(request); net.changedAt = Date.now(); };
-  const onDone = (request) => { net.inflight.delete(request); net.changedAt = Date.now(); };
+  // The page's relevant requests in flight. Playwright's networkidle is a load state reached
+  // once per navigation, so it never sees a request a later click (a tab loading its panel) starts.
+  const ignored = (request) => IGNORED_RESOURCE_TYPES.has(request.resourceType())
+    || Boolean(options.ignoreRequest?.(request));
+  const inflight = new Set();
+  const onRequest = (request) => { if (!ignored(request)) inflight.add(request); };
+  const onDone = (request) => { inflight.delete(request); };
   page.on('request', onRequest);
   page.on('requestfinished', onDone);
   page.on('requestfailed', onDone);
   try {
-    return await checkEveryControl(page, net, options);
+    return await checkEveryControl(page, inflight, options);
   } finally {
     page.off('request', onRequest);
     page.off('requestfinished', onDone);
@@ -75,58 +81,73 @@ export async function assertEveryControlAnswers(page, options = {}) {
   }
 }
 
-async function checkEveryControl(page, net, {
+async function checkEveryControl(page, inflight, {
   root = 'main',
   timeout = 1500,
   settle = 10000,
+  ready = 10000,
   reset,
   prepare,
   exclude,
 } = {}) {
   const startUrl = page.url();
   const restart = async () => {
-    net.inflight.clear(); // a reset abandons the previous page's requests
-    net.changedAt = Date.now();
-    if (reset) await reset(page);
-    else await page.goto(startUrl, { waitUntil: 'domcontentloaded' });
+    if (reset) {
+      // A caller's reset need not navigate, so requests still running stay tracked.
+      await reset(page);
+    } else {
+      inflight.clear(); // navigating abandons the previous page's requests
+      await page.goto(startUrl, { waitUntil: 'domcontentloaded' });
+    }
     if (prepare) await prepare(page);
     await injectProbe(page);
   };
 
-  // No request in flight, and none started or ended, for NETWORK_QUIET_MS.
-  const networkQuiet = () => net.inflight.size === 0 && Date.now() - net.changedAt >= NETWORK_QUIET_MS;
-
-  // A state's controls are read once it has settled: at the moment of reading,
-  // no request has been in flight for NETWORK_QUIET_MS and nothing in the
-  // document has changed for QUIET_MS (the probe's quiet()). A request that
-  // starts while the document settles sends the read round again. The network
-  // is waited for at most 3 s in all (pages that never go quiet), everything
-  // within `settle` ms (or by `until`). A state with no control yet keeps
-  // waiting until then.
-  const readSettled = async (until) => {
-    const deadline = until ?? Date.now() + Math.max(settle, 0);
-    const networkCap = Date.now() + Math.max(Math.min(deadline - Date.now(), 3000), 0);
+  // Read a state once it is ready, by `until` at the latest: { ready, controls, reason }.
+  const readReady = async (until) => {
+    const deadline = until ?? Date.now() + Math.max(ready, 0);
+    let last = null;
+    let stableSince = 0;
+    let reads = 0;
     for (;;) {
-      while (!networkQuiet() && Date.now() < networkCap) await page.waitForTimeout(50);
-      const left = deadline - Date.now();
-      if (left > 0) await readProbe(page, 'quiet', Math.min(QUIET_MS, left), left);
-      if (!networkQuiet() && Date.now() < networkCap && Date.now() < deadline) continue;
-      const current = await readProbe(page, 'list', root);
-      if (current.length || Date.now() >= deadline) return current;
+      const controls = await readProbe(page, 'list', root);
+      const now = Date.now();
+      const print = JSON.stringify(controls);
+      if (print !== last) {
+        last = print;
+        stableSince = now;
+        reads = 1;
+      } else {
+        reads += 1;
+      }
+      if (controls.length && reads >= 2 && now - stableSince >= STABLE_MS && inflight.size === 0) {
+        return { ready: true, controls };
+      }
+      if (now >= deadline) {
+        const reason = !controls.length ? 'no control found' : inflight.size ? 'requests still in flight' : 'still changing';
+        return { ready: false, controls, reason };
+      }
       await page.waitForTimeout(100);
     }
+  };
+
+  const fail = (failures) => {
+    const error = new Error(`Controls that did not answer visibly:\n- ${failures.join('\n- ')}`);
+    error.failures = failures;
+    return error;
   };
 
   // Tab states: the initial view, then each tab that is not selected at start.
   // Tabs and controls are identified by position, never by label, so two
   // controls with the same text are checked separately.
   await restart();
-  const initial = await readSettled();
-  if (!initial.length) {
-    const error = new Error(`Controls that did not answer visibly:\n- no control found under ${root}`);
-    error.failures = [`no control found under ${root}`];
-    throw error;
+  const first = await readReady();
+  if (!first.ready) {
+    throw fail([first.reason === 'no control found'
+      ? `no control found under ${root}`
+      : `the page did not settle within ${ready} ms (${first.reason})`]);
   }
+  const initial = first.controls;
   const tabs = initial.filter((item) => item.kind === 'tab' && !item.selected && !item.disabled);
 
   const answered = [];
@@ -135,40 +156,51 @@ async function checkEveryControl(page, net, {
   const describe = (item, tab) => `"${item.name}" (control ${item.index}${tab ? `, tab "${tab.name}"` : ''})`;
   const same = (a, b) => a && b && a.index === b.index && a.name === b.name && a.kind === b.kind;
   const shapeOf = (list) => JSON.stringify(list.map(({ index, name, kind }) => [index, name, kind]));
-  // After a reset, the state settles again (as readSettled) and a control is
-  // taken only once the page shows the same controls in the same places as the
-  // settled state it came from, so a page still rendering never lends one
-  // control's position to another. Until `settle` runs out; then it has
-  // changed between resets.
+  // After a reset the state must be ready again and show the same controls in
+  // the same places as the state it came from before a control is taken, so a
+  // page still rendering never lends one control's position to another.
+  // Returns { target } or { reason }.
   const findAfterReset = async (state, wanted) => {
     const want = shapeOf(state);
-    const deadline = Date.now() + Math.max(settle, 0);
+    const deadline = Date.now() + Math.max(ready, 0);
     for (;;) {
-      // Every snapshot taken is itself settled, so a placeholder briefly in the
-      // right shape is never accepted.
-      const current = await readSettled(deadline);
-      if (shapeOf(current) === want) return current.find((item) => same(item, wanted));
-      if (Date.now() >= deadline) return undefined;
+      const now = await readReady(deadline);
+      if (!now.ready) return { reason: `did not settle after a reset (${now.reason})` };
+      if (shapeOf(now.controls) === want) {
+        const target = now.controls.find((item) => same(item, wanted));
+        return target ? { target } : { reason: 'changed between resets' };
+      }
+      if (Date.now() >= deadline) return { reason: 'changed between resets' };
     }
   };
 
-  // Reset and open the tab state (each click starts from a fresh page).
+  // Reset and open the tab state (each click starts from a fresh page); null
+  // when open, else why the tab could not be opened.
   const visit = async (tab) => {
     await restart();
-    if (tab) {
-      const current = await findAfterReset(initial, tab);
-      if (!current) throw new Error(`Tab "${tab.name}" changed between resets`);
-      await page.locator(`[data-mozaiks-control="${current.index}"]`).click({ timeout: 5000 });
-    }
+    if (!tab) return null;
+    const found = await findAfterReset(initial, tab);
+    if (!found.target) return found.reason;
+    await page.locator(`[data-mozaiks-control="${found.target.index}"]`).click({ timeout: 5000 });
+    return null;
   };
 
   for (const tab of [null, ...tabs]) {
-    // The controls to check: the settled first view, or the tab state once it
-    // has settled after its tab was clicked.
+    // The controls to check: the ready first view, or the tab state once it is
+    // ready after its tab was clicked.
     let controls = initial;
     if (tab) {
-      await visit(tab);
-      controls = await readSettled();
+      const why = await visit(tab);
+      if (why) {
+        failures.push(`tab ${describe(tab, null)} ${why}`);
+        continue;
+      }
+      const opened = await readReady();
+      if (!opened.ready) {
+        failures.push(`tab ${describe(tab, null)} did not settle within ${ready} ms (${opened.reason})`);
+        continue;
+      }
+      controls = opened.controls;
     }
     for (const item of controls) {
       if (item.kind === 'tab') continue; // Tabs answer in the loop below.
@@ -183,13 +215,17 @@ async function checkEveryControl(page, net, {
         else skipped.push({ name: item.name, index: item.index, why: `disabled: ${item.reason}` });
         continue;
       }
-      await visit(tab);
-      const target = await findAfterReset(controls, item);
-      if (!target) {
-        failures.push(`${describe(item, tab)} changed between resets`);
+      const why = await visit(tab);
+      if (why) {
+        failures.push(`${describe(item, tab)}: its tab ${why}`);
         continue;
       }
-      const result = await clickAndClassify(page, target, { timeout, settle });
+      const found = await findAfterReset(controls, item);
+      if (!found.target) {
+        failures.push(`${describe(item, tab)} ${found.reason}`);
+        continue;
+      }
+      const result = await clickAndClassify(page, found.target, { timeout, settle });
       if (result.answer) answered.push({ name: item.name, index: item.index, tab: tab?.name ?? null, answer: result.answer });
       else failures.push(`${describe(item, tab)} did not answer: ${result.reason}`);
     }
@@ -198,19 +234,15 @@ async function checkEveryControl(page, net, {
   // Every selectable tab must answer in place too.
   for (const tab of tabs) {
     await visit(null);
-    const target = await findAfterReset(initial, tab);
-    const result = target ? await clickAndClassify(page, target, { timeout, settle }) : { reason: 'tab missing' };
+    const found = await findAfterReset(initial, tab);
+    const result = found.target ? await clickAndClassify(page, found.target, { timeout, settle }) : { reason: found.reason };
     if (result.answer) answered.push({ name: tab.name, index: tab.index, tab: null, answer: result.answer });
     else failures.push(`tab ${describe(tab, null)} did not answer: ${result.reason}`);
   }
   // Leave the page where it started.
   await restart().catch(() => {});
 
-  if (failures.length) {
-    const error = new Error(`Controls that did not answer visibly:\n- ${failures.join('\n- ')}`);
-    error.failures = failures;
-    throw error;
-  }
+  if (failures.length) throw fail(failures);
   return { root, answered, skipped };
 }
 

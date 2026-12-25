@@ -22,8 +22,8 @@ URL = browser._ORIGIN + "/pricing"
 
 @pytest.fixture(autouse=True)
 def _no_real_quiet_windows(monkeypatch):
-    # The scripted page has no clock; the quiet windows only make these tests spin.
-    monkeypatch.setattr(journeys, "_NETWORK_QUIET_MS", 0, raising=False)
+    # The scripted page has no clock: a state is ready after two equal reads with nothing in flight.
+    monkeypatch.setattr(journeys, "_CONTROL_STABLE_MS", 0, raising=False)
 
 
 class _Locator:
@@ -77,10 +77,6 @@ class _Page:
             shown = self.stages[min(self.reads_since_goto, len(self.stages) - 1)]
             self.reads_since_goto += 1
             return [dict(control) for control in shown]
-        if "__mozaiksControlProbe.quiet" in expression:
-            # As in a browser: quiet() returns once the page has stopped changing, i.e. fully rendered.
-            self.reads_since_goto = max(self.reads_since_goto, len(self.stages) - 1)
-            return True
         if "__mozaiksControlProbe.arm" in expression:
             return True
         if "__mozaiksControlProbe.classify" in expression:
@@ -156,7 +152,7 @@ async def test_tabs_are_selected_and_their_controls_checked():
 
 
 async def test_a_page_with_no_control_fails_rather_than_passing_with_nothing_checked():
-    result = await journeys.control_answers(_Page([], {}), URL, timeout_ms=100, settle_ms=50)
+    result = await journeys.control_answers(_Page([], {}), URL, timeout_ms=100, settle_ms=50, ready_ms=100)
     assert result == {"status": "failed", "answered": {},
                       "failures": [{"tab": None, "index": None, "kind": None, "reason": "no control found"}]}
 
@@ -195,7 +191,7 @@ async def test_a_tab_gone_after_a_reset_fails_the_page_and_keeps_what_was_found(
 
     page = _TabGoesAway([_control(0, "Apps", "tab", selected=True), _control(1, "AI", "tab"), _control(2, "Choose Pro")],
                         {2: "dead"})
-    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=50)
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=50, ready_ms=100)
     assert result["status"] == "failed"
     assert {"tab": None, "index": 1, "kind": "tab", "reason": "changed between resets"} in result["failures"]
 
@@ -242,20 +238,20 @@ async def test_a_request_a_tab_starts_is_waited_for_before_its_panel_is_read():
 
 
 async def test_a_request_started_while_the_page_settles_is_waited_for():
-    # The panel starts its request only while the document is settling (after the network looked
-    # quiet); its dead button appears once that request ends. Both must be quiet when it is read.
+    # The page starts a request only once it has begun rendering; its dead button appears when the
+    # request ends. The state is not read while that request is in flight.
     class _LateRequest(_Page):
         async def goto(self, url: str, wait_until: str) -> None:
             self.started, self.pending, self.ticks = False, None, 0
             await super().goto(url, wait_until)
 
         async def evaluate(self, expression: str, arg: Any = None) -> Any:
-            if "__mozaiksControlProbe.quiet" in expression and not self.started:
+            if "__mozaiksControlProbe.list" in expression and not self.started:
                 self.started, self.pending, self.finish_at = True, object(), self.ticks + 5
                 for listener in list(self.listeners["request"]):
                     listener(self.pending)
-                return True
             if "__mozaiksControlProbe.list" in expression and self.pending is not None:
+                self.reads_since_goto += 1
                 return [dict(control) for control in self.controls[:1]]
             return await super().evaluate(expression, arg)
 
@@ -271,6 +267,46 @@ async def test_a_request_started_while_the_page_settles_is_waited_for():
     assert {"tab": None, "index": 1, "kind": "control", "reason": "focus stayed on the control"} in result["failures"]
 
 
+async def test_a_page_that_never_stops_changing_fails_instead_of_being_read_part_way():
+    class _Restless(_Page):
+        async def evaluate(self, expression: str, arg: Any = None) -> Any:
+            if "__mozaiksControlProbe.list" in expression:
+                self.reads_since_goto += 1
+                return [_control(0, f"Choose plan {self.reads_since_goto}")]
+            return await super().evaluate(expression, arg)
+
+    result = await journeys.control_answers(_Restless([], {}), URL, timeout_ms=100, ready_ms=50)
+    assert result == {"status": "failed", "answered": {},
+                      "failures": [{"tab": None, "index": None, "kind": None, "reason": "did not settle (still changing)"}]}
+
+
+async def test_a_request_that_never_ends_fails_instead_of_being_read_part_way():
+    class _Hanging(_Page):
+        async def goto(self, url: str, wait_until: str) -> None:
+            await super().goto(url, wait_until)
+            for listener in list(self.listeners["request"]):
+                listener(SimpleNamespace(resource_type="fetch"))
+
+    result = await journeys.control_answers(_Hanging([_control(0, "Choose plan")], {0: "panel"}), URL,
+                                            timeout_ms=100, ready_ms=50)
+    assert result["status"] == "failed"
+    assert result["failures"] == [{"tab": None, "index": None, "kind": None,
+                                   "reason": "did not settle (requests still in flight)"}]
+
+
+async def test_a_stream_or_a_media_request_does_not_hold_a_page_back():
+    class _Streaming(_Page):
+        async def goto(self, url: str, wait_until: str) -> None:
+            await super().goto(url, wait_until)
+            for kind in ("eventsource", "websocket", "image"):
+                for listener in list(self.listeners["request"]):
+                    listener(SimpleNamespace(resource_type=kind))
+
+    page = _Streaming([_control(0, "Choose Pro")], {0: "panel"})
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200, ready_ms=2000)
+    assert result == {"status": "passed", "answered": {"panel": 1}, "failures": []}
+
+
 async def test_a_redirected_route_is_unavailable_not_passed():
     page = _Page([_control(0, "Sign in")], {0: "panel"}, redirect=True)
     assert await journeys.control_answers(page, URL) == {"status": "unavailable", "reason": "the route redirected"}
@@ -279,7 +315,7 @@ async def test_a_redirected_route_is_unavailable_not_passed():
 
 def test_the_shared_probe_ships_with_web_shell():
     source = journeys.control_answer_probe()
-    assert "globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen, quiet }" in source
+    assert "globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen }" in source
     assert "elementFromPoint" in source
 
 

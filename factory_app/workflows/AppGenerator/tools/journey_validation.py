@@ -401,106 +401,99 @@ async def _click_and_classify(page: Any, index: int, *, timeout_ms: int, settle_
         page.remove_listener("popup", on_popup)
 
 
-# How long a page must stay unchanged to count as rendered (the probe's quiet()).
-_CONTROL_QUIET_MS = 1000
-# How long no request may be in flight for the network to count as quiet.
-_NETWORK_QUIET_MS = 500
+# A state is ready once its controls (names, kinds, states) have not changed for _CONTROL_STABLE_MS
+# and no relevant request is in flight at that moment.
+_CONTROL_STABLE_MS = 1000
+# Requests that never decide what a state shows (streams, sockets, media) are not waited for.
+_IGNORED_RESOURCE_TYPES = frozenset({
+    "eventsource", "websocket", "image", "media", "font", "stylesheet", "ping", "manifest", "texttrack",
+})
 
 
 async def control_answers(
     page: Any, url: str, *, root: str = _CONTROL_ROOT, timeout_ms: int = 1500, settle_ms: int = 10000,
-) -> dict[str, Any]:
-    """Click every enabled control under ``root`` on ``url``; each must answer visibly (see below)."""
-    # The page's requests in flight. Playwright's networkidle is a load state reached once per
-    # navigation, so it never sees a request that a later click (a tab loading its panel) starts.
-    net = _Network()
-
-    def on_request(request: Any) -> None:
-        net.inflight.add(id(request))  # by identity: a request object need not be hashable
-        net.changed_at = monotonic_ns()
-
-    def on_done(request: Any) -> None:
-        net.inflight.discard(id(request))
-        net.changed_at = monotonic_ns()
-
-    page.on("request", on_request)
-    page.on("requestfinished", on_done)
-    page.on("requestfailed", on_done)
-    try:
-        return await _control_answers(page, url, net, root=root, timeout_ms=timeout_ms, settle_ms=settle_ms)
-    finally:
-        page.remove_listener("request", on_request)
-        page.remove_listener("requestfinished", on_done)
-        page.remove_listener("requestfailed", on_done)
-
-
-class _Network:
-    """The page's requests in flight, and when one last started or ended."""
-
-    def __init__(self) -> None:
-        self.inflight: set[int] = set()
-        self.changed_at = monotonic_ns()
-
-    def quiet(self) -> bool:
-        return not self.inflight and monotonic_ns() - self.changed_at >= _NETWORK_QUIET_MS * 1_000_000
-
-
-async def _control_answers(
-    page: Any, url: str, net: _Network, *, root: str, timeout_ms: int, settle_ms: int,
+    ready_ms: int = 10000,
 ) -> dict[str, Any]:
     """Click every enabled control under ``root`` on ``url``; each must answer visibly.
 
     Each control is identified by its tab and position, never by its label, so
     same-label controls are checked separately. Results name controls by
     position and kind only, never by their text.
+
+    A state (the first view, each tab, and each state again after a reset) is
+    checked only once it is ready: its controls have not changed for 1 s and no
+    relevant request is in flight at that moment. A state that is not ready
+    within ``ready_ms`` fails ("did not settle") instead of being read part-way;
+    so does a root with no control.
     """
+    # The page's relevant requests in flight, by identity (a request need not be hashable).
+    # Playwright's networkidle is a load state reached once per navigation, so it never sees a
+    # request a later click (a tab loading its panel) starts.
+    inflight: set[int] = set()
+
+    def on_request(request: Any) -> None:
+        if getattr(request, "resource_type", "fetch") not in _IGNORED_RESOURCE_TYPES:
+            inflight.add(id(request))
+
+    def on_done(request: Any) -> None:
+        inflight.discard(id(request))
+
+    page.on("request", on_request)
+    page.on("requestfinished", on_done)
+    page.on("requestfailed", on_done)
+    try:
+        return await _control_answers(page, url, inflight, root=root, timeout_ms=timeout_ms,
+                                      settle_ms=settle_ms, ready_ms=ready_ms)
+    finally:
+        page.remove_listener("request", on_request)
+        page.remove_listener("requestfinished", on_done)
+        page.remove_listener("requestfailed", on_done)
+
+
+async def _control_answers(
+    page: Any, url: str, inflight: set[int], *, root: str, timeout_ms: int, settle_ms: int, ready_ms: int,
+) -> dict[str, Any]:
     probe = control_answer_probe()
     target_path = urlsplit(url).path
+    unavailable = {"status": "unavailable", "reason": "the route redirected"}
 
-    async def restart() -> bool:
-        net.inflight.clear()  # a reset abandons the previous page's requests
-        net.changed_at = monotonic_ns()
+    async def restart() -> None:
+        inflight.clear()  # navigating abandons the previous page's requests
         # Not "networkidle": a long-running request would hold the navigation to Playwright's own
-        # timeout. The network is waited for below, at most 3 s, before a redirect is judged.
+        # timeout. Readiness below waits for the requests that matter, within ready_ms.
         await page.goto(url, wait_until="domcontentloaded")
-        await network_quiet(min(max(settle_ms, 0), 3000))
-        if urlsplit(page.url).path != target_path:
-            return False
-        await page.evaluate(probe)
-        return True
+        if urlsplit(page.url).path == target_path:
+            await page.evaluate(probe)
 
     async def controls() -> list[dict[str, Any]]:
         return list(await page.evaluate("r => globalThis.__mozaiksControlProbe.list(r)", root))
 
-    def left_ms(deadline: int) -> int:
-        return max((deadline - monotonic_ns()) // 1_000_000, 0)
+    def now_ms() -> int:
+        return monotonic_ns() // 1_000_000
 
-    async def network_quiet(limit_ms: int) -> None:
-        # No request in flight, and none started or ended, for _NETWORK_QUIET_MS; or limit_ms passes.
-        until = monotonic_ns() + limit_ms * 1_000_000
-        while not net.quiet() and monotonic_ns() < until:
-            await page.wait_for_timeout(50)
-
-    async def settled(until: int | None = None) -> list[dict[str, Any]]:
-        # A state is read once, at the moment of reading, no request has been in flight for
-        # _NETWORK_QUIET_MS and nothing in the document changed for _CONTROL_QUIET_MS (the probe's
-        # quiet()); a request started while the document settled sends the read round again. The
-        # network is waited for at most 3 s in all, everything within settle_ms (or by ``until``);
-        # a state with no control yet keeps waiting until then.
-        deadline = until if until is not None else monotonic_ns() + max(settle_ms, 0) * 1_000_000
-        network_cap = monotonic_ns() + min(left_ms(deadline), 3000) * 1_000_000
+    async def read_ready(deadline_ms: int | None = None) -> dict[str, Any]:
+        """{"ready": True, "controls": [...]}, {"redirected": True}, or {"ready": False, "reason": ...}."""
+        deadline = deadline_ms if deadline_ms is not None else now_ms() + max(ready_ms, 0)
+        last: str | None = None
+        stable_since, reads = 0, 0
         while True:
-            while not net.quiet() and monotonic_ns() < network_cap:
-                await page.wait_for_timeout(50)
-            left = left_ms(deadline)
-            if left:
-                await page.evaluate("([q, c]) => globalThis.__mozaiksControlProbe.quiet(q, c)",
-                                    [min(_CONTROL_QUIET_MS, left), left])
-            if not net.quiet() and monotonic_ns() < network_cap and left_ms(deadline):
+            if urlsplit(page.url).path != target_path:
+                if not inflight or now_ms() >= deadline:
+                    return {"redirected": True}
+                await page.wait_for_timeout(100)
                 continue
             listed = await controls()
-            if listed or not left_ms(deadline):
-                return listed
+            now = now_ms()
+            print_ = json.dumps(listed, sort_keys=True)
+            if print_ != last:
+                last, stable_since, reads = print_, now, 1
+            else:
+                reads += 1
+            if listed and reads >= 2 and now - stable_since >= _CONTROL_STABLE_MS and not inflight:
+                return {"ready": True, "controls": listed}
+            if now >= deadline:
+                reason = "no control found" if not listed else "requests still in flight" if inflight else "still changing"
+                return {"ready": False, "reason": reason}
             await page.wait_for_timeout(100)
 
     def same(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
@@ -512,58 +505,69 @@ async def _control_answers(
     def shape(listed: list[dict[str, Any]]) -> list[tuple[Any, Any, Any]]:
         return [(c["index"], c["name"], c["kind"]) for c in listed]
 
-    async def find_after_reset(state: list[dict[str, Any]], wanted: dict[str, Any]) -> dict[str, Any] | None:
-        # After a reset the state settles again, and a control is taken only once the page shows the
-        # same controls in the same places as the settled state, so a page still rendering never
-        # lends one control's position to another.
+    async def find_after_reset(state: list[dict[str, Any]], wanted: dict[str, Any]) -> dict[str, Any]:
+        # After a reset the state must be ready again and show the same controls in the same places
+        # as the state it came from, so a page still rendering never lends one control's position
+        # to another. Returns {"target": ...}, {"redirected": True} or {"reason": ...}.
         want = shape(state)
-        deadline = monotonic_ns() + max(settle_ms, 0) * 1_000_000
+        deadline = now_ms() + max(ready_ms, 0)
         while True:
-            # Every snapshot taken is itself settled, so a placeholder briefly in the right shape
-            # is never accepted.
-            listed = await settled(deadline)
-            if shape(listed) == want:
-                return next((c for c in listed if same(c, wanted)), None)
-            if not left_ms(deadline):
-                return None
+            now = await read_ready(deadline)
+            if now.get("redirected"):
+                return now
+            if not now.get("ready"):
+                return {"reason": f"did not settle after a reset ({now['reason']})"}
+            if shape(now["controls"]) == want:
+                target = next((c for c in now["controls"] if same(c, wanted)), None)
+                return {"target": target} if target else {"reason": "changed between resets"}
+            if now_ms() >= deadline:
+                return {"reason": "changed between resets"}
 
-    unavailable = {"status": "unavailable", "reason": "the route redirected"}
-    if not await restart():
+    await restart()
+    first = await read_ready()
+    if first.get("redirected"):
         return unavailable
-    initial = await settled()
-    if not initial:
+    if not first.get("ready"):
+        reason = "no control found" if first["reason"] == "no control found" else f"did not settle ({first['reason']})"
         return {"status": "failed", "answered": {},
-                "failures": [{"tab": None, "index": None, "kind": None, "reason": "no control found"}]}
+                "failures": [{"tab": None, "index": None, "kind": None, "reason": reason}]}
+    initial = first["controls"]
     tabs = [c for c in initial if c["kind"] == "tab" and not c["selected"] and not c["disabled"]]
     failures: list[dict[str, Any]] = []
     answered: dict[str, int] = {}
-
-    async def visit(tab: dict[str, Any] | None) -> str:
-        """Reset and open the tab state: "open", "redirected", or "tab missing"."""
-        if not await restart():
-            return "redirected"
-        if tab is not None:
-            match = await find_after_reset(initial, tab)
-            if match is None:
-                return "tab missing"
-            await page.locator(f'[data-mozaiks-control="{match["index"]}"]').click(timeout=5000)
-        return "open"
 
     def record(control: dict[str, Any], tab: dict[str, Any] | None, reason: str) -> None:
         failures.append({"tab": tab["index"] if tab else None, "index": control["index"],
                          "kind": control["kind"], "reason": reason})
 
+    async def visit(tab: dict[str, Any] | None) -> dict[str, Any]:
+        """Reset and open the tab state: {} when open, {"redirected": True}, or {"reason": ...}."""
+        await restart()
+        if tab is None:
+            return {}
+        found = await find_after_reset(initial, tab)
+        if "target" not in found:
+            return found
+        await page.locator(f'[data-mozaiks-control="{found["target"]["index"]}"]').click(timeout=5000)
+        return {}
+
     for tab in (None, *tabs):
         listed = initial
         if tab is not None:
             opened = await visit(tab)
-            if opened == "redirected":
+            if opened.get("redirected"):
                 return unavailable
-            if opened == "tab missing":
-                # A tab that is gone after a reset is a failure of this page, not an unverified run.
-                record(tab, None, "changed between resets")
+            if "reason" in opened:
+                # A tab gone or unsettled after a reset is a failure of this page, not an unverified run.
+                record(tab, None, opened["reason"])
                 continue
-            listed = await settled()
+            state = await read_ready()
+            if state.get("redirected"):
+                return unavailable
+            if not state.get("ready"):
+                record(tab, None, f"did not settle ({state['reason']})")
+                continue
+            listed = state["controls"]
         for control in listed:
             # Tabs answer below; controls outside tab panels were covered in the first view.
             if control["kind"] == "tab" or (tab is not None and not control.get("inTabpanel")):
@@ -573,29 +577,34 @@ async def _control_answers(
                     record(control, tab, "disabled without a visible reason")
                 continue
             opened = await visit(tab)
-            if opened == "redirected":
+            if opened.get("redirected"):
                 return unavailable
-            if opened == "tab missing":
-                record(control, tab, "its tab changed between resets")
+            if "reason" in opened:
+                record(control, tab, f"its tab {opened['reason']}")
                 continue
-            target = await find_after_reset(listed, control)
-            if target is None:
-                record(control, tab, "changed between resets")
+            found = await find_after_reset(listed, control)
+            if found.get("redirected"):
+                return unavailable
+            if "target" not in found:
+                record(control, tab, found["reason"])
                 continue
-            result = await _click_and_classify(page, target["index"], timeout_ms=timeout_ms, settle_ms=settle_ms)
+            result = await _click_and_classify(page, found["target"]["index"], timeout_ms=timeout_ms,
+                                               settle_ms=settle_ms)
             if result.get("answer"):
                 answered[result["answer"]] = answered.get(result["answer"], 0) + 1
             else:
                 record(control, tab, str(result.get("reason") or "no answer"))
     for tab in tabs:
-        if await visit(None) == "redirected":
+        await visit(None)
+        found = await find_after_reset(initial, tab)
+        if found.get("redirected"):
             return unavailable
-        match = await find_after_reset(initial, tab)
-        result = await _click_and_classify(page, match["index"], timeout_ms=timeout_ms, settle_ms=settle_ms) if match else {}
+        result = (await _click_and_classify(page, found["target"]["index"], timeout_ms=timeout_ms,
+                                            settle_ms=settle_ms)) if "target" in found else {}
         if result.get("answer"):
             answered["tab"] = answered.get("tab", 0) + 1
         else:
-            record(tab, None, str(result.get("reason") or "tab missing"))
+            record(tab, None, str(result.get("reason") or found.get("reason") or "tab missing"))
     return {"status": "failed" if failures else "passed", "answered": answered, "failures": failures}
 
 
