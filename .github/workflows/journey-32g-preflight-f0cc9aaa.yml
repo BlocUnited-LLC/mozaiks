@@ -1,0 +1,118 @@
+name: Native Linux journey preflight (32 GiB)
+
+on:
+  push:
+    branches: [ci/journey-32g-preflight-f0cc9aaa]
+    paths: [.github/workflows/journey-32g-preflight-f0cc9aaa.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    if: >-
+      github.repository == 'BlocUnited-LLC/mozaiks' &&
+      github.event.repository.private == false &&
+      github.event.before == 'f0cc9aaae2fbc9bf27104e0f7010ec06b0579543' &&
+      github.event.forced == false &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact public runtime
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: f0cc9aaae2fbc9bf27104e0f7010ec06b0579543
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.11'
+
+      - name: Prepare the runtime and browser libraries
+        env:
+          PIP_NO_CACHE_DIR: '1'
+          HOST_TYPE: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$HOST_TYPE" = github-hosted
+          test "$(git rev-parse HEAD)" = f0cc9aaae2fbc9bf27104e0f7010ec06b0579543
+          test -x "$(command -v google-chrome)"
+          python -m pip install --disable-pip-version-check --upgrade pip wheel
+          python -m pip install --disable-pip-version-check -e '.[dev]' 'playwright==1.61.0'
+
+      - name: Admit the journey, check offline Chromium and verify shutdown
+        run: |
+          set -euo pipefail
+          git diff --quiet HEAD --
+          python -B -u - <<'PY'
+          import json
+          import os
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          from scripts.isolated_journey_supervisor import IsolatedJourneySupervisor
+
+          pin = "f0cc9aaae2fbc9bf27104e0f7010ec06b0579543"
+          state = Path("/var/tmp/mozaiks-docker-acceptance")
+          if state.exists() or state.is_symlink():
+              raise SystemExit("Expected a fresh hosted worker")
+          if any(k in os.environ for k in ("MOZAIKS_TEST_PEAK_GIB", "MOZAIKS_TEST_RESERVE_GIB")):
+              raise SystemExit("Unexpected budget override")
+
+          probe = """
+          import os
+          import shutil
+          from playwright.sync_api import sync_playwright
+
+          if os.environ.get("MOZAIKS_RUN_STUDIO_DOCKER_TEST") != "1":
+              raise SystemExit("Supervisor marker missing")
+          chrome = shutil.which("google-chrome")
+          if not chrome:
+              raise SystemExit("Chrome unavailable")
+          with sync_playwright() as pw:
+              browser = pw.chromium.launch(executable_path=chrome, headless=True)
+              try:
+                  context = browser.new_context(offline=True, service_workers="block")
+                  page = context.new_page()
+                  page.set_content('<button onclick="this.textContent=42">Check</button>')
+                  page.get_by_role("button", name="Check").click(timeout=5000)
+                  if page.locator("button").inner_text() != "42":
+                      raise SystemExit("Offline DOM interaction failed")
+                  context.close()
+              finally:
+                  browser.close()
+          """
+          with IsolatedJourneySupervisor.docker_journey(
+              timeout_seconds=120, workspace=Path.cwd(), cleanup_timeout_seconds=15
+          ) as (owner, resources):
+              child_env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LD_LIBRARY_PATH") if k in os.environ}
+              process = owner.start("offline-browser", [sys.executable, "-c", probe], env=child_env)
+              if owner.wait(process) != 0:
+                  raise SystemExit("Browser failed")
+              print("Supervised offline Playwright interaction passed")
+
+          db = sqlite3.connect((state / "runs.db").as_uri() + "?mode=ro", uri=True)
+          try:
+              row = db.execute("SELECT state, evidence FROM runs WHERE id=?", (resources.run_id,)).fetchone()
+              pending = db.execute("SELECT COUNT(*) FROM runs WHERE state <> 'closed'").fetchone()[0]
+          finally:
+              db.close()
+          if not row or row[0] != "closed" or pending or owner.cleanup_verified is not True:
+              raise SystemExit("Shutdown or receipt not confirmed")
+          evidence = json.loads(row[1])
+          if (evidence["run"] != resources.run_id or evidence["revision"] != pin
+                  or evidence["outcome"] != "passed" or evidence["processes_stopped"] is not True
+                  or any(evidence[k] for k in ("image", "container", "allocating"))):
+              raise SystemExit("Unexpected supervisor or allocation receipt")
+          free = evidence["free"]
+          required = 32 * 1024**3
+          if (evidence["required"] != required or min(free.values()) < required
+                  or not {"docker", "workspace", "temp", "receipts"}.issubset(free)):
+              raise SystemExit("Missing physical storage evidence")
+          print(json.dumps({"source": pin, "required_bytes": required, "free_bytes": free,
+                            "receipt": resources.run_id, "state": row[0], "cleanup_verified": True,
+                            "docker_allocations": 0, "offline_browser": "passed"}, sort_keys=True))
+          PY
