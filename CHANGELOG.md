@@ -1858,6 +1858,16 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Security
 
+- The `e2b` extra now requires `e2b` 2.68.1 or later. Every `e2b` release the
+  extra previously allowed (2.44.0 through 2.68.0) requires `wcmatch` below
+  13.0.0, so `mozaiks[e2b]` could install
+  `wcmatch` 12.0.4, which is affected by GHSA-5fhc-4v76-7q52
+  (CVE-2026-141598, medium: slow matching of untrusted paths against patterns
+  with several `**`). `e2b` 2.68.1 no longer depends on `wcmatch`. Upgrading
+  with `pip install -U "mozaiks[e2b]"` now replaces an older `e2b`; remove a
+  leftover `wcmatch` with `pip uninstall wcmatch` if nothing else needs it.
+  The development install now includes the E2B SDK, so the CI dependency
+  audit checks it too.
 - The admin API's stats, runs, sessions and usage reads now honour an
   admin's app binding. An admin whose sign-in token carries an app claim
   (`AUTH_APP_ID_CLAIM` or `KEYCLOAK_APP_ID_CLAIM`) reads only that app: an
