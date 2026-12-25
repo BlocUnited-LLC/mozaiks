@@ -18,6 +18,8 @@ from factory_app.workflows.AppGenerator.tools import code_file_utils
 from factory_app.workflows.AppGenerator.tools import journey_validation as journeys
 
 URL = browser._ORIGIN + "/pricing"
+# The quiet time the drivers use, before the fixture below shortens it for scripted pages.
+PRODUCTION_QUIET_MS = journeys._CONTROL_QUIET_MS
 
 
 @pytest.fixture(autouse=True)
@@ -424,34 +426,68 @@ async def test_a_page_loading_in_steps_is_not_read_between_them(monkeypatch):
     assert result["failures"] == [{"tab": None, "index": 1, "kind": "control", "reason": "focus stayed on the control"}]
 
 
-async def test_a_poll_with_brief_gaps_does_not_hold_a_page_back(monkeypatch):
-    # Each request is in flight for 30 ms with a 30 ms gap before the next, so most reads see one in
-    # flight: the driver waits for a gap by event and reads in it.
-    monkeypatch.setattr(journeys, "_CONTROL_QUIET_MS", 10)
+class _Poll(_Timed):
+    """A poll: each request is in flight for ``busy`` seconds, then the page pauses ``gap`` seconds."""
 
-    class _Poll(_Timed):
-        async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
-            await super().goto(url, wait_until, timeout)
-            self.send()
+    busy, gap = 0.08, 0.1
 
-        def send(self) -> None:
-            request = _fetch()
-            _emit(self, "request", request)
-            self.later(0.03, self.answer, request)
+    async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
+        await super().goto(url, wait_until, timeout)
+        self.send()
 
-        def answer(self, request: Any) -> None:
-            _emit(self, "requestfinished", request)
-            self.later(0.03, self.send)
+    def send(self) -> None:
+        request = _fetch(url=browser._ORIGIN + "/api/status")
+        _emit(self, "request", request)
+        self.later(self.busy, self.answer, request)
 
-        async def wait_for_timeout(self, ms: int) -> None:
-            return None  # reads never pause on their own: only the event-driven wait lets a gap in
+    def answer(self, request: Any) -> None:
+        _emit(self, "requestfinished", request)
+        self.later(self.gap, self.send)
 
-    page = _Poll([_control(0, "Choose Pro")], {0: "panel"})
+
+async def _poll_result(page: _Poll, **options: Any) -> dict[str, Any]:
     try:
-        result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200, ready_ms=2000)
+        return await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200, ready_ms=2000, **options)
     finally:
         page.stop()
-    assert result == {"status": "passed", "answered": {"panel": 1}, "failures": []}
+
+
+async def test_a_poll_that_pauses_longer_than_the_quiet_time_does_not_hold_a_page_back(monkeypatch):
+    # The production rule: 80 ms in flight, then a 100 ms pause, longer than the 50 ms quiet time.
+    monkeypatch.setattr(journeys, "_CONTROL_QUIET_MS", PRODUCTION_QUIET_MS)
+    assert PRODUCTION_QUIET_MS == 50
+    page = _Poll([_control(0, "Choose Pro")], {0: "panel"})
+    assert await _poll_result(page) == {"status": "passed", "answered": {"panel": 1}, "failures": []}
+
+
+async def test_a_poll_that_pauses_less_than_the_quiet_time_must_be_named(monkeypatch):
+    # The documented limit: a 30 ms pause is shorter than the 50 ms the page gets to react to an
+    # answer, so the poll cannot be told from a page loading in steps until it is named.
+    monkeypatch.setattr(journeys, "_CONTROL_QUIET_MS", PRODUCTION_QUIET_MS)
+    page = _Poll([_control(0, "Choose Pro")], {0: "panel"})
+    page.gap = 0.03
+    unnamed = await _poll_result(page)
+    assert unnamed["failures"] == [{"tab": None, "index": None, "kind": None,
+                                    "reason": "did not settle (requests still in flight)"}]
+    named = _Poll([_control(0, "Choose Pro")], {0: "panel"})
+    named.gap = 0.03
+    assert await _poll_result(named, ignore_request=lambda request: request.url.endswith("/api/status")) == {
+        "status": "passed", "answered": {"panel": 1}, "failures": []}
+
+
+async def test_the_driver_waits_for_a_pause_by_event_not_by_sampling(monkeypatch):
+    # The mechanism alone, with a 10 ms quiet time: the driver's own pauses never let the page run,
+    # so only its wait for the in-flight set to empty can find the 30 ms pauses.
+    monkeypatch.setattr(journeys, "_CONTROL_QUIET_MS", 10)
+
+    class _Unpausing(_Poll):
+        busy, gap = 0.03, 0.03
+
+        async def wait_for_timeout(self, ms: int) -> None:
+            return None
+
+    page = _Unpausing([_control(0, "Choose Pro")], {0: "panel"})
+    assert await _poll_result(page) == {"status": "passed", "answered": {"panel": 1}, "failures": []}
 
 
 async def test_a_poll_that_never_pauses_must_be_named():

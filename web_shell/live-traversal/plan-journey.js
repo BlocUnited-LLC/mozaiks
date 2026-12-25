@@ -167,6 +167,7 @@ async function checkEveryControl(page, net, {
     let stableSince = 0;
     let reads = 0; // equal reads in a row
     let taken = 0; // reads in all
+    let everShown = false; // some read showed a control
     for (;;) {
       const startedAt = Date.now();
       // A quiet moment: nothing in flight as the read begins, the last answer QUIET_MS before it.
@@ -177,6 +178,7 @@ async function checkEveryControl(page, net, {
       if (sample === TIMED_OUT) return { ready: false, controls: [], reason: 'the page did not answer' };
       const { changes: touched, controls } = sample;
       taken += 1;
+      everShown = everShown || controls.length > 0;
       const print = JSON.stringify([touched, controls]);
       if (print !== last) {
         last = print;
@@ -188,7 +190,8 @@ async function checkEveryControl(page, net, {
       const settled = controls.length > 0 && reads >= 2 && now - stableSince >= STABLE_MS;
       if (now >= deadline) {
         // Settled controls that were never read at a quiet moment were held back by requests.
-        const reason = !controls.length ? 'no control found'
+        // "no control found" only when no read showed one: a control that comes and goes is changing.
+        const reason = !everShown ? 'no control found'
           : inflight.size || settled ? 'requests still in flight'
             : taken < 2 ? 'its budget ran out' : 'still changing';
         return { ready: false, controls, reason };

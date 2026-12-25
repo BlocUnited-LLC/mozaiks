@@ -564,6 +564,7 @@ async def _control_answers(
         deadline = deadline_ms if deadline_ms is not None else now_ms() + max(ready_ms, 0)
         last: str | None = None
         stable_since, reads, taken = 0, 0, 0  # equal reads in a row; reads in all
+        ever_shown = False  # some read showed a control
         while True:
             if urlsplit(page.url).path != target_path:
                 if not inflight or now_ms() >= deadline:
@@ -580,6 +581,7 @@ async def _control_answers(
             except TimeoutError:
                 return {"ready": False, "reason": "the page did not answer"}
             taken += 1
+            ever_shown = ever_shown or bool(listed)
             now = now_ms()
             print_ = json.dumps([touched, listed], sort_keys=True)
             if print_ != last:
@@ -590,7 +592,9 @@ async def _control_answers(
             # Expiry first: a state that becomes ready only after its deadline still fails.
             if now >= deadline:
                 # Settled controls never read at a quiet moment were held back by requests.
-                reason = ("no control found" if not listed
+                # "no control found" only when no read showed one: a control that comes and goes is
+                # changing.
+                reason = ("no control found" if not ever_shown
                           else "requests still in flight" if inflight or settled
                           else "its budget ran out" if taken < 2 else "still changing")
                 return {"ready": False, "reason": reason}
