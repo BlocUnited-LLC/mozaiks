@@ -402,16 +402,65 @@ async def _click_and_classify(page: Any, index: int, *, timeout_ms: int, settle_
 
 
 # A state is ready once its controls (names, kinds, states) have not changed for _CONTROL_STABLE_MS
-# and no relevant request is in flight at that moment.
+# and it is read at a quiet moment: no relevant request in flight while it is read, and the last one
+# answered at least _CONTROL_QUIET_MS before, so the page has had time to react to that answer
+# (render it, or send the next request).
 _CONTROL_STABLE_MS = 1000
+_CONTROL_QUIET_MS = 50
+# A single read of the page may take this long, even at the end of a budget; a page that takes
+# longer has stopped answering.
+_CONTROL_READ_MS = 1000
 # The requests that can decide what a state shows; others (streams, sockets, media, beacons) are
 # never waited for.
 _RELEVANT_RESOURCE_TYPES = frozenset({"document", "fetch", "xhr", "script"})
 
 
+def _now_ms() -> int:
+    return monotonic_ns() // 1_000_000
+
+
+class _Inflight:
+    """The page's relevant requests in flight, by identity (a request need not be hashable), how many
+    have started, and when the last one ended. A poll can leave only brief gaps, so a read waits for
+    one by event (``wait_idle``) instead of sampling for it."""
+
+    def __init__(self) -> None:
+        self._ids: set[int] = set()
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self.started = 0
+        self.idle_at = _now_ms()
+
+    def __bool__(self) -> bool:
+        return bool(self._ids)
+
+    def add(self, request: Any) -> None:
+        self._ids.add(id(request))
+        self.started += 1
+        self._idle.clear()
+
+    def done(self, request: Any) -> None:
+        if id(request) not in self._ids:
+            return
+        self._ids.discard(id(request))
+        if not self._ids:
+            self.idle_at = _now_ms()
+            self._idle.set()
+
+    def clear(self) -> None:
+        self._ids.clear()
+        self.idle_at = _now_ms()
+        self._idle.set()
+
+    async def wait_idle(self, ms: int) -> None:
+        with suppress(TimeoutError):
+            async with asyncio.timeout(max(ms, 0) / 1000):
+                await self._idle.wait()
+
+
 async def control_answers(
     page: Any, url: str, *, root: str = _CONTROL_ROOT, timeout_ms: int = 1500, settle_ms: int = 10000,
-    ready_ms: int = 10000,
+    ready_ms: int = 10000, ignore_request: Callable[[Any], bool] | None = None,
 ) -> dict[str, Any]:
     """Click every enabled control under ``root`` on ``url``; each must answer visibly.
 
@@ -422,22 +471,30 @@ async def control_answers(
     A state (the first view, each tab, and each state again after a reset) is
     checked only once it is ready: nothing has touched its controls for 1 s (by
     the probe's change count as well as the list) and no relevant request
-    (document, fetch, XHR, script) is in flight at that moment. ``ready_ms``
-    covers the navigation too; a state not ready within it fails ("did not
-    load", "did not settle") instead of being read part-way, and so does a root
-    with no control.
+    (document, fetch, XHR, script, unless ``ignore_request`` accepts it) is in
+    flight or starts while it is read, and the last answered at least 50 ms
+    before, so the page has reacted to it. The driver waits for such a moment
+    by event, so a poll with gaps between its requests does not hold a state
+    back; one that never pauses is indistinguishable from a page loading in
+    steps and must be named with ``ignore_request``. Each state has its own
+    ``ready_ms`` budget, which also bounds the navigation and every page read;
+    a state not ready within it fails ("did not load", "did not settle")
+    instead of being read part-way, and so does a root with no control.
+    Animation or text outside the controls does not hold a state back.
     """
-    # The page's relevant requests in flight, by identity (a request need not be hashable).
     # Playwright's networkidle is a load state reached once per navigation, so it never sees a
     # request a later click (a tab loading its panel) starts.
-    inflight: set[int] = set()
+    inflight = _Inflight()
 
     def on_request(request: Any) -> None:
-        if getattr(request, "resource_type", "fetch") in _RELEVANT_RESOURCE_TYPES:
-            inflight.add(id(request))
+        if getattr(request, "resource_type", "fetch") not in _RELEVANT_RESOURCE_TYPES:
+            return
+        if ignore_request is not None and ignore_request(request):
+            return
+        inflight.add(request)
 
     def on_done(request: Any) -> None:
-        inflight.discard(id(request))
+        inflight.done(request)
 
     page.on("request", on_request)
     page.on("requestfinished", on_done)
@@ -452,11 +509,12 @@ async def control_answers(
 
 
 async def _control_answers(
-    page: Any, url: str, inflight: set[int], *, root: str, timeout_ms: int, settle_ms: int, ready_ms: int,
+    page: Any, url: str, inflight: _Inflight, *, root: str, timeout_ms: int, settle_ms: int, ready_ms: int,
 ) -> dict[str, Any]:
     probe = control_answer_probe()
     target_path = urlsplit(url).path
     unavailable = {"status": "unavailable", "reason": "the route redirected"}
+    now_ms = _now_ms
 
     async def restart(deadline: int) -> bool:
         """Navigate within the readiness budget ending at ``deadline``; False when it did not load."""
@@ -465,19 +523,19 @@ async def _control_answers(
         # waits for the requests that matter, within the same budget.
         try:
             await page.goto(url, wait_until="domcontentloaded", timeout=max(deadline - now_ms(), 1))
+            if urlsplit(page.url).path == target_path:
+                async with asyncio.timeout(max(deadline - now_ms(), 0) / 1000):
+                    await page.evaluate(probe)
         except Exception as error:  # noqa: BLE001 - only a timeout is the page's answer
-            if type(error).__name__ == "TimeoutError":
+            if isinstance(error, TimeoutError) or type(error).__name__ == "TimeoutError":
                 return False
             raise
-        if urlsplit(page.url).path == target_path:
-            await page.evaluate(probe)
         return True
 
-    async def controls() -> list[dict[str, Any]]:
-        return list(await page.evaluate("r => globalThis.__mozaiksControlProbe.list(r)", root))
-
-    def now_ms() -> int:
-        return monotonic_ns() // 1_000_000
+    async def sample() -> tuple[Any, list[dict[str, Any]]]:
+        touched = await page.evaluate("r => globalThis.__mozaiksControlProbe.changes(r)", root)
+        listed = list(await page.evaluate("r => globalThis.__mozaiksControlProbe.list(r)", root))
+        return touched, listed
 
     async def read_ready(deadline_ms: int | None = None) -> dict[str, Any]:
         """{"ready": True, "controls": [...]}, {"redirected": True}, or {"ready": False, "reason": ...}."""
@@ -490,20 +548,38 @@ async def _control_answers(
                     return {"redirected": True}
                 await page.wait_for_timeout(100)
                 continue
-            listed = await controls()
-            touched = await page.evaluate("() => globalThis.__mozaiksControlProbe.changes()")
+            started, started_before = now_ms(), inflight.started
+            try:
+                async with asyncio.timeout(max(deadline - started, _CONTROL_READ_MS) / 1000):
+                    touched, listed = await sample()
+            except TimeoutError:
+                return {"ready": False, "reason": "the page did not answer"}
             now = now_ms()
             print_ = json.dumps([touched, listed], sort_keys=True)
             if print_ != last:
                 last, stable_since, reads = print_, now, 1
             else:
                 reads += 1
+            settled = bool(listed) and reads >= 2 and now - stable_since >= _CONTROL_STABLE_MS
             # Expiry first: a state that becomes ready only after its deadline still fails.
             if now >= deadline:
-                reason = "no control found" if not listed else "requests still in flight" if inflight else "still changing"
+                # Settled controls never read at a quiet moment were held back by requests.
+                reason = ("no control found" if not listed
+                          else "requests still in flight" if inflight or settled else "still changing")
                 return {"ready": False, "reason": reason}
-            if listed and reads >= 2 and now - stable_since >= _CONTROL_STABLE_MS and not inflight:
-                return {"ready": True, "controls": listed}
+            if settled:
+                # Read at a quiet moment: nothing in flight during the read, nothing started while it
+                # ran, and the last answer at least _CONTROL_QUIET_MS before it began.
+                if (not inflight and inflight.started == started_before
+                        and started - inflight.idle_at >= _CONTROL_QUIET_MS):
+                    return {"ready": True, "controls": listed}
+                # Wait for the next one: the moment nothing is in flight, then time for the page to react.
+                if inflight:
+                    await inflight.wait_idle(deadline - now_ms())
+                react = min(_CONTROL_QUIET_MS - (now_ms() - inflight.idle_at), deadline - now_ms())
+                if react > 0:
+                    await page.wait_for_timeout(react)
+                continue
             await page.wait_for_timeout(100)
 
     def same(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
@@ -539,8 +615,8 @@ async def _control_answers(
                 return {"reason": "changed between resets"}
 
     first_deadline = now_ms() + max(ready_ms, 0)
-    first = (await read_ready(first_deadline) if await restart(first_deadline)
-             else {"ready": False, "reason": "did not load"})
+    first: dict[str, Any] = (await read_ready(first_deadline) if await restart(first_deadline)
+                             else {"ready": False, "reason": "did not load"})
     if first.get("redirected"):
         return unavailable
     if not first.get("ready"):
@@ -558,8 +634,10 @@ async def _control_answers(
                          "kind": control["kind"], "reason": reason})
 
     async def visit(tab: dict[str, Any] | None) -> dict[str, Any]:
-        """Reset and open the tab state, within one readiness budget (returned as "deadline"):
-        {"deadline": ...} when open, {"redirected": True}, or {"reason": ...}."""
+        """Reset and open the tab state: {"deadline": ...} when open, {"redirected": True}, or
+        {"reason": ...}. Each state reached has its own readiness budget: the first view's covers
+        the navigation, and a tab's starts when the tab is clicked. "deadline" is the budget of the
+        state the visit ends on."""
         deadline = now_ms() + max(ready_ms, 0)
         if not await restart(deadline):
             return {"reason": "did not load after a reset"}
@@ -569,7 +647,7 @@ async def _control_answers(
         if "target" not in found:
             return found
         await page.locator(f'[data-mozaiks-control="{found["target"]["index"]}"]').click(timeout=5000)
-        return {"deadline": deadline}
+        return {"deadline": now_ms() + max(ready_ms, 0)}
 
     for tab in (None, *tabs):
         listed = initial
@@ -581,7 +659,7 @@ async def _control_answers(
                 # A tab gone or unsettled after a reset is a failure of this page, not an unverified run.
                 record(tab, None, opened["reason"])
                 continue
-            state = await read_ready()
+            state = await read_ready(opened["deadline"])
             if state.get("redirected"):
                 return unavailable
             if not state.get("ready"):

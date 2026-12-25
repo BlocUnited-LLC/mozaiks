@@ -309,6 +309,64 @@ PAGES.stagger = `
       }, 300);
     </script>`;
 
+// A ticking clock in the same paragraph as a link, and a poll sent every 300 ms and answered after
+// 200 ms, so a request is in flight at most moments. Neither decides what the controls show: the
+// page is ready and its controls are checked.
+PAGES.clockByLink = `
+    <main id="c">
+      <p>Prices updated <span id="t">0</span> s ago. <a href="/signup">Start free</a></p>
+      <button id="ask">Ask about Team</button>
+    </main>
+    <script>
+      let t = 0;
+      setInterval(() => { t += 1; document.getElementById('t').textContent = String(t); }, 100);
+      setInterval(() => { fetch('/poll'); }, 300);
+      document.getElementById('ask').onclick = () => {
+        const s = document.createElement('p');
+        s.setAttribute('role', 'status'); s.tabIndex = -1; s.textContent = 'We will be in touch.';
+        document.getElementById('c').appendChild(s); s.focus();
+      };
+    </script>`;
+
+// A page loading in steps: the first answer arrives at once, the page sends the second request
+// 20 ms later, and a dead "Manage plan" button arrives with the second answer. It must be found.
+PAGES.steps = `
+    <main id="st"><button id="pro">Choose Pro</button></main>
+    <script>
+      document.getElementById('pro').onclick = () => {
+        const s = document.createElement('p');
+        s.setAttribute('role', 'status'); s.tabIndex = -1; s.textContent = 'Pro chosen.';
+        document.getElementById('st').appendChild(s); s.focus();
+      };
+      fetch('/status')
+        .then((answer) => answer.json())
+        .then(() => new Promise((resolve) => { setTimeout(resolve, 20); }))
+        .then(() => fetch('/slow'))
+        .then(() => {
+          const manage = document.createElement('button');
+          manage.textContent = 'Manage plan';
+          document.getElementById('st').appendChild(manage);
+        });
+    </script>`;
+
+// A control whose value changes and changes back between any two reads.
+PAGES.valueFlicker = `
+    <main><input type="submit" id="go" value="Choose plan"></main>
+    <script>
+      setInterval(() => {
+        const go = document.getElementById('go');
+        go.setAttribute('value', 'Choose plan (updating)');
+        go.setAttribute('value', 'Choose plan');
+      }, 50);
+    </script>`;
+
+// A wrapper holding a control, hidden and shown again between any two reads.
+PAGES.wrapperFlicker = `
+    <main><div id="w"><button>Choose plan</button></div></main>
+    <script>
+      setInterval(() => { const w = document.getElementById('w'); w.hidden = true; w.hidden = false; }, 50);
+    </script>`;
+
 async function withPage(t, name) {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
@@ -317,6 +375,11 @@ async function withPage(t, name) {
     const url = new URL(route.request().url());
     if (url.pathname === '/hang' || url.pathname === '/events') {
       return; // never answered: a request still in flight, or an open stream
+    }
+    if (url.pathname === '/poll') {
+      await new Promise((resolve) => { setTimeout(resolve, 200); });
+      await route.fulfill({ json: { ok: true } });
+      return;
     }
     if (url.pathname === '/status') {
       await route.fulfill({ json: { ok: true } });
@@ -438,6 +501,52 @@ test('a reset that does not navigate keeps waiting for a request still running',
   const reset = (p) => p.evaluate(() => window.resetStatus());
   await assert.rejects(assertEveryControlAnswers(page, { root: 'main', reset }),
     /"Choose Pro" \(control 1\) changed between resets/);
+});
+
+test('a page loading in steps is read only once its last step has answered', async (t) => {
+  const page = await withPage(t, 'steps');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main' }), (error) => {
+    assert.deepEqual(error.failures, ['"Manage plan" (control 1) did not answer: focus stayed on the control']);
+    return true;
+  });
+});
+
+test('a clock beside a link and a poll in flight at most moments do not hold a page back', async (t) => {
+  const page = await withPage(t, 'clockByLink');
+  const report = await assertEveryControlAnswers(page, { root: 'main', ready: 5000 });
+  assert.deepEqual(Object.fromEntries(report.answered.map((item) => [item.name, item.answer])), {
+    'Start free': 'navigation',
+    'Ask about Team': 'status',
+  });
+});
+
+test('a control whose value flickers between reads keeps a state unsettled', async (t) => {
+  const page = await withPage(t, 'valueFlicker');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 2000 }),
+    /the page did not settle within 2000 ms \(still changing\)/);
+});
+
+test('a wrapper hiding its control between reads keeps a state unsettled', async (t) => {
+  const page = await withPage(t, 'wrapperFlicker');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 2000 }),
+    /the page did not settle within 2000 ms \(still changing\)/);
+});
+
+test('a tab state has its own budget, which starts when its tab is clicked', async (t) => {
+  // Reaching the AI tab again after a reset takes over a second; its panel then needs about 2.6 s
+  // (the request, then a quiet second). Each fits a 3.5 s budget; both together would not.
+  const page = await withPage(t, 'tabFetch');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 3500 }),
+    /"Extra AI usage" \(control \d+, tab "AI"\) did not answer/);
+});
+
+test('a reset or preparation that never finishes fails within the budget instead of hanging', async (t) => {
+  const page = await withPage(t, 'good');
+  const never = () => new Promise(() => {});
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 1500, reset: never }),
+    /the page did not settle within 1500 ms \(did not load\)/);
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 1500, prepare: never }),
+    /the page did not settle within 1500 ms \(did not load\)/);
 });
 
 test('a dead plan button fails the harness', async (t) => {

@@ -20,8 +20,14 @@ async function injectProbe(page) {
 }
 
 // A state is ready once its controls (names, kinds, states) have not changed for
-// STABLE_MS and no relevant request is in flight at that moment.
+// STABLE_MS and it is read at a quiet moment: no relevant request in flight
+// while it is read, and the last one answered at least QUIET_MS before, so the
+// page has had time to react to that answer (render it, or send the next request).
 const STABLE_MS = 1000;
+const QUIET_MS = 50;
+// A single read of the page may take this long, even at the end of a budget; a page that takes
+// longer has stopped answering.
+const READ_MS = 1000;
 // The requests that can decide what a state shows; others (streams, sockets, media, beacons) are
 // never waited for.
 const RELEVANT_RESOURCE_TYPES = new Set(['document', 'fetch', 'xhr', 'script']);
@@ -54,10 +60,16 @@ async function readProbe(page, fn, ...args) {
  * Readiness: a state (the first view, each tab, and each state again after a
  * reset) is checked only once it is ready: nothing has touched its controls
  * for 1 s (no control added, removed, re-labelled or changed state, by the
- * probe's own count as well as the list) and no relevant request (document,
- * fetch, XHR, script, unless `ignoreRequest(request)` accepts it) is in flight
- * at that moment. The `ready` budget (default 10000 ms) covers the reset's
- * navigation too; a state not ready within it fails ("did not load", "did not
+ * probe's own count as well as the list), and it is read at a quiet moment: no
+ * relevant request (document, fetch, XHR, script, unless
+ * `ignoreRequest(request)` accepts it) in flight or started while it is read,
+ * and the last answered at least 50 ms before, so the page has reacted to it.
+ * The harness waits for such a moment by event, so a poll with gaps between
+ * its requests does not hold a state back; one that never pauses is
+ * indistinguishable from a page loading in steps and must be named with
+ * `ignoreRequest`. Each state has its own `ready` budget (default 10000 ms),
+ * which also bounds the reset's navigation, the caller's `reset`/`prepare` and
+ * every page read; a state not ready within it fails ("did not load", "did not
  * settle") instead of being read part-way, and so does a root with no control.
  * Animation or text outside the controls does not hold a state back.
  * Requests are tracked from the call on: with a `reset` that does not
@@ -72,13 +84,30 @@ export async function assertEveryControlAnswers(page, options = {}) {
   const ignored = (request) => !RELEVANT_RESOURCE_TYPES.has(request.resourceType())
     || Boolean(options.ignoreRequest?.(request));
   const inflight = new Set();
-  const onRequest = (request) => { if (!ignored(request)) inflight.add(request); };
-  const onDone = (request) => { inflight.delete(request); };
+  // How many relevant requests have started, when the last one ended, and who waits for the moment
+  // nothing is in flight: a poll can leave only brief gaps, so a read waits for one by event
+  // instead of sampling for it.
+  const net = { inflight, started: 0, idleAt: Date.now(), waiters: [] };
+  net.waitIdle = (ms) => new Promise((resolve) => {
+    if (!inflight.size) { resolve(); return; }
+    const timer = setTimeout(resolve, Math.max(ms, 0));
+    net.waiters.push(() => { clearTimeout(timer); resolve(); });
+  });
+  const onRequest = (request) => {
+    if (ignored(request)) return;
+    inflight.add(request);
+    net.started += 1;
+  };
+  const onDone = (request) => {
+    if (!inflight.delete(request) || inflight.size) return;
+    net.idleAt = Date.now();
+    for (const wake of net.waiters.splice(0)) wake();
+  };
   page.on('request', onRequest);
   page.on('requestfinished', onDone);
   page.on('requestfailed', onDone);
   try {
-    return await checkEveryControl(page, inflight, options);
+    return await checkEveryControl(page, net, options);
   } finally {
     page.off('request', onRequest);
     page.off('requestfinished', onDone);
@@ -86,7 +115,7 @@ export async function assertEveryControlAnswers(page, options = {}) {
   }
 }
 
-async function checkEveryControl(page, inflight, {
+async function checkEveryControl(page, net, {
   root = 'main',
   timeout = 1500,
   settle = 10000,
@@ -95,20 +124,28 @@ async function checkEveryControl(page, inflight, {
   prepare,
   exclude,
 } = {}) {
+  const { inflight } = net;
   const startUrl = page.url();
+  const TIMED_OUT = Symbol('timed out');
+  // `work`, or TIMED_OUT once `until` passes: no caller step or page read may outlive a budget.
+  const bounded = (work, until) => {
+    let timer;
+    const expiry = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), Math.max(until - Date.now(), 0)); });
+    return Promise.race([Promise.resolve(work), expiry]).finally(() => clearTimeout(timer));
+  };
   // Reset within the readiness budget that ends at `until`; false when the page did not load in time.
   const restart = async (until = Date.now() + Math.max(ready, 0)) => {
     try {
       if (reset) {
         // A caller's reset need not navigate, so requests still running stay tracked.
-        await reset(page);
+        if (await bounded(reset(page), until) === TIMED_OUT) return false;
       } else {
         inflight.clear(); // navigating abandons the previous page's requests
+        net.idleAt = Date.now();
         await page.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: Math.max(until - Date.now(), 1) });
       }
-      if (prepare) await prepare(page);
-      await injectProbe(page);
-      return true;
+      if (prepare && await bounded(prepare(page), until) === TIMED_OUT) return false;
+      return await bounded(injectProbe(page), until) !== TIMED_OUT;
     } catch (error) {
       if (error?.name === 'TimeoutError') return false;
       throw error;
@@ -123,9 +160,14 @@ async function checkEveryControl(page, inflight, {
     let stableSince = 0;
     let reads = 0;
     for (;;) {
-      const controls = await readProbe(page, 'list', root);
-      const touched = await readProbe(page, 'changes');
+      const startedAt = Date.now();
+      const startedBefore = net.started;
+      const sample = await bounded(
+        (async () => [await readProbe(page, 'changes', root), await readProbe(page, 'list', root)])(),
+        Math.max(deadline, startedAt + READ_MS));
       const now = Date.now();
+      if (sample === TIMED_OUT) return { ready: false, controls: [], reason: 'the page did not answer' };
+      const [touched, controls] = sample;
       const print = JSON.stringify([touched, controls]);
       if (print !== last) {
         last = print;
@@ -134,12 +176,23 @@ async function checkEveryControl(page, inflight, {
       } else {
         reads += 1;
       }
+      const settled = controls.length > 0 && reads >= 2 && now - stableSince >= STABLE_MS;
       if (now >= deadline) {
-        const reason = !controls.length ? 'no control found' : inflight.size ? 'requests still in flight' : 'still changing';
+        // Settled controls that were never read at a quiet moment were held back by requests.
+        const reason = !controls.length ? 'no control found'
+          : inflight.size || settled ? 'requests still in flight' : 'still changing';
         return { ready: false, controls, reason };
       }
-      if (controls.length && reads >= 2 && now - stableSince >= STABLE_MS && inflight.size === 0) {
-        return { ready: true, controls };
+      if (settled) {
+        // Read at a quiet moment: nothing in flight during the read, nothing started while it ran,
+        // and the last answer at least QUIET_MS before it began.
+        const quiet = !inflight.size && net.started === startedBefore && startedAt - net.idleAt >= QUIET_MS;
+        if (quiet) return { ready: true, controls };
+        // Wait for the next one: the moment nothing is in flight, then QUIET_MS for the page to react.
+        if (inflight.size) await net.waitIdle(deadline - Date.now());
+        const react = Math.min(QUIET_MS - (Date.now() - net.idleAt), deadline - Date.now());
+        if (react > 0) await page.waitForTimeout(react);
+        continue;
       }
       await page.waitForTimeout(100);
     }
@@ -194,8 +247,9 @@ async function checkEveryControl(page, inflight, {
 
   // Reset and open the tab state (each click starts from a fresh page); null
   // when open, else why the tab could not be opened.
-  // Each visit has its own readiness budget, which covers the reset's navigation; `deadline` is
-  // that budget, for the read that follows.
+  // Each state a visit reaches has its own readiness budget: the first view's covers the reset's
+  // navigation, and a tab's starts when the tab is clicked. `deadline` is the budget of the state
+  // the visit ends on, for the read that follows.
   let deadline = 0;
   const visit = async (tab) => {
     deadline = Date.now() + Math.max(ready, 0);
@@ -204,6 +258,7 @@ async function checkEveryControl(page, inflight, {
     const found = await findAfterReset(initial, tab, deadline);
     if (!found.target) return found.reason;
     await page.locator(`[data-mozaiks-control="${found.target.index}"]`).click({ timeout: 5000 });
+    deadline = Date.now() + Math.max(ready, 0);
     return null;
   };
 
@@ -217,7 +272,7 @@ async function checkEveryControl(page, inflight, {
         failures.push(`tab ${describe(tab, null)} ${why}`);
         continue;
       }
-      const opened = await readReady();
+      const opened = await readReady(deadline);
       if (!opened.ready) {
         failures.push(`tab ${describe(tab, null)} did not settle within ${ready} ms (${opened.reason})`);
         continue;

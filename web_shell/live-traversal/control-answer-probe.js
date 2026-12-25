@@ -173,31 +173,54 @@
     return { answer: null, reason: 'focus moved, but not into a dialog, result panel or message' };
   }
 
-  // Every change that touches a control since the probe was injected: a control added or removed,
-  // its state or label changed, or an element around one shown or hidden. Sampling the list alone
-  // can miss a control that flickers between two reads; this count cannot. Animation and text
-  // outside controls do not count, nor does list() marking the controls it finds.
+  // Every change to a control under the watched root since the probe was injected: a control
+  // added or removed, its state or value changed, or its own text changed. Sampling the list alone
+  // can miss a control that flickers between two reads; this count cannot. Changes outside the
+  // root, on neighbours of a control (a clock beside a link), styling or classes on a wrapper (an
+  // animated container), and list() marking the controls it finds do not count; a wrapper shown or
+  // hidden by attribute does.
   let controlChanges = 0;
-  const touchesControl = (node) => {
-    const el = node && (node.nodeType === 1 ? node : node.parentElement);
-    if (!el || typeof el.matches !== 'function') return false;
-    return el.matches(CONTROLS) || Boolean(el.closest(CONTROLS)) || Boolean(el.querySelector(CONTROLS));
-  };
+  let watchedRoot = null;
+  const elementOf = (node) => (node && node.nodeType === 1 ? node : node?.parentElement || null);
+  const isOrHasControl = (node) => node?.nodeType === 1
+    && (node.matches(CONTROLS) || Boolean(node.querySelector(CONTROLS)));
+  const HIDING = new Set(['hidden', 'inert', 'open', 'aria-hidden']);
+  const inRoot = (node) => Boolean(watchedRoot && node && (node === watchedRoot || watchedRoot.contains(node)));
   new MutationObserver((records) => {
     for (const record of records) {
-      const nodes = record.type === 'childList' ? [...record.addedNodes, ...record.removedNodes] : [record.target];
-      if (nodes.some(touchesControl)) {
+      if (!inRoot(record.target)) continue;
+      let touched = false;
+      if (record.type === 'childList') {
+        // An element that is, or holds, a control came or went; or a control's own text changed.
+        touched = [...record.addedNodes, ...record.removedNodes].some(isOrHasControl)
+          || Boolean(elementOf(record.target)?.closest(CONTROLS));
+      } else if (record.type === 'characterData') {
+        touched = Boolean(elementOf(record.target)?.closest(CONTROLS));
+      } else {
+        // A control's own state, or a wrapper holding controls shown or hidden by attribute.
+        touched = Boolean(record.target.matches?.(CONTROLS))
+          || (HIDING.has(record.attributeName) && isOrHasControl(record.target));
+      }
+      if (touched) {
         controlChanges += 1;
         return;
       }
     }
   }).observe(document.documentElement, {
     subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ['disabled', 'hidden', 'inert', 'open', 'class', 'style', 'role', 'href', 'type', 'tabindex',
+    attributeFilter: ['disabled', 'hidden', 'inert', 'open', 'value', 'role', 'href', 'type', 'tabindex',
       'aria-disabled', 'aria-hidden', 'aria-expanded', 'aria-selected', 'aria-busy', 'aria-describedby',
       'aria-label', 'aria-labelledby'],
   });
-  const changes = () => controlChanges;
+  // The count for the root `selector` names (the root list() reads); watching starts on the first call.
+  const changes = (selector) => {
+    const root = rootOf(selector);
+    if (root !== watchedRoot) {
+      watchedRoot = root;
+      controlChanges += 1; // a new root is a change of its own
+    }
+    return controlChanges;
+  };
 
   globalThis.__mozaiksControlProbe = { list, arm, classify, onScreen, changes };
 })();

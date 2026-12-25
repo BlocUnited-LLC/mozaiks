@@ -24,6 +24,7 @@ URL = browser._ORIGIN + "/pricing"
 def _no_real_quiet_windows(monkeypatch):
     # The scripted page has no clock: a state is ready after two equal reads with nothing in flight.
     monkeypatch.setattr(journeys, "_CONTROL_STABLE_MS", 0, raising=False)
+    monkeypatch.setattr(journeys, "_CONTROL_QUIET_MS", 0, raising=False)
 
 
 class _Locator:
@@ -75,6 +76,7 @@ class _Page:
 
     async def evaluate(self, expression: str, arg: Any = None) -> Any:
         if "__mozaiksControlProbe.changes" in expression:
+            assert arg == journeys._CONTROL_ROOT, "changes are counted under the root the list reads"
             return self.control_changes
         if "__mozaiksControlProbe.list" in expression:
             shown = self.stages[min(self.reads_since_goto, len(self.stages) - 1)]
@@ -108,6 +110,27 @@ class _Page:
 
 def _control(index: int, name: str, kind: str = "control", **extra: Any) -> dict[str, Any]:
     return {"index": index, "name": name, "kind": kind, "selected": False, "disabled": False, "reason": "", **extra}
+
+
+def _fetch(**extra: Any) -> SimpleNamespace:
+    """A page's data request, as Playwright reports it."""
+    return SimpleNamespace(resource_type="fetch", is_navigation_request=lambda: False, frame=None, **extra)
+
+
+def _emit(page: _Page, event: str, request: Any) -> None:
+    for listener in list(page.listeners[event]):
+        listener(request)
+
+
+def _finish_later(page: _Page, request: Any, seconds: float) -> None:
+    """Requests end on their own clock, never because the driver waited a particular way."""
+    import asyncio
+
+    def finish() -> None:
+        page.pending = None
+        _emit(page, "requestfinished", request)
+
+    asyncio.get_running_loop().call_later(seconds, finish)
 
 
 async def test_every_answering_control_passes_and_results_carry_no_page_text():
@@ -201,8 +224,17 @@ async def test_a_tab_gone_after_a_reset_fails_the_page_and_keeps_what_was_found(
 
 async def test_a_request_a_tab_starts_is_waited_for_before_its_panel_is_read():
     # The AI tab starts a request when selected; its dead button appears only once the request ends.
+    class _TabLocator(_Locator):
+        async def click(self, timeout: int) -> None:
+            await super().click(timeout)
+            if self.index == 1:
+                self.page.selected_ai, self.page.pending = True, _fetch()
+                _emit(self.page, "request", self.page.pending)
+                _finish_later(self.page, self.page.pending, 0.05)
+
     class _TabLoads(_Page):
         selected_ai = False
+        pending: Any = None
 
         async def evaluate(self, expression: str, arg: Any = None) -> Any:
             if "__mozaiksControlProbe.list" in expression and self.selected_ai and self.pending:
@@ -213,30 +245,12 @@ async def test_a_request_a_tab_starts_is_waited_for_before_its_panel_is_read():
             self.selected_ai, self.pending = False, None
             await super().goto(url, wait_until, timeout)
 
-        async def wait_for_timeout(self, ms: int) -> None:
-            self.ticks += 1
-            if self.pending is not None and self.ticks >= self.finish_at:
-                request, self.pending = self.pending, None
-                for listener in list(self.listeners["requestfinished"]):
-                    listener(request)
+        def locator(self, selector: str) -> _Locator:
+            return _TabLocator(self, int(selector.split('"')[1]))
 
     page = _TabLoads([_control(0, "Apps", "tab", selected=True), _control(1, "AI", "tab"),
                       _control(2, "Extra AI usage", inTabpanel=True)], {1: "tab", 2: "dead"})
-    page.pending, page.ticks, page.finish_at = None, 0, 0
-    original_click = _Locator.click
-
-    async def click(locator: _Locator, timeout: int) -> None:
-        await original_click(locator, timeout)
-        if locator.index == 1:
-            page.selected_ai, page.pending, page.finish_at = True, object(), page.ticks + 5
-            for listener in list(page.listeners["request"]):
-                listener(page.pending)
-
-    _Locator.click = click
-    try:
-        result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=2000)
-    finally:
-        _Locator.click = original_click
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=2000, ready_ms=2000)
     assert {"tab": 1, "index": 2, "kind": "control", "reason": "focus stayed on the control"} in result["failures"]
 
 
@@ -244,29 +258,25 @@ async def test_a_request_started_while_the_page_settles_is_waited_for():
     # The page starts a request only once it has begun rendering; its dead button appears when the
     # request ends. The state is not read while that request is in flight.
     class _LateRequest(_Page):
+        started = False
+        pending: Any = None
+
         async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
-            self.started, self.pending, self.ticks = False, None, 0
+            self.started, self.pending = False, None
             await super().goto(url, wait_until, timeout)
 
         async def evaluate(self, expression: str, arg: Any = None) -> Any:
             if "__mozaiksControlProbe.list" in expression and not self.started:
-                self.started, self.pending, self.finish_at = True, object(), self.ticks + 5
-                for listener in list(self.listeners["request"]):
-                    listener(self.pending)
+                self.started, self.pending = True, _fetch()
+                _emit(self, "request", self.pending)
+                _finish_later(self, self.pending, 0.05)
             if "__mozaiksControlProbe.list" in expression and self.pending is not None:
                 self.reads_since_goto += 1
                 return [dict(control) for control in self.controls[:1]]
             return await super().evaluate(expression, arg)
 
-        async def wait_for_timeout(self, ms: int) -> None:
-            self.ticks += 1
-            if self.pending is not None and self.ticks >= self.finish_at:
-                request, self.pending = self.pending, None
-                for listener in list(self.listeners["requestfinished"]):
-                    listener(request)
-
     page = _LateRequest([_control(0, "Start free"), _control(1, "Choose Pro")], {0: "navigate", 1: "dead"})
-    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=2000)
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=2000, ready_ms=2000)
     assert {"tab": None, "index": 1, "kind": "control", "reason": "focus stayed on the control"} in result["failures"]
 
 
@@ -339,6 +349,189 @@ async def test_a_control_flickering_between_two_reads_is_still_changing():
                                             timeout_ms=100, ready_ms=50)
     assert result["failures"] == [{"tab": None, "index": None, "kind": None,
                                    "reason": "did not settle (still changing)"}]
+
+
+class _Timed(_Page):
+    """A page whose requests run on their own timers; resetting it cancels the previous page's."""
+
+    handles: list[Any]
+
+    def later(self, seconds: float, callback: Any, *args: Any) -> None:
+        import asyncio
+
+        self.handles.append(asyncio.get_running_loop().call_later(seconds, callback, *args))
+
+    def stop(self) -> None:
+        for handle in getattr(self, "handles", []):
+            handle.cancel()
+        self.handles = []
+
+    async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
+        self.stop()
+        await super().goto(url, wait_until, timeout)
+
+    async def wait_for_timeout(self, ms: int) -> None:
+        import asyncio
+
+        # The driver's own pauses are short (at most 5 ms) while the page's timers keep real time,
+        # so a read can land in any gap the page leaves.
+        await asyncio.sleep(min(ms, 5) / 1000)
+
+
+async def test_a_page_loading_in_steps_is_not_read_between_them(monkeypatch):
+    # One request is answered and the page sends the next 5 ms later; the dead button arrives with
+    # the second answer. The state is read only after the page has had time to react to each answer.
+    monkeypatch.setattr(journeys, "_CONTROL_QUIET_MS", 20)
+
+    class _Steps(_Timed):
+        done = False
+
+        async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
+            await super().goto(url, wait_until, timeout)
+            self.done = False
+            first = _fetch()
+            _emit(self, "request", first)
+            self.later(0.02, self.answer, first, False)
+
+        def answer(self, request: Any, last: bool) -> None:
+            self.done = last
+            _emit(self, "requestfinished", request)
+            if not last:
+                self.later(0.005, self.send_second)
+
+        def send_second(self) -> None:
+            second = _fetch()
+            _emit(self, "request", second)
+            self.later(0.05, self.answer, second, True)
+
+        async def evaluate(self, expression: str, arg: Any = None) -> Any:
+            if "__mozaiksControlProbe.list" in expression and not self.done:
+                return [dict(control) for control in self.controls[:1]]
+            return await super().evaluate(expression, arg)
+
+    page = _Steps([_control(0, "Choose Pro"), _control(1, "Manage plan")], {0: "panel", 1: "dead"})
+    try:
+        result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200, ready_ms=2000)
+    finally:
+        page.stop()
+    assert result["failures"] == [{"tab": None, "index": 1, "kind": "control", "reason": "focus stayed on the control"}]
+
+
+async def test_a_poll_with_brief_gaps_does_not_hold_a_page_back(monkeypatch):
+    # Each request is in flight for 30 ms with a 30 ms gap before the next, so most reads see one in
+    # flight: the driver waits for a gap by event and reads in it.
+    monkeypatch.setattr(journeys, "_CONTROL_QUIET_MS", 10)
+
+    class _Poll(_Timed):
+        async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
+            await super().goto(url, wait_until, timeout)
+            self.send()
+
+        def send(self) -> None:
+            request = _fetch()
+            _emit(self, "request", request)
+            self.later(0.03, self.answer, request)
+
+        def answer(self, request: Any) -> None:
+            _emit(self, "requestfinished", request)
+            self.later(0.03, self.send)
+
+        async def wait_for_timeout(self, ms: int) -> None:
+            return None  # reads never pause on their own: only the event-driven wait lets a gap in
+
+    page = _Poll([_control(0, "Choose Pro")], {0: "panel"})
+    try:
+        result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200, ready_ms=2000)
+    finally:
+        page.stop()
+    assert result == {"status": "passed", "answered": {"panel": 1}, "failures": []}
+
+
+async def test_a_poll_that_never_pauses_must_be_named():
+    # Each read sees the previous request answered and the next sent at once: indistinguishable from
+    # a page loading in steps, so the state never settles unless the poll is named.
+    class _Busy(_Page):
+        current: Any = None
+
+        async def evaluate(self, expression: str, arg: Any = None) -> Any:
+            if "__mozaiksControlProbe.list" in expression:
+                if self.current is not None:
+                    _emit(self, "requestfinished", self.current)
+                self.current = _fetch(url=browser._ORIGIN + "/api/status")
+                _emit(self, "request", self.current)
+            return await super().evaluate(expression, arg)
+
+    unnamed = await journeys.control_answers(_Busy([_control(0, "Choose Pro")], {0: "panel"}), URL,
+                                             timeout_ms=100, settle_ms=200, ready_ms=100)
+    assert unnamed["failures"] == [{"tab": None, "index": None, "kind": None,
+                                    "reason": "did not settle (requests still in flight)"}]
+    named = await journeys.control_answers(_Busy([_control(0, "Choose Pro")], {0: "panel"}), URL,
+                                           timeout_ms=100, settle_ms=200, ready_ms=2000,
+                                           ignore_request=lambda request: request.url.endswith("/api/status"))
+    assert named == {"status": "passed", "answered": {"panel": 1}, "failures": []}
+
+
+async def test_an_ignored_request_does_not_hold_a_page_back():
+    class _LongPoll(_Page):
+        async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
+            await super().goto(url, wait_until, timeout)
+            _emit(self, "request", _fetch(url=browser._ORIGIN + "/api/updates"))
+
+    page = _LongPoll([_control(0, "Choose Pro")], {0: "panel"})
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200, ready_ms=2000,
+                                            ignore_request=lambda request: request.url.endswith("/api/updates"))
+    assert result == {"status": "passed", "answered": {"panel": 1}, "failures": []}
+
+
+async def test_a_tab_state_has_its_own_budget_from_its_click():
+    # Reaching the AI tab after a reset takes 300 ms; its panel then waits 300 ms for a request.
+    # Each fits a 500 ms budget; both together would not.
+    import asyncio
+
+    class _SlowTabLocator(_Locator):
+        async def click(self, timeout: int) -> None:
+            await super().click(timeout)
+            if self.index == 1:
+                request = _fetch()
+                _emit(self.page, "request", request)
+                _finish_later(self.page, request, 0.3)
+
+    class _SlowTab(_Page):
+        async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
+            await asyncio.sleep(0.3)
+            await super().goto(url, wait_until, timeout)
+
+        async def wait_for_timeout(self, ms: int) -> None:
+            await asyncio.sleep(0)
+
+        def locator(self, selector: str) -> _Locator:
+            return _SlowTabLocator(self, int(selector.split('"')[1]))
+
+    page = _SlowTab([_control(0, "Apps", "tab", selected=True), _control(1, "AI", "tab"),
+                     _control(2, "Extra AI usage", inTabpanel=True)], {1: "tab", 2: "panel"})
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200, ready_ms=500)
+    assert result == {"status": "passed", "answered": {"panel": 2, "tab": 1}, "failures": []}
+
+
+@pytest.mark.parametrize(("frozen", "reason"), [
+    ("__mozaiksControlProbe.list", "did not settle (the page did not answer)"),
+    ("__mozaiksControlProbe = {", "did not load"),
+])
+async def test_a_page_that_stops_answering_fails_within_the_budget(frozen, reason):
+    import asyncio
+
+    class _Frozen(_Page):
+        async def evaluate(self, expression: str, arg: Any = None) -> Any:
+            if frozen in expression:
+                await asyncio.Event().wait()
+            return await super().evaluate(expression, arg)
+
+    result = await asyncio.wait_for(
+        journeys.control_answers(_Frozen([_control(0, "Choose Pro")], {0: "panel"}), URL,
+                                 timeout_ms=100, ready_ms=100),
+        timeout=5)
+    assert result == {"status": "failed", "answered": {},
+                      "failures": [{"tab": None, "index": None, "kind": None, "reason": reason}]}
 
 
 async def test_a_page_that_does_not_load_within_the_budget_fails():
