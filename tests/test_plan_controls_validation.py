@@ -460,17 +460,20 @@ async def test_a_poll_that_pauses_longer_than_the_quiet_time_does_not_hold_a_pag
     assert await _poll_result(page) == {"status": "passed", "answered": {"panel": 1}, "failures": []}
 
 
-async def test_a_poll_that_pauses_less_than_the_quiet_time_must_be_named(monkeypatch):
-    # The documented limit: a 10 ms pause is far shorter than the 50 ms the page gets to react to an
-    # answer, so the poll cannot be told from a page loading in steps until it is named.
+@pytest.mark.parametrize("gap", [0.01, 0.03])
+async def test_a_poll_that_pauses_less_than_the_quiet_time_must_be_named(monkeypatch, gap):
+    # The documented limit: a 10 or 30 ms pause is shorter than the 50 ms the page gets to react to
+    # an answer, so the poll cannot be told from a page loading in steps until it is named. (The
+    # next request's timer is always due before the driver's 50 ms wait ends, so a stalled event
+    # loop runs it first.)
     monkeypatch.setattr(journeys, "_CONTROL_QUIET_MS", PRODUCTION_QUIET_MS)
     page = _Poll([_control(0, "Choose Pro")], {0: "panel"})
-    page.gap = 0.01
+    page.gap = gap
     unnamed = await _poll_result(page)
     assert unnamed["failures"] == [{"tab": None, "index": None, "kind": None,
                                     "reason": "did not settle (requests still in flight)"}]
     named = _Poll([_control(0, "Choose Pro")], {0: "panel"})
-    named.gap = 0.01
+    named.gap = gap
     assert await _poll_result(named, ignore_request=lambda request: request.url.endswith("/api/status")) == {
         "status": "passed", "answered": {"panel": 1}, "failures": []}
 
@@ -490,10 +493,11 @@ async def test_the_driver_waits_for_a_pause_by_event_not_by_sampling(monkeypatch
     assert await _poll_result(page) == {"status": "passed", "answered": {"panel": 1}, "failures": []}
 
 
-async def test_a_request_sent_while_a_read_is_on_its_way_is_waited_for():
+@pytest.mark.parametrize("answered", ["after the read", "during the read"])
+async def test_a_request_sent_while_a_read_is_on_its_way_is_waited_for(answered):
     # The page sends a request while the driver's read is on its way, before the page answers it;
     # the read then shows the controls as they were. The dead button arrives with that request's
-    # answer 300 ms later and must be found, not read past.
+    # answer (300 ms later, or before the read is back) and must be found, not read past.
     class _Sneaky(_Timed):
         done = False
 
@@ -507,7 +511,12 @@ async def test_a_request_sent_while_a_read_is_on_its_way_is_waited_for():
                 if self.samples == 2:
                     request = _fetch()
                     _emit(self, "request", request)
-                    self.later(0.3, self.answer, request)
+                    read = await super().evaluate(expression, arg)  # the page as it was
+                    if answered == "during the read":
+                        self.answer(request)
+                    else:
+                        self.later(0.3, self.answer, request)
+                    return read
             if "__mozaiksControlProbe.list" in expression and not self.done:
                 return [dict(control) for control in self.controls[:1]]
             return await super().evaluate(expression, arg)
