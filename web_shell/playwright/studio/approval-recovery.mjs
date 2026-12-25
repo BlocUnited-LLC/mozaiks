@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { chromium, expect } from '@playwright/test';
 
-const [root, launcher] = process.argv.slice(2);
+const [root, launcher, scenario = 'graceful'] = process.argv.slice(2);
+assert.ok(['graceful', 'ask-return', 'crash'].includes(scenario));
 const read = name => JSON.parse(readFileSync(join(root, name), 'utf8'));
 const signal = (name, value = {}) => {
   writeFileSync(join(root, name + '.tmp'), JSON.stringify(value), {flag: 'wx'});
@@ -108,25 +109,30 @@ function observe(page, session) {
     if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/tool-call/respond')
       posts.push(req.postDataJSON());
   });
+  let socketCount = 0;
   page.on('websocket', ws => {
     if (new URL(ws.url()).pathname !== session.websocket_url) return;
+    const socketId = ++socketCount;
     ws.on('framesent', ({payload}) => {
       if (typeof payload !== 'string' || !payload.startsWith('{')) return;
       const packet = JSON.parse(payload);
       if (packet.type === 'user.input.submit') events.push(packet);
+      if (packet.type === 'chat.switch_workflow') events.push({...packet, socketId});
     });
     ws.on('framereceived', ({payload}) => {
       if (typeof payload !== 'string' || !payload.startsWith('{')) return;
       const {type, data, chat_id} = JSON.parse(payload);
       if (type === 'chat_meta' || type === 'chat.chat_meta') {
         const same = ['app_id', 'user_id', 'chat_id', 'workflow_name'].every(k => data[k] === session[k]);
-        events.push({type: 'chat_meta', same});
+        events.push({type: 'chat_meta', same, socketId});
       }
       if ((chat_id && chat_id !== session.chat_id) || (data?.chat_id && data.chat_id !== session.chat_id)) return;
+      if (type === 'chat.mode_changed') events.push({type, socketId, mode: data?.mode});
+      if (type === 'chat.context_switched') events.push({...data, type, socketId});
       if (type === 'chat.resume_boundary' && data?.chat_id === session.chat_id) {
         for (const event of data.ag2_resume?.events || []) {
           const tool = event.metadata?.tool_call;
-          if (tool) events.push({...tool, type: 'boundary.tool_call'});
+          if (tool) events.push({...tool, type: 'boundary.tool_call', socketId, reason: data.resume_context?.reason});
         }
       }
       if (((type === 'chat.text' && data?.replay) || type === 'chat.stream_end') && data?.metadata?.tool_call)
@@ -185,6 +191,92 @@ async function checkPlan(page, session, active) {
   assert.equal(meta.last_artifact.response_available, active);
   assert.equal(meta.last_artifact.payload.review_id, state.payload.review_id);
   assert.equal(meta.last_artifact.payload.workflow_count, 1);
+}
+
+// Check the carrier before diagnosing any missing review on return.
+async function returnFromColdAsk(page, session, extraStarts) {
+  const events = frames.get(page);
+  const id = read('inline-before.json').state.tool_call_id;
+  const matches = e => e.type === 'boundary.tool_call' && e.tool_call_id === id &&
+    e.workflow_name === workflow && e.component_type === 'ApprovalCard' && e.display === 'inline' &&
+    e.tool_call_status === 'pending' && e.response_available === false;
+  const switches = () => events.filter(e => e.type === 'chat.switch_workflow');
+  const toggle = page.locator('button[aria-label="Switch to Workflow"]:visible').first();
+  await expect.poll(() => extraStarts.length > 0 || events.some(e => e.type === 'chat.mode_changed' &&
+    e.mode === 'general'), {timeout: 20000}).toBe(true);
+  assert.deepEqual(extraStarts, [], 'Ask started a different chat');
+  const {socketId} = events.findLast(e => e.type === 'chat.mode_changed' && e.mode === 'general');
+  const onSocket = e => e.socketId === socketId;
+  await expect.poll(() => events.some(e => onSocket(e) && e.type === 'chat_meta' && e.same)).toBe(true);
+  stage = 'typed pending boundary in the authenticated Ask tab';
+  await expect.poll(() => events.some(e => onSocket(e) && matches(e)), {timeout: 20000}).toBe(true);
+  await expect(toggle).toBeEnabled();
+  assert.equal(switches().length, 0);
+  await expect(approval(page)).toHaveCount(0);
+  assert.equal(decisions.get(page).length, 0);
+  stage = 'switch from Ask to the same workflow on the authenticated socket';
+  await toggle.click();
+  await expect.poll(() => switches().length).toBe(1);
+  const request = switches()[0];
+  assert.ok(onSocket(request));
+  assert.equal(request.chat_id, session.chat_id);
+  const ack = e => onSocket(e) && e.type === 'chat.context_switched' &&
+    e.from_chat_id === session.chat_id && e.to_chat_id === session.chat_id &&
+    e.app_id === app_id && e.workflow_name === workflow;
+  await expect.poll(() => events.filter(ack).length).toBe(1);
+  const index = events.findIndex(ack);
+  assert.ok(index > events.indexOf(request));
+  const replayed = () => events.slice(index + 1).filter(e =>
+    onSocket(e) && matches(e) && e.reason === 'client_resume').length;
+  stage = 'one scoped replay and one inactive review after Ask return';
+  const saved = page.getByRole('log').getByRole('region', {name: 'Inactive saved review', exact: true});
+  try {
+    await expect(saved).toHaveCount(1, {timeout: 10000});
+    await expect.poll(replayed).toBe(1);
+    await expect.poll(() => new URL(page.url()).searchParams.get('chat_id')).toBe(session.chat_id);
+  } finally {
+    console.log('Cold Ask return evidence', {
+      switches: switches().length, requested: request.replay_on_switch === true, replayed: replayed(),
+      saved: await saved.count(), actionable: await liveApprove(page).count(),
+      submissions: events.filter(e => e.type === 'user.input.submit').length, posts: decisions.get(page).length,
+    });
+  }
+  assert.equal(request.replay_on_switch, true);
+  assert.equal(switches().length, 1);
+  await expect(liveApprove(page)).toHaveCount(0);
+  return replayed;
+}
+
+async function retryAfterCrash(page, session, firstId, text) {
+  const events = frames.get(page);
+  const attempts = () => events.filter(e => e.type === 'user.input.submit');
+  const refused = () => events.filter(e => e.type === 'chat.error' && e.chat_id === session.chat_id &&
+    e.error_code === 'CHAT_LOCK_BUSY' && e.delivery_state === 'refused' && e.client_message_id === firstId);
+  await expect.poll(() => refused().length, {timeout: 20000}).toBe(1);
+  signal('crash-refused', {chat_id: session.chat_id});
+  const composer = page.locator('form textarea:visible');
+  const send = page.getByRole('button', {name: 'Send message', exact: true});
+  await expect(page.locator('aside[role="status"]').filter({hasText: 'Your message wasn’t sent.'})).toBeVisible();
+  await expect(composer).toHaveValue(text);
+  await expect(send).toBeEnabled();
+  await expect(liveApprove(page)).toHaveCount(0);
+  // The old owner cannot renew. Wait for its actual recorded expiry, not a UI timeout.
+  await expect.poll(() => existsSync(join(root, 'retry-ready')), {timeout: 75000}).toBe(true);
+  assert.equal(attempts().length, 1);
+  assert.equal(refused().length, 1);
+  assert.equal(events.filter(e => e.type === 'chat.input_ack').length, 0);
+  assert.equal(decisions.get(page).length, 1); // only the deliberate stale denial
+  await expect(composer).toHaveValue(text);
+  await expect(liveApprove(page)).toHaveCount(0);
+  await expect(send).toBeEnabled();
+  await send.click(); // The original draft must have survived.
+  await expect.poll(() => attempts().length).toBe(2);
+  const retry = attempts()[1];
+  assert.equal(retry.text, text);
+  assert.ok(retry.context.client_message_id);
+  assert.notEqual(retry.context.client_message_id, firstId);
+  console.log('Crash refusal retained the draft. One explicit retry sent after measured lease expiry.');
+  return retry.context.client_message_id;
 }
 
 const missingReviews = [];
@@ -266,8 +358,8 @@ try {
   await wait('seeded');
   const extraStarts = [];
   const sockets = new WeakMap();
-  async function openChat(client, target = session) {
-    const chat = base_url + '/chat/' + app_id + '/' + target.workflow_name + '?mode=workflow&chat_id=' + target.chat_id;
+  async function openChat(client, target = session, mode = 'workflow') {
+    const chat = base_url + '/chat/' + app_id + '/' + target.workflow_name + '?mode=' + mode + '&chat_id=' + target.chat_id;
     assert.equal(client.id, owner);
     const page = client.page;
     page.on('websocket', socket => {
@@ -391,6 +483,9 @@ try {
   assert.equal(decisions.get(bound).length, 0);
   await bound.close();
   console.log('Owned AgentGenerator binding, selection fingerprint and pending plan event verified.');
+  // Keep the pre-expiry window for the live socket and Mongo checks.
+  const crashPlan = scenario === 'crash' ? await signIn() : null;
+  const crashInline = scenario === 'crash' ? await signIn() : null;
   signal('restart-requested');
   stage = 'Studio process restart';
   await promisify(execFile)(environment.python, [launcher, 'restart-api', '--evidence-dir', root], {timeout: 155000});
@@ -433,7 +528,7 @@ try {
   assert.deepEqual(uncaught, []);
 
   stage = 'reopen the unanswered plan in a fresh authenticated context';
-  const planUser = await signIn();
+  const planUser = crashPlan ?? await signIn();
   observe(planUser.page, plan);
   const savedPlan = await openChat(planUser, plan);
   await inactive(savedPlan, 'plan', await panel(savedPlan), planTitle);
@@ -443,14 +538,29 @@ try {
   console.log('WorkflowPlanReview reopened inert. Stale event refused, binding and Mongo snapshot unchanged.');
 
   stage = 'reopen the unanswered inline review without triggering AG2';
-  const resumeUser = await signIn();
+  const resumeUser = crashInline ?? await signIn();
   observe(resumeUser.page, inline);
-  const resumed = await openChat(resumeUser, inline);
+  if (scenario === 'ask-return') {
+    stage = 'fresh authenticated Ask tab, no prior workflow transcript';
+    assert.equal(await resumeUser.page.evaluate(key =>
+      localStorage.getItem(key) === null && sessionStorage.getItem(key) === null,
+    'mozaiks.workflow_transcript_snapshot.' + inline.chat_id), true);
+  }
+  const resumed = await openChat(resumeUser, inline, scenario === 'ask-return' ? 'ask' : 'workflow');
+  let askReplays;
+  if (scenario === 'ask-return') {
+    stage = 'Ask joined the original authenticated workflow socket without starting a new chat';
+    askReplays = await returnFromColdAsk(resumed, inline, extraStarts);
+  }
   await inactive(resumed, 'inline', resumed.getByRole('log'), inlineTitle);
   assert.ok(sockets.has(resumed));
+  if (scenario === 'ask-return') assert.equal(askReplays(), 1);
   console.log('Stale inline event refused, original pending turn and Mongo snapshot unchanged.');
   stage = 'explicit composer resume of the durable turn';
-  const resumeId = await compose(resumed, 'Resume this checkpoint and request a fresh review.');
+  const text = 'Resume this checkpoint and request a fresh review.';
+  const firstId = await compose(resumed, text);
+  if (scenario === 'crash') stage = 'pre-expiry refusal, retained draft and explicit retry';
+  const resumeId = scenario === 'crash' ? await retryAfterCrash(resumed, inline, firstId, text) : firstId;
   const fresh = liveApprove(resumed);
   const refused = () => frames.get(resumed).some(e => e.type === 'chat.error'
     && e.error_code === 'CHAT_LOCK_BUSY' && e.chat_id === inline.chat_id
@@ -494,7 +604,15 @@ try {
   await expect.poll(() => frames.get(resumed).filter(e => e.type === 'chat.error' &&
     e.error_code === 'WORKFLOW_SESSION_TERMINAL' && e.delivery_state === 'refused' &&
     e.client_message_id === resumeId).length).toBe(1);
-  assert.equal(frames.get(resumed).filter(e => e.type === 'user.input.submit').length, 1);
+  assert.equal(frames.get(resumed).filter(e => e.type === 'user.input.submit').length, scenario === 'crash' ? 2 : 1);
+  if (scenario === 'crash') {
+    assert.equal(frames.get(resumed).filter(e => e.type === 'chat.error' &&
+      e.error_code === 'CHAT_LOCK_BUSY' && e.client_message_id === firstId).length, 1);
+  }
+  if (scenario === 'ask-return') {
+    assert.equal(askReplays(), 1);
+    assert.equal(frames.get(resumed).filter(e => e.type === 'chat.switch_workflow').length, 1);
+  }
   await expect(liveApprove(resumed)).toHaveCount(0);
   assert.deepEqual(extraStarts, []);
   assert.deepEqual(uncaught, []);

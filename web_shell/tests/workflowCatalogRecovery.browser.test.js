@@ -61,6 +61,97 @@ async function chatBundle(configureApi, duringCommit = false) {
   return bundle.outputFiles.find(file => file.path.endsWith('.js')).text;
 }
 
+test('a fresh Ask link keeps its workflow chat through late discovery and validation retry', async t => {
+  const script = await chatBundle();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const [failAt, name] of ['verified link', 'initial lookup failed', 'socket lookup failed'].entries()) {
+    await t.test(name, async t => {
+      const page = await browser.newPage();
+      let release;
+      const catalog = new Promise(resolve => { release = resolve; });
+      t.after(async () => { release(); await page.close(); });
+      const starts = [], sockets = [], entered = [], unexpected = [], lookups = [];
+      let recovered = false;
+      page.on('pageerror', error => unexpected.push(error.name));
+      await page.route('**/*', async route => {
+        const request = route.request();
+        const {pathname} = new URL(request.url());
+        if (request.isNavigationRequest()) {
+          return route.fulfill({contentType:'text/html', body:'<!doctype html><main></main>'});
+        }
+        if (pathname === '/api/workflows') {
+          await catalog;
+          return route.fulfill({json:{workflows:[{name:'Study', startup_mode:'AgentDriven'}]}});
+        }
+        if (pathname === '/api/general_chats/transcript/sample/ask1') {
+          return route.fulfill({json:{chat_id:'ask1',messages:[]}});
+        }
+        if (pathname.startsWith('/api/chats/exists/')) {
+          lookups.push(pathname);
+          if (failAt && lookups.length >= failAt) {
+            if (!await page.evaluate(() => window.reconnectClicked === true)) return route.fulfill({status:503});
+            recovered = true;
+          }
+          return route.fulfill({json:{exists:pathname === '/api/chats/exists/sample/Study/saved-study'}});
+        }
+        if (request.method() === 'POST' && pathname.endsWith('/start')) starts.push(pathname);
+        return route.fulfill({json:{}});
+      });
+      await page.routeWebSocket('**/ws/**', socket => {
+        const url = new URL(socket.url());
+        sockets.push([url.pathname, url.searchParams.get('transport_purpose')]);
+        socket.onMessage(raw => {
+          const frame = JSON.parse(raw);
+          if (frame.type === 'chat.enter_general_mode') {
+            entered.push(frame.chat_id);
+            socket.send(JSON.stringify({type:'chat.mode_changed', data:{mode:'general', general_chat_id:'ask1'}}));
+          }
+          if (['chat.switch_workflow', 'user.input.submit'].includes(frame.type)) unexpected.push(frame.type);
+        });
+        socket.send(JSON.stringify({type:'chat_meta', data:{
+          app_id:'sample', user_id:'owner', chat_id:'saved-study', workflow_name:'Study', chat_exists:true,
+        }}));
+      });
+      const link = 'http://catalog.test/chat/sample/Study?mode=ask&chat_id=saved-study';
+      await page.goto(link);
+      await page.addScriptTag({type:'module', content:script});
+      const toggle = page.locator('button[aria-label="Switch to Workflow"]:visible').first();
+      const composer = page.locator('form textarea:visible');
+      const send = page.getByRole('button', {name:'Send message', exact:true});
+      await expect(toggle).toBeDisabled();
+      assert.equal(page.url(), link);
+      const failed = failAt && page.waitForResponse(r => r.url().includes('/api/chats/exists/') && r.status() === 503);
+      release();
+      if (failAt) {
+        await (await failed).finished();
+        await expect(toggle).toBeDisabled();
+        await composer.fill('Unsent question');
+        await expect(send).toBeDisabled();
+        await composer.press('Enter');
+        await expect(composer).toHaveValue('Unsent question');
+        assert.deepEqual([starts, sockets, unexpected], [[], [], []]);
+        const reconnect = page.getByRole('button', {name:'Reconnect', exact:true});
+        await reconnect.evaluate(button => button.addEventListener('click', () => {
+          window.reconnectClicked = true;
+        }, {capture:true, once:true}));
+        await reconnect.click();
+      }
+      await expect.poll(() => unexpected[0] || starts[0] || entered).toEqual(['saved-study']);
+      await expect(toggle).toBeEnabled();
+      assert.equal(recovered, Boolean(failAt));
+      // Wait for the client to bind the General session before composing in that scope.
+      await expect.poll(() => page.evaluate(() => localStorage.getItem('mozaiks.active_general_chat_id'))).toBe('ask1');
+      await composer.fill('Ask about this study');
+      await expect(send).toBeEnabled();
+      assert.equal(page.url(), link);
+      assert.equal(lookups[0], '/api/chats/exists/sample/Study/saved-study');
+      assert.deepEqual(sockets, [['/ws/Study/sample/saved-study/owner', null]]);
+      assert.deepEqual([starts, unexpected], [[], []]);
+    });
+  }
+});
+
 test('a saved workflow opens after catalog discovery recovers', async t => {
   const script = await chatBundle();
   const browser = await chromium.launch();

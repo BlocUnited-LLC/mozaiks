@@ -208,6 +208,8 @@ const ChatPage = () => {
 
   const appId = pathAppId || queryAppId;
   const urlWorkflowName = pathWorkflowName || queryWorkflowName;
+  const linkedAskChat = queryMode === 'ask' && Boolean(queryChatId && urlWorkflowName)
+    && !queryFreshStart && !queryDeferStart && !queryForceAsk && !queryGeneralChatId;
   const {
     user,
     api,
@@ -4282,6 +4284,16 @@ const ChatPage = () => {
             chatId: candidateChatId,
             workflowCandidates: candidateWorkflowCandidates,
           });
+          if (linkedAskChat) {
+            if (navigationChatIdRef.current !== candidateChatId || currentChatIdRef.current
+              || reviewOwnerRef.current.app_id !== currentAppId || reviewOwnerRef.current.user_id !== currentUserId) return;
+            // A linked Ask session must never substitute another chat on lookup failure.
+            if (!resolution.workflowName || resolution.validationIncomplete) {
+              setConnectionStatus('error');
+              setLoading(false);
+              return;
+            }
+          }
           let resolvedCandidateWorkflow = resolution.workflowName;
           let candidateExists = Boolean(resolvedCandidateWorkflow);
 
@@ -4304,6 +4316,10 @@ const ChatPage = () => {
           setChatExists(candidateExists === true ? true : null);
 
           if (askCarrierMode) {
+            if (linkedAskChat) {
+              validatedChatIdRef.current = candidateChatId;
+              setActiveChatId(candidateChatId);
+            }
             setCurrentWorkflowName(resolvedCandidateWorkflow);
             setConversationMode('ask');
             setConnectionInitialized(false);
@@ -4394,7 +4410,7 @@ const ChatPage = () => {
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeWorkflowName, api, workflowConfigLoaded, currentChatId, currentWorkflowName, currentAppId, currentUserId, activeChatId, queryChatId, queryDeferStart, queryForceAsk, queryFreshStart, queryMode, conversationMode, resolveKnownWorkflowName, consumeNavigationQueryParams, rememberWorkflowChatSession, urlWorkflowName, workflowConfig]);
+  }, [activeWorkflowName, api, workflowConfigLoaded, currentChatId, currentWorkflowName, currentAppId, currentUserId, activeChatId, linkedAskChat, connectionRetryNonce, queryChatId, queryDeferStart, queryForceAsk, queryFreshStart, queryMode, conversationMode, resolveKnownWorkflowName, consumeNavigationQueryParams, rememberWorkflowChatSession, urlWorkflowName, workflowConfig]);
 
   // Ensure resumed workflow chats always keep a canonical URL session context.
   // This prevents ambiguous reconnect behavior when the page was loaded with only ?workflow=...
@@ -4901,6 +4917,12 @@ const ChatPage = () => {
         return resolvedConnectionWorkflow;
       }
 
+      if (linkedAskChat) {
+        // Keep the original target for Reconnect if the socket lookup no longer confirms it.
+        setConnectionStatus('error');
+        setLoading(false);
+        return null;
+      }
       if (resolution.sawMissingWorkflow && !resolution.validationIncomplete) {
         clearMissingConnectionChat(currentChatId, workflowCandidates);
         return null;
@@ -4999,16 +5021,16 @@ const ChatPage = () => {
       // Reset the in-progress flag when component unmounts
       connectionInProgressRef.current = false;
     };
-  }, [activeChatId, api, chatNavigationPending, consumeNavigationQueryParams, currentAppId, currentUserId, workflowConfigLoaded, currentChatId, urlWorkflowName, currentWorkflowName, activeWorkflowName, rememberWorkflowChatSession, resolveKnownWorkflowName, connectionRetryNonce, location.search, replaceWorkflowRoute, setActiveChatId, setActiveWorkflowName, setCurrentChatId, setCurrentWorkflowName, setMessagesWithLogging, workflowConfig]);
+  }, [activeChatId, api, chatNavigationPending, linkedAskChat, consumeNavigationQueryParams, currentAppId, currentUserId, workflowConfigLoaded, currentChatId, urlWorkflowName, currentWorkflowName, activeWorkflowName, rememberWorkflowChatSession, resolveKnownWorkflowName, connectionRetryNonce, location.search, replaceWorkflowRoute, setActiveChatId, setActiveWorkflowName, setCurrentChatId, setCurrentWorkflowName, setMessagesWithLogging, workflowConfig]);
 
   // Retry connection function
   const retryConnection = useCallback(() => {
     if (!workflowConfigLoaded) {
       void workflowConfig.fetchWorkflowConfigs();
-    } else if (currentChatId) {
+    } else if (currentChatId || linkedAskChat) {
       setConnectionRetryNonce(value => value + 1);
     }
-  }, [currentChatId, workflowConfigLoaded]);
+  }, [currentChatId, linkedAskChat, workflowConfigLoaded]);
 
   // Subscribe to DynamicUIHandler updates and insert tool_call render events into chat messages
   useEffect(() => {
@@ -5754,7 +5776,7 @@ const ChatPage = () => {
     ensureWorkflowMode,
     resumeWorkflowSession,
     handleSelectWorkflowSession,
-    handleConversationModeChange,
+    handleConversationModeChange: changeConversationMode,
   } = useConversationModeController({
     artifactRevisionRef,
     currentChatIdRef,
@@ -5828,6 +5850,13 @@ const ChatPage = () => {
     applySessionRouterState,
   });
 
+  const waitingForLinkedAsk = linkedAskChat && (currentChatId !== queryChatId
+    || connectionStatus !== 'connected' || wsRef.current?.chatId !== queryChatId);
+  const handleConversationModeChange = useCallback(mode => {
+    if (mode === 'workflow' && waitingForLinkedAsk) return;
+    return changeConversationMode(mode);
+  }, [changeConversationMode, waitingForLinkedAsk]);
+
   useChatStartupEffects({
     artifactRevisionRef,
     api,
@@ -5837,6 +5866,7 @@ const ChatPage = () => {
     refreshGeneralSessions,
     refreshWorkflowSessions,
     conversationBootstrapRef,
+    linkedAskChat,
     queryMode,
     queryGeneralChatId,
     navigationLoading,
@@ -6287,7 +6317,7 @@ const ChatPage = () => {
       onComposerChange={changeDraft}
       rejectedDraft={recoveredWorkflowDraft}
       sendDisabled={workflowSendDisabled}
-      waitingForConnection={waitingForWorkflowSocket}
+      waitingForConnection={waitingForWorkflowSocket || waitingForLinkedAsk}
       structuredOutputs={getWorkflow(currentWorkflowName)?.structuredOutputs || {}}
       startupMode={workflowConfig?.getWorkflowConfig(currentWorkflowName)?.startup_mode}
       onRetry={retryConnection}
@@ -6529,14 +6559,14 @@ const ChatPage = () => {
         onComposerChange={changeDraft}
         rejectedDraft={recoveredWorkflowDraft}
         sendDisabled={workflowSendDisabled}
-        waitingForConnection={waitingForWorkflowSocket}
+        waitingForConnection={waitingForWorkflowSocket || waitingForLinkedAsk}
         structuredOutputs={getWorkflow(currentWorkflowName)?.structuredOutputs || {}}
         startupMode={uiStartupMode}
         onRetry={retryConnection}
         onBrandClick={undefined}
         conversationMode={conversationMode}
         onConversationModeChange={handleConversationModeChange}
-        modeTogglePending={modeChangePending}
+        modeTogglePending={modeChangePending || waitingForLinkedAsk}
         onStartGeneralChat={handleStartGeneralChat}
         generalChatSummary={generalChatSummary}
         isOnChatPage={isChatPageSurface}

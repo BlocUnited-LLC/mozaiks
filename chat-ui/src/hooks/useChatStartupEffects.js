@@ -30,6 +30,7 @@ export function useChatStartupEffects({
   refreshGeneralSessions,
   refreshWorkflowSessions,
   conversationBootstrapRef,
+  linkedAskChat,
   queryMode,
   queryGeneralChatId = null,
   navigationLoading,
@@ -112,7 +113,11 @@ export function useChatStartupEffects({
 
     if (queryMode === 'ask') {
       setConversationMode('ask');
-      consumeNavigationQueryParams(['mode', 'resume', 'chat_id', 'force_ask', 'general_chat_id', 'generalChatId']);
+      // Preserve both parts of an explicit workflow link during catalog discovery.
+      // Removing mode alone would let route resume switch out of Ask.
+      if (!linkedAskChat) {
+        consumeNavigationQueryParams(['mode', 'resume', 'chat_id', 'force_ask', 'general_chat_id', 'generalChatId']);
+      }
       if (queryGeneralChatId) {
         setActiveGeneralChatId?.(queryGeneralChatId);
         generalHydrationPendingRef.current = true;
@@ -270,6 +275,7 @@ export function useChatStartupEffects({
     configuredStartupMode,
     consumeNavigationQueryParams,
     conversationBootstrapRef,
+    linkedAskChat,
     conversationMode,
     currentChatId,
     artifactRevisionRef,
