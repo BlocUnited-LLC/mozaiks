@@ -283,3 +283,72 @@ async def test_websocket_owner_can_answer_server_selected_active_chat(harness, m
 
     assert harness.transport.pending_tool_call_responses[("chat-owner", "evt-owned")].result() == {"action": "approve"}
     assert websocket.send_json.await_args.args[0]["data"]["status"] == "accepted"
+
+
+@pytest.mark.parametrize("display", ["inline", "artifact"])
+@pytest.mark.parametrize("failure", ["write_error", "no_match", "unacknowledged"])
+async def test_review_requires_durable_acceptance_before_release(harness, monkeypatch, display, failure):
+    from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceManager
+
+    _pending(harness)
+    t = harness.transport
+    key = ("chat-owner", "evt-owned")
+    t._ui_tool_metadata[key]["display"] = display
+    original = deepcopy(t._ui_tool_metadata)
+    del t._finalize_tool_call_response  # Exercise the real mixin through the owner-bound route.
+    t.connections[key[0]] = {"app_id": "app-owner"}
+    effects = []
+    t.send_event_to_ui = AsyncMock(side_effect=lambda *a, **k: effects.append("dismiss"))
+    t._derived_context_managers[key[0]] = SimpleNamespace(
+        apply_tool_call_response=lambda **kw: effects.append("trigger"),
+    )
+    waiter = t.pending_tool_call_responses[key]
+    pm = AG2PersistenceManager()
+    collection = await t._get_or_create_persistence_manager()._coll()
+    monkeypatch.setattr(pm, "_coll", AsyncMock(return_value=collection))
+    t._get_or_create_persistence_manager.return_value = pm
+    entered, release = asyncio.Event(), asyncio.Event()
+    path = f"workflow_ui_state.tool_calls.{pm._workflow_tool_call_storage_key(key[1])}"
+
+    async def write(query, update):
+        assert query["_id"] == key[0] and query["app_id"] == "app-owner"
+        assert query[f"{path}.tool_call_id"] == key[1]
+        assert query[f"{path}.tool_call_status"] == "pending"
+        assert query[f"{path}.awaiting_response"] and query[f"{path}.tool_call_completed"] is False
+        assert not waiter.done() and effects == []
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+            if failure == "write_error":
+                raise RuntimeError("simulated outage")
+            if failure == "unacknowledged":
+                return SimpleNamespace(acknowledged=False)
+            return SimpleNamespace(acknowledged=True, matched_count=0, modified_count=0)
+        effects.append("saved")
+        return SimpleNamespace(acknowledged=True, matched_count=1, modified_count=1)
+
+    collection.update_one = AsyncMock(side_effect=write)
+    first = asyncio.create_task(_http(harness))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    observed = asyncio.Event()
+    submit = t.submit_tool_call_response
+
+    async def observe_duplicate(*args, **kwargs):
+        observed.set()
+        return await submit(*args, **kwargs)
+
+    monkeypatch.setattr(t, "submit_tool_call_response", observe_duplicate)
+    duplicate = asyncio.create_task(_http(harness))
+    await asyncio.wait_for(observed.wait(), timeout=2)
+    assert not duplicate.done() and not waiter.done() and not effects
+    release.set()
+    replies = await asyncio.wait_for(asyncio.gather(first, duplicate), timeout=2)
+    assert [r.status_code for r in replies] == [503, 503]
+    assert t._ui_tool_metadata == original and not waiter.done()
+    assert not t._buffered_tool_call_responses and not t._is_tool_call_response_resolved(key)
+    assert not effects and collection.update_one.await_count == 1
+    assert (await _http(harness)).status_code == 200
+    assert waiter.result() == {"action": "approve"}
+    assert (await _http(harness)).status_code == 200
+    assert effects == ["saved", "trigger"] + (["dismiss"] if display == "artifact" else [])
+    assert collection.update_one.await_count == 2

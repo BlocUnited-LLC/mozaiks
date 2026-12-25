@@ -23,6 +23,10 @@ class _FakeTransport(UIToolsMixin):
         self._derived_context_managers = {}
         self.connections = {}
         self.sent_events = []
+        self._get_or_create_persistence_manager = Mock(
+            return_value=SimpleNamespace(update_tool_call_state=AsyncMock(return_value=True)),
+        )
+        self._resolve_chat_context = AsyncMock(return_value=("app", "DesignDocs"))
 
     @classmethod
     async def get_instance(cls):
@@ -193,6 +197,7 @@ async def test_response_state_is_saved_before_waiter_resumes_even_during_registr
         assert kwargs["app_id"] == "app" and kwargs["chat_id"] == "chat"
         entered.set()
         await release.wait()
+        return True
 
     pm = SimpleNamespace(update_tool_call_state=AsyncMock(side_effect=persist))
     transport._get_or_create_persistence_manager = Mock(return_value=pm)
@@ -206,10 +211,13 @@ async def test_response_state_is_saved_before_waiter_resumes_even_during_registr
     if early:
         transport.pending_tool_call_responses[("chat", "review")] = future
     assert not future.done()
-    assert await transport.submit_tool_call_response("review", response) is True
+    other = asyncio.create_task(transport.submit_tool_call_response("review", response))
+    await asyncio.sleep(0)
+    assert not other.done()
     pm.update_tool_call_state.assert_awaited_once()
     release.set()
     assert await task is True
+    assert await asyncio.wait_for(other, timeout=2) is True
     assert future.result() == response
     assert not transport._buffered_tool_call_responses
 
@@ -227,6 +235,7 @@ async def test_cancelled_submission_finishes_original_decision_before_releasing_
         entered.set()
         await release.wait()
         saved.append(kwargs)
+        return True
 
     pm = SimpleNamespace(update_tool_call_state=AsyncMock(side_effect=persist))
     transport._get_or_create_persistence_manager = Mock(return_value=pm)
@@ -242,14 +251,17 @@ async def test_cancelled_submission_finishes_original_decision_before_releasing_
         await submission
 
     assert len(transport._tool_call_response_tasks) == 1
-    finalization = next(iter(transport._tool_call_response_tasks))
+    finalization = next(iter(transport._tool_call_response_tasks.values()))
     assert not finalization.done() and not future.done() and not saved
-    assert await transport.submit_tool_call_response("review", {"approved": False}) is True
+    other = asyncio.create_task(transport.submit_tool_call_response("review", {"approved": False}))
+    await asyncio.sleep(0)
+    assert not other.done()
     pm.update_tool_call_state.assert_awaited_once()
     if waiter_registration == "during":
         transport.pending_tool_call_responses[("chat", "review")] = future
     release.set()
     assert await asyncio.wait_for(finalization, timeout=2) is True
+    assert await asyncio.wait_for(other, timeout=2) is True
     assert saved[0]["status"] == "responded"
     if waiter_registration == "after":
         assert await _FakeTransport.wait_for_tool_call_response("review", timeout=0.1, chat_id="chat") == response
