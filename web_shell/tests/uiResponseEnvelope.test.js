@@ -934,6 +934,138 @@ for (const content of ['', 'Review the updated design.']) {
   });
 }
 
+test('only a matching live socket can restore a pending inline review from a replay boundary', async () => {
+  const source = await fs.readFile(path.resolve(shell, '../chat-ui/src/components/chat/inlineSurfaces.js'), 'utf8');
+  const restoreInlineReviews = vm.runInNewContext(source.replace(/^import .*;$/gm, '')
+    .replaceAll('export function ', 'function ') + '\nrestoreInlineReviews;');
+  const start = chatPage.indexOf('          onMessage: (data) => {', chatPage.indexOf('connection = api.createWebSocketConnection('));
+  const callback = chatPage.slice(start, chatPage.indexOf('          onError:', start));
+  const connection = {chatId:'original'};
+  const wsRef = {current:connection};
+  const currentChatIdRef = {current:connection.chatId};
+  const reviewOwnerRef = {current:{app_id:'app',user_id:'owner'}};
+  const currentWorkflowNameRef = {current:'DesignDocs'};
+  const conversationModeRef = {current:'workflow'};
+  const pending = [];
+  const {onMessage} = vm.runInNewContext('({' + callback + '})', {
+    connection, wsRef, currentChatIdRef, currentWorkflowNameRef, reviewOwnerRef, conversationModeRef,
+    currentAppId:'app', currentUserId:'owner', workflowName:'DesignDocs', restoreInlineReviews,
+    handleIncomingRef:{current:null}, setMessagesWithLogging:fn=>pending.push(fn),
+  });
+  const tool = {...reviewMessage('old').toolCall, awaiting_response:true, response_available:false,
+    tool_call_status:'pending', tool_call_completed:false};
+  const entry = value => ({role:'assistant', metadata:{tool_call:value}});
+  const boundary = (...events) => ({type:'chat.resume_boundary',data:{chat_id:'original',ag2_resume:{events}}});
+  const frame = boundary(entry(tool),entry(tool));
+  let rows = [];
+  const flush = () => { while (pending.length) rows = pending.shift()(rows); };
+  const send = packet => { onMessage(packet); flush(); };
+  send({...frame,type:'chat.text'});
+  send({...frame,chat_id:'other'});
+  send(boundary({content:JSON.stringify(entry(tool))}, {...entry(tool),role:'user'},
+    ...[{app_id:'other'}, {user_id:'other'}, {chat_id:'other'}, {workflow_name:'other'},
+      {tool_call_id:''}, {display:'artifact'}, {awaiting_response:false}, {tool_call_status:'cancelled'},
+      {payload:{interaction_type:'ui_surface'}}].map(value=>entry({...tool,...value}))));
+  onMessage(frame);
+  wsRef.current = {chatId:'original'};
+  flush();
+  send(frame);
+  wsRef.current = connection;
+  for (const [ref, stale] of [[currentChatIdRef,'other'],[currentWorkflowNameRef,'other'],
+    [reviewOwnerRef,{app_id:'app',user_id:'other'}],[conversationModeRef,'ask']]) {
+    const active = ref.current;
+    onMessage(frame);
+    ref.current = stale;
+    flush();
+    ref.current = active;
+  }
+  assert.equal(rows.length,0);
+  send(frame);
+  send(frame);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].toolCall.response_available,false);
+  assert.equal(rows[0].toolCall.tool_call_id,'old');
+  const fresh = {...tool,...reviewMessage('fresh').toolCall,response_available:true};
+  send(boundary(entry(fresh)));
+  assert.equal(rows.length,2);
+  assert.equal(rows[1].toolCall.response_available,true);
+  const live = rows[1];
+  live.toolCall.onResponse = () => {};
+  send(boundary(entry(fresh)));
+  assert.equal(rows[1],live);
+  send(boundary(entry({...fresh,response_available:undefined})));
+  assert.equal(rows[1].toolCall.response_available,false);
+  assert.equal(rows[1].toolCall.onResponse,null);
+  send(boundary(entry({...tool,tool_call_completed:true,tool_call_status:'responded'})));
+  send(boundary(entry({...tool,response_available:true})));
+  assert.equal(rows.length,2);
+  assert.equal(rows[0].tool_call_completed,true);
+  assert.equal(transcript.mergeWorkflowTranscriptMessages(rows,[reviewMessage('old')])[0].tool_call_completed,true);
+});
+
+test('a chat-only snapshot cannot restore actionable inline approvals', async () => {
+  const source = await fs.readFile(path.resolve(shell, '../chat-ui/src/session/chatSessionStorage.js'), 'utf8');
+  const read = vm.runInNewContext(source.slice(source.indexOf('export const readStoredWorkflowTranscriptSnapshot'),
+    source.indexOf('export const writeStoredWorkflowTranscriptSnapshot')).replace('export ', '') +
+    '\nreadStoredWorkflowTranscriptSnapshot;', {
+      readJsonValue:()=>({messages:[reviewMessage('pending'),reviewMessage('done','',true),{content:'other'}]}),
+      getWorkflowTranscriptSnapshotKey:id=>id, logChatPersistence:()=>{}, summarizeWorkflowTranscriptSnapshot:()=>{},
+    });
+  const {messages} = read('chat');
+  assert.equal(messages.length,2);
+  assert.equal(messages[0].toolCall.tool_call_id,'done');
+  assert.equal(messages[1].content,'other');
+});
+
+test('Ask requests one server replay for an inline review missing from the selected chat cache', async () => {
+  const storage = await fs.readFile(path.resolve(shell, '../chat-ui/src/session/chatSessionStorage.js'), 'utf8');
+  const controller = await fs.readFile(path.resolve(shell, '../chat-ui/src/hooks/useConversationModeController.js'), 'utf8');
+  const source = storage.slice(storage.indexOf('export const readStoredWorkflowTranscriptSnapshot'),
+    storage.indexOf('export const writeStoredWorkflowTranscriptSnapshot')).replace('export ', '')
+    + controller.slice(controller.indexOf('const scoreWorkflowTranscriptMessages ='), controller.indexOf('const filterArtifactPanelMessages ='))
+    + controller.slice(controller.indexOf('  const resumeWorkflowSession ='), controller.indexOf('  const handleSelectWorkflowSession ='));
+  const empty = () => {};
+  const row = reviewMessage('pending');
+  const text = {content:'prior turn'};
+  for (const [name, memory, saved, replay, current = 'chat', sent = true] of [
+    ['cold', [], {}, true],
+    ['only text', [text], {}, true],
+    ['other event', [reviewMessage('previous')], {}, true],
+    ['other chat in memory', [row], {}, true, 'elsewhere'],
+    ['warm', [row], {}, false],
+    ['unrelated snapshot', [], {chatId:'elsewhere'}, false],
+    ['wrong workflow', [], {workflowName:'other'}, false],
+    ['completed', [], {messages:[reviewMessage('pending','',true)]}, false],
+    ['disconnected', [], {}, true, 'chat', false],
+  ]) {
+    const policy = {current:{suppressHistoryReplay:true}}, handled = {current:null};
+    const pending = {current:false}, switches = [], visible = [];
+    const currentChatIdRef = {current};
+    const resume = vm.runInNewContext(source + '\nresumeWorkflowSession;', {
+      readJsonValue:()=>({chatId:'chat',workflowName:'DesignDocs',messages:[row,text],...saved}),
+      getWorkflowTranscriptSnapshotKey:id=>id, logChatPersistence:empty, summarizeWorkflowTranscriptSnapshot:empty,
+      summarizeWorkflowMessages:rows=>({total:rows.length,uiMessageCount:rows.filter(m=>m.toolCall).length}),
+      useCallback:fn=>fn, currentChatIdRef, currentWorkflowName:'DesignDocs', currentWorkflowNameRef:{current:'DesignDocs'},
+      workflowMessagesSharedRef:{current:memory}, workflowMessagesCacheRef:{current:[]},
+      generalMessagesCacheRef:{current:[]}, messagesRef:{current:[]}, workflowReplayPendingRef:pending,
+      workflowConnectReplayPolicyRef:policy, queryResumeHandledRef:handled, artifactRevisionRef:{current:0},
+      sanitizeVisibleWorkflowMessages:rows=>rows, setMessagesWithLogging:rows=>visible.push(...rows),
+      sendWsMessage:event=>{switches.push(event);return sent;}, setCurrentChatId:id=>{currentChatIdRef.current=id;},
+      rememberWorkflowChat:empty, setActiveChatId:empty, setCurrentWorkflowName:empty, setActiveWorkflowName:empty,
+      setConversationMode:empty, restoreStoredArtifactForChat:null, hydrateServerArtifactForChat:null,
+    });
+    assert.equal(resume('chat','DesignDocs',{replayOnSwitch:false}),sent,name);
+    assert.equal(switches.length,1,name);
+    assert.equal(switches[0].chat_id,'chat',name);
+    assert.equal(switches[0].replay_on_switch,replay,name);
+    assert.equal(Boolean(policy.current?.suppressHistoryReplay),!replay,name);
+    assert.equal(handled.current,sent ? 'chat:DesignDocs' : null,name);
+    assert.equal(pending.current,sent && replay,name);
+    if (name === 'warm') assert.equal(visible[0],row);
+    else assert.ok(!visible.includes(row),name);
+  }
+});
+
 test('same-event transcript replay still updates one card and preserves its message identity', () => {
   const initial = reviewMessage('same');
   const replay = {...reviewMessage('same','',true),id:'replayed-message'};

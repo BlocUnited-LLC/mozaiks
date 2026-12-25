@@ -160,6 +160,61 @@ export function projectSavedArtifact(lastArtifact, workflowName) {
   return {cachedArtifact, restoredArtifactMessage};
 }
 
+// Replay sends history-attached tools in the boundary instead of sending a
+// second tool event. Only the authenticated server can confirm a live waiter.
+export function restoreInlineReviews(rows, frame, scope) {
+  const data = frame?.data;
+  const replay = data?.ag2_resume;
+  if (frame?.type !== 'chat.resume_boundary' || !Array.isArray(replay?.events)
+    || (data.chat_id ?? frame.chat_id) !== scope.chat_id) return rows;
+
+  const matches = part => ['app_id', 'user_id', 'chat_id', 'workflow_name'].every(
+    key => scope[key] && (part?.[key] == null || part[key] === scope[key]),
+  );
+  if (![frame, data, replay].every(matches)) return rows;
+
+  for (const event of replay.events) {
+    const meta = event?.metadata;
+    const tool = meta?.tool_call;
+    const id = tool?.tool_call_id;
+    if (typeof id !== 'string' || !id.trim() || tool.display !== 'inline'
+      || tool.workflow_name !== scope.workflow_name || tool.data != null
+      || !tool.payload || typeof tool.payload !== 'object' || Array.isArray(tool.payload)
+      || (tool.component_type !== 'ApprovalCard' && tool.payload.workflow_primitive !== 'approval_card')
+      || ![event, meta, tool, tool.payload].every(matches)
+      || event.role !== 'assistant' || meta.source === 'general_agent' || meta.source === 'workflow_user'
+      || meta.hideInTranscript || ['hidden', 'trace'].includes(meta.ui_visibility)) continue;
+
+    const prior = rows.find(row => row.toolCall?.tool_call_id === id);
+    if (prior && (prior.tool_call_completed || prior.toolCall.workflow_name !== scope.workflow_name
+      || prior.toolCall.payload?.review_id !== tool.payload.review_id)) continue;
+    if (tool.tool_call_completed === true) {
+      if (prior) rows = rows.map(row => row === prior
+        ? {...row, tool_call_completed: true, tool_call_status: tool.tool_call_status} : row);
+      continue;
+    }
+    if (tool.tool_call_status !== 'pending' || tool.tool_call_completed !== false
+      || tool.awaiting_response !== true || tool.payload.interaction_type === 'ui_surface'
+      || tool.interaction_type === 'ui_surface') continue;
+
+    const available = savedResponseAvailability(tool);
+    if (prior) {
+      // Keep edits and callbacks on a live card. Revoke stale actions.
+      if (available && prior.toolCall.response_available !== false) continue;
+      rows = rows.map(row => row === prior ? {...row, toolCall: {
+        ...row.toolCall, response_available: available, ...(!available && {onResponse: null}),
+      }} : row);
+      continue;
+    }
+    const card = buildInlineToolCallMessageFromEvent(tool, scope.workflow_name);
+    if (!card) continue;
+    card.content = ''; // Preserve the existing transcript text exactly once.
+    card.toolCall.response_available = available;
+    rows = upsertInlineToolCallMessage(rows, card);
+  }
+  return rows;
+}
+
 export function upsertInlineToolCallMessage(messageList, inlineMessage) {
   if (!inlineMessage) {
     return Array.isArray(messageList) ? messageList : [];
