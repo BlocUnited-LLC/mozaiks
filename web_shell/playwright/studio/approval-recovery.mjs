@@ -123,6 +123,12 @@ function observe(page, session) {
         events.push({type: 'chat_meta', same});
       }
       if ((chat_id && chat_id !== session.chat_id) || (data?.chat_id && data.chat_id !== session.chat_id)) return;
+      if (type === 'chat.resume_boundary' && data?.chat_id === session.chat_id) {
+        for (const event of data.ag2_resume?.events || []) {
+          const tool = event.metadata?.tool_call;
+          if (tool) events.push({...tool, type: 'boundary.tool_call'});
+        }
+      }
       if (((type === 'chat.text' && data?.replay) || type === 'chat.stream_end') && data?.metadata?.tool_call)
         events.push({...data.metadata.tool_call, type: 'history.tool_call'});
       if (['chat.run_complete', 'chat.awaiting_reply', 'chat.tool_call', 'chat.error', 'chat.input_ack'].includes(type))
@@ -193,6 +199,11 @@ async function inactive(page, key, region, title) {
       ['chat.tool_call', 'history.tool_call'].includes(e.type));
     await expect.poll(() => matched().length, {timeout: 20000}).toBeGreaterThan(0);
     assert.ok(matched().every(e => e.response_available === false && e.component_type === 'ApprovalCard'));
+    const attached = () => frames.get(page).filter(e => e.type === 'boundary.tool_call'
+      && e.tool_call_id === state.tool_call_id);
+    await expect.poll(() => attached().length).toBeGreaterThan(0);
+    assert.ok(attached().every(e => e.response_available === false && e.tool_call_status === 'pending'
+      && e.component_type === 'ApprovalCard' && e.workflow_name === workflow && e.display === 'inline'));
     console.log('Matched original inactive inline event on its socket:', matched().map(e => e.type));
   }
   const saved = region.getByRole('region', {name: 'Inactive saved review', exact: true});
@@ -441,7 +452,16 @@ try {
   stage = 'explicit composer resume of the durable turn';
   const resumeId = await compose(resumed, 'Resume this checkpoint and request a fresh review.');
   const fresh = liveApprove(resumed);
-  await expect(fresh).toHaveCount(1, {timeout: 20000});
+  const refused = () => frames.get(resumed).some(e => e.type === 'chat.error'
+    && e.error_code === 'CHAT_LOCK_BUSY' && e.chat_id === inline.chat_id
+    && e.delivery_state === 'refused' && e.client_message_id === resumeId);
+  await expect.poll(async () => refused() || await fresh.count() === 1, {timeout: 20000}).toBe(true);
+  if (refused()) {
+    signal('lock-refused', {chat_id: inline.chat_id});
+    await wait('lease-refused.json');
+    assert.fail('The resumed input was refused with CHAT_LOCK_BUSY');
+  }
+  await expect(fresh).toHaveCount(1);
   await expect(fresh).toBeEnabled();
   await expect(fresh.locator('xpath=ancestor::section[1]').locator('h2')).toHaveText(inlineTitle);
   signal('fresh-visible');

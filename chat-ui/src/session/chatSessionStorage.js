@@ -292,6 +292,15 @@ const clearStoredArtifactWorkspaceSnapshot = (chatId) => {
 export const readStoredWorkflowTranscriptSnapshot = (chatId) => {
   if (!chatId) return null;
   const snapshot = readJsonValue(getWorkflowTranscriptSnapshotKey(chatId));
+  // This cache is keyed by chat alone. Only the authenticated workflow
+  // socket can restore a pending review, including an inactive saved card.
+  if (Array.isArray(snapshot?.messages)) {
+    snapshot.messages = snapshot.messages.filter(message => {
+      const tool = message?.toolCall;
+      return !tool || message.tool_call_completed || tool.display !== 'inline'
+        || (tool.component_type !== 'ApprovalCard' && tool.payload?.workflow_primitive !== 'approval_card');
+    });
+  }
   logChatPersistence('read_workflow_transcript_snapshot', {
     chatId: String(chatId),
     found: Boolean(snapshot),

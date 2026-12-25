@@ -254,7 +254,12 @@ async def resume_inline(root, pm, transport, session, before):
     chat, app = session["chat_id"], session["app_id"]
     scope = {"chat_id": chat, "app_id": app}
     earlier = before["state"]
-    await wait_for(root / "fresh-visible")
+    while not (root / "fresh-visible").exists():
+        if (root / "lock-refused").exists():
+            assert (await wait_for(root / "lock-refused"))["chat_id"] == chat
+            await observe_inline_lease(root, "refused")
+            return  # Browser fails on this exact refusal. Never retry the input.
+        await asyncio.sleep(0.1)
     states = await pm.get_workflow_tool_call_states(**scope)
     assert len(states) == 2 and earlier in states
     [fresh] = [state for state in states if state != earlier]
@@ -265,6 +270,7 @@ async def resume_inline(root, pm, transport, session, before):
     assert not transport.pending_tool_call_responses[chat, event].done()
     assert (chat, earlier["tool_call_id"]) not in transport.pending_tool_call_responses
     assert calls(root) == before["calls"] + [[os.getpid(), "ReviewAgent"]]
+    await observe_inline_lease(root, "fresh")
     live.write_json(root / "fresh.json", {"event": event})
     await wait_for(root / "terminal")
     async with asyncio.timeout(10):
@@ -300,7 +306,9 @@ async def prepare_plan(root, pm):
 
 
 async def plan_review(root, pm, session):
-    from factory_app.workflows.AgentGenerator.tools.mermaid_sequence_diagram import mermaid_sequence_diagram
+    from factory_app.workflows.AgentGenerator.tools.mermaid_sequence_diagram import (
+        mermaid_sequence_diagram,
+    )
     from factory_app.workflows.AgentGenerator.tools.pattern_selection import (
         pattern_selection,
         selection_fingerprint,
@@ -377,6 +385,36 @@ async def plan_review(root, pm, session):
         assert task.cancelled() and ctx.get("workflow_plan_review")["status"] == "pending"
 
 
+async def observe_inline_lease(root, phase):
+    """Read only the test chat's lease. Never release it or wait out its expiry."""
+    from datetime import UTC, datetime
+    from hashlib import sha256
+
+    from mozaiksai.core.runtime.persistence import distributed_lock as locks
+
+    session = await wait_for(root / "inline.json")
+    key = locks.chat_lock_resource(session["app_id"], session["chat_id"])
+    assert locks.get_chat_lock_mode() is locks.ChatLockMode.REQUIRED
+    collection = locks._get_lock_collection()
+    assert collection is not None
+    row = await collection.find_one({"resource": key}, {"holder_id": 1, "expires_at": 1})
+    now = datetime.now(UTC).timestamp()
+    digest = sha256(row["holder_id"].encode()).hexdigest() if row else None
+    expiry = row["expires_at"].replace(tzinfo=UTC).timestamp() if row else None
+    local = locks._process_leases.get(key)
+    matches = bool(local and not local.lost and row and local.holder_id == row["holder_id"])
+    if phase == "held":
+        assert matches and expiry > now
+        live.write_json(root / "held-lease.json", {"digest": digest, "expiry": expiry})
+        return
+    held = await wait_for(root / "held-lease.json")
+    live.write_json(root / f"lease-{phase}.json", {
+        "before_expiry": now < held["expiry"], "row_present": row is not None,
+        "same_holder": digest == held["digest"], "row_live": bool(row and expiry > now),
+        "local_holder": local is not None, "local_matches_row": matches,
+    })
+
+
 async def pending_reviews(root, cold):
     from mozaiksai.hosts import runtime
 
@@ -405,6 +443,7 @@ async def pending_reviews(root, cold):
             assert (await owned(pm, session))["run_build_binding"] == original["binding"]
         else:
             assert await pending_channel(pm, inline) == before["run"]
+            await observe_inline_lease(root, "before-resume")
         (root / f"{name}-unchanged").touch()
     await resume_inline(root, pm, transport, inline, before)
 
@@ -433,9 +472,14 @@ async def serve(root: Path, port: int) -> None:
 
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, lifespan="on", access_log=False))
 
+    cold = (root / "restart-requested").exists()
+
     async def exercise():
-        cold = (root / "restart-requested").exists()
         assert cold == (root / "saved.json").exists()
+        if cold:
+            while not server.started:
+                await asyncio.sleep(0.1)
+            await observe_inline_lease(root, "reopened")
         await review(root, server)
         await pending_reviews(root, cold)
 
@@ -446,6 +490,8 @@ async def serve(root: Path, port: int) -> None:
                 if task.done():
                     task.result()
                 await asyncio.sleep(0.1)
+            if not cold and (root / "restart-requested").exists():
+                await observe_inline_lease(root, "held")
         finally:
             server.should_exit = True
             task.cancel()
@@ -506,6 +552,10 @@ def run(root: Path) -> None:
             if (root / "agent-calls").is_file():
                 known = {"IntakeAgent", "ReviewAgent", "ArtifactAgent", "SynthesisAgent"}
                 print("Scripted requests:", [a if a in known else "other" for _, a in calls(root)], flush=True)
+            for phase in ("reopened", "before-resume", "refused", "fresh"):
+                evidence = root / f"lease-{phase}.json"
+                if evidence.exists():
+                    print("Inline chat lease", phase, json.loads(evidence.read_text()), flush=True)
             final = json.loads(config.read_text())
             assert final["cleanup_status"] == "complete" and not final.get("forced_api_stop")
             print("Studio cleanup complete", flush=True)
@@ -523,6 +573,13 @@ def run(root: Path) -> None:
     print("Studio processes:", state["api_pid"], final["api_pid"], "one approval hook", flush=True)
     browser.check_returncode()
     assert (root / "resumed").is_file()
+    for phase in ("reopened", "before-resume"):
+        observed = json.loads((root / f"lease-{phase}.json").read_text())
+        assert not observed["row_present"] and not observed["local_holder"]
+        if phase == "reopened":
+            assert observed["before_expiry"], "Cold observation came after lease expiry"
+    fresh = json.loads((root / "lease-fresh.json").read_text())
+    assert fresh["before_expiry"] and fresh["row_live"] and not fresh["same_holder"] and fresh["local_matches_row"]
     assert calls(root) == [
         [state["api_pid"], "IntakeAgent"], [state["api_pid"], "ReviewAgent"],
         [final["api_pid"], "ReviewAgent"], [final["api_pid"], "ArtifactAgent"],
