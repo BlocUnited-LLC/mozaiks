@@ -388,6 +388,26 @@ PAGES.reasonFlicker = `
       setInterval(() => { why.textContent = ''; setTimeout(() => { why.textContent = 'This is your current plan.'; }, 10); }, 60);
     </script>`;
 
+// A CSS animation hides the control for about a fifth of every 120 ms, with no DOM change at all.
+PAGES.keyframeFlicker = `
+    <style>
+      @keyframes blink { 0%, 79% { visibility: visible; } 80%, 100% { visibility: hidden; } }
+      #w { animation: blink 120ms steps(1, end) infinite; }
+    </style>
+    <main><div id="w"><button>Choose plan</button></div></main>`;
+
+// A tab that a fixed banner covers, so it cannot be clicked.
+PAGES.coveredTab = `
+    <div style="position:fixed;top:0;left:0;right:0;height:200px;background:#fff;z-index:9">Notice</div>
+    <main style="padding-top:20px">
+      <div role="tablist">
+        <button role="tab" id="a" aria-selected="true" aria-controls="pa">Apps</button>
+        <button role="tab" id="b" aria-selected="false" aria-controls="pb">AI</button>
+      </div>
+      <div id="pa" role="tabpanel" style="margin-top:220px"><a href="/signup">Start free</a></div>
+      <div id="pb" role="tabpanel" hidden></div>
+    </main>`;
+
 // The root itself taken out of the page and put back.
 PAGES.rootFlicker = `
     <main id="m"><button>Choose plan</button></main>
@@ -562,6 +582,7 @@ test('a wrapper hiding its control between reads keeps a state unsettled', async
 });
 
 for (const [name, what] of [
+  ['keyframeFlicker', 'a control hidden by a CSS animation'],
   ['cssFlicker', 'a wrapper hidden by a CSS class'],
   ['reasonFlicker', 'a disabled control losing its reason'],
   ['rootFlicker', 'the root taken out and put back'],
@@ -570,6 +591,24 @@ for (const [name, what] of [
     const page = await withPage(t, name);
     await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 2000 }),
       /the page did not settle within 2000 ms \(still changing\)/);
+  });
+}
+
+test('a tab that cannot be clicked fails its state instead of the whole check', async (t) => {
+  const page = await withPage(t, 'coveredTab');
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', ready: 3000 }), (error) => {
+    assert.ok(error.failures.includes('tab "AI" (control 1) could not be clicked'), error.message);
+    assert.ok(!error.failures.some((line) => line.includes('Start free')), error.message);
+    return true;
+  });
+});
+
+for (const step of ['arm', 'classify']) {
+  test(`a page that stops answering the ${step} check fails that control instead of hanging`, async (t) => {
+    const page = await withPage(t, 'dead');
+    const evaluate = page.evaluate.bind(page);
+    page.evaluate = (fn, arg) => (Array.isArray(arg) && arg[0] === step ? new Promise(() => {}) : evaluate(fn, arg));
+    await assert.rejects(assertEveryControlAnswers(page, { root: 'main' }), /did not answer: the page did not answer/);
   });
 }
 

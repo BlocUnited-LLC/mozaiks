@@ -20,10 +20,10 @@ async function injectProbe(page) {
 }
 
 // A state is ready once its controls (names, kinds, states) have not changed for
-// STABLE_MS and it is read at a quiet moment: no relevant request in flight when
-// the read begins, and the last one answered at least QUIET_MS before, so the
-// page has had time to react to that answer (render it, or send the next request).
-// A request that starts during the read cannot change what the read sees.
+// STABLE_MS and it is read at a quiet moment: no relevant request in flight from
+// QUIET_MS before the read began until it ended, so the page has had time to
+// react to the last answer (render it, or send the next request), and no request
+// it sent while the read was on its way can have gone unseen.
 const STABLE_MS = 1000;
 const QUIET_MS = 50;
 // A single read of the page may take this long, even at the end of a budget; a page that takes
@@ -77,12 +77,12 @@ function isEventStream(response) {
  * for 1 s (no control added, removed, re-labelled or changed state, by the
  * probe's own count as well as the list), and it is read at a quiet moment: no
  * relevant request (document, fetch, XHR, script, unless
- * `ignoreRequest(request)` accepts it) in flight as the read begins, and the
- * last answered at least 50 ms before, so the page has reacted to it.
- * The harness waits for such a moment by event, so a poll that pauses at least
- * 50 ms between its requests does not hold a state back; one that never pauses
- * that long is indistinguishable from a page loading in steps and must be
- * named with `ignoreRequest`. A response streaming events (text/event-stream)
+ * `ignoreRequest(request)` accepts it) in flight from 50 ms before the read
+ * until it ends, so the page has reacted to the last answer. The harness waits
+ * for such a moment by event, so a poll whose pauses outlast 50 ms plus one
+ * read (a few ms) does not hold a state back; one that pauses less is
+ * indistinguishable from a page loading in steps and must be named with
+ * `ignoreRequest`. A response streaming events (text/event-stream)
  * is not waited for once it has started. Each state has its own `ready` budget (default 10000 ms),
  * which also bounds the reset's navigation, the caller's `reset`/`prepare` and
  * every page read; a state not ready within it fails ("did not load", "did not
@@ -100,15 +100,20 @@ export async function assertEveryControlAnswers(page, options = {}) {
   const ignored = (request) => !RELEVANT_RESOURCE_TYPES.has(request.resourceType())
     || Boolean(options.ignoreRequest?.(request));
   const inflight = new Set();
-  // When the last relevant request ended, and who waits for the moment nothing is in flight: a
-  // poll can leave only brief gaps, so a read waits for one by event instead of sampling for it.
-  const net = { inflight, idleAt: Date.now(), waiters: [] };
+  // How many relevant requests have started, when the last one ended, and who waits for the moment
+  // nothing is in flight: a poll can leave only brief gaps, so a read waits for one by event
+  // instead of sampling for it.
+  const net = { inflight, started: 0, idleAt: Date.now(), waiters: [] };
   net.waitIdle = (ms) => new Promise((resolve) => {
     if (!inflight.size) { resolve(); return; }
     const timer = setTimeout(resolve, Math.max(ms, 0));
     net.waiters.push(() => { clearTimeout(timer); resolve(); });
   });
-  const onRequest = (request) => { if (!ignored(request)) inflight.add(request); };
+  const onRequest = (request) => {
+    if (ignored(request)) return;
+    inflight.add(request);
+    net.started += 1;
+  };
   const onDone = (request) => {
     if (!inflight.delete(request) || inflight.size) return;
     net.idleAt = Date.now();
@@ -170,8 +175,9 @@ async function checkEveryControl(page, net, {
     let everShown = false; // some read showed a control
     for (;;) {
       const startedAt = Date.now();
-      // A quiet moment: nothing in flight as the read begins, the last answer QUIET_MS before it.
-      const quiet = !inflight.size && startedAt - net.idleAt >= QUIET_MS;
+      const startedBefore = net.started;
+      // Quiet as the read begins: nothing in flight, the last answer QUIET_MS before it.
+      const quietBefore = !inflight.size && startedAt - net.idleAt >= QUIET_MS;
       // The change count and the list are read at one instant.
       const sample = await bounded(readProbe(page, 'sample', root), Math.max(deadline, startedAt + READ_MS));
       const now = Date.now();
@@ -197,11 +203,14 @@ async function checkEveryControl(page, net, {
         return { ready: false, controls, reason };
       }
       if (settled) {
-        if (quiet) return { ready: true, controls };
-        // Wait for the next one: the moment nothing is in flight, then QUIET_MS for the page to react.
+        // ...and still quiet as it ends: nothing started while the read was on its way, so the page
+        // cannot have sent a request before it was read without the driver seeing it.
+        if (quietBefore && net.started === startedBefore && !inflight.size) return { ready: true, controls };
+        // Wait for the next one: the moment nothing is in flight, then QUIET_MS for the page to react
+        // (on the driver's own clock, so the read follows at once).
         if (inflight.size) await net.waitIdle(deadline - Date.now());
         const react = Math.min(QUIET_MS - (Date.now() - net.idleAt), deadline - Date.now());
-        if (react > 0) await page.waitForTimeout(react);
+        if (react > 0) await new Promise((resolve) => { setTimeout(resolve, react); });
         continue;
       }
       await page.waitForTimeout(100);
@@ -268,7 +277,13 @@ async function checkEveryControl(page, net, {
     const found = await findAfterReset(initial, tab, deadline);
     if (!found.target) return found.reason;
     deadline = Date.now() + Math.max(ready, 0); // the tab state's budget includes its click
-    await page.locator(`[data-mozaiks-control="${found.target.index}"]`).click({ timeout: 5000 });
+    try {
+      await page.locator(`[data-mozaiks-control="${found.target.index}"]`)
+        .click({ timeout: Math.max(Math.min(5000, deadline - Date.now()), 1) });
+    } catch (error) {
+      if (error?.name === 'TimeoutError') return 'could not be clicked';
+      throw error;
+    }
     return null;
   };
 

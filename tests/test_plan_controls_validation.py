@@ -490,6 +490,62 @@ async def test_the_driver_waits_for_a_pause_by_event_not_by_sampling(monkeypatch
     assert await _poll_result(page) == {"status": "passed", "answered": {"panel": 1}, "failures": []}
 
 
+async def test_a_request_sent_while_a_read_is_on_its_way_is_waited_for():
+    # The page sends a request while the driver's read is on its way, before the page answers it;
+    # the read then shows the controls as they were. The dead button arrives with that request's
+    # answer 300 ms later and must be found, not read past.
+    class _Sneaky(_Timed):
+        done = False
+
+        async def goto(self, url: str, wait_until: str, timeout: int | None = None) -> None:
+            await super().goto(url, wait_until, timeout)
+            self.done, self.samples = False, 0
+
+        async def evaluate(self, expression: str, arg: Any = None) -> Any:
+            if "__mozaiksControlProbe.sample" in expression:
+                self.samples += 1
+                if self.samples == 2:
+                    request = _fetch()
+                    _emit(self, "request", request)
+                    self.later(0.3, self.answer, request)
+            if "__mozaiksControlProbe.list" in expression and not self.done:
+                return [dict(control) for control in self.controls[:1]]
+            return await super().evaluate(expression, arg)
+
+        def answer(self, request: Any) -> None:
+            self.done = True
+            _emit(self, "requestfinished", request)
+
+    page = _Sneaky([_control(0, "Choose Pro"), _control(1, "Manage plan")], {0: "panel", 1: "dead"})
+    try:
+        result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200, ready_ms=2000)
+    finally:
+        page.stop()
+    assert result["failures"] == [{"tab": None, "index": 1, "kind": "control", "reason": "focus stayed on the control"}]
+
+
+async def test_a_tab_that_cannot_be_clicked_fails_its_state_instead_of_the_check():
+    class TimeoutError(Exception):  # noqa: A001 - Playwright's class name is what is matched
+        pass
+
+    class _Covered(_Locator):
+        async def click(self, timeout: int) -> None:
+            assert 1 <= timeout <= 5000
+            if self.index == 1:
+                raise TimeoutError("an overlay covers the tab")
+            await super().click(timeout)
+
+    class _Page2(_Page):
+        def locator(self, selector: str) -> _Locator:
+            return _Covered(self, int(selector.split('"')[1]))
+
+    page = _Page2([_control(0, "Apps", "tab", selected=True), _control(1, "AI", "tab"),
+                   _control(2, "Start free")], {1: "tab", 2: "panel"})
+    result = await journeys.control_answers(page, URL, timeout_ms=100, settle_ms=200, ready_ms=2000)
+    assert result["status"] == "failed" and result["answered"] == {"panel": 1}
+    assert {"tab": None, "index": 1, "kind": "tab", "reason": "could not be clicked"} in result["failures"]
+
+
 async def test_a_poll_that_never_pauses_must_be_named():
     # Each read sees the previous request answered and the next sent at once: indistinguishable from
     # a page loading in steps, so the state never settles unless the poll is named.

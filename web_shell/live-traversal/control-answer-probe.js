@@ -185,7 +185,8 @@
   // happens, so a change that is undone before the next read is still seen. Two kinds count:
   //   - what list() would report changed (a control shown or hidden by any means, including CSS,
   //     re-labelled, its state or described reason changed), or the root itself was replaced,
-  //     removed or put back: judged after every batch of DOM changes;
+  //     removed or put back: judged after every batch of DOM changes and, while a driver reads,
+  //     every animation frame (CSS can show or hide a control without a DOM change);
   //   - a change that touches a control directly, even when it is undone within the same task (a
   //     control added and removed, its value set and restored, a wrapper hidden and shown).
   // Anything else (a clock beside a link, an animated wrapper, content outside the root) does not
@@ -214,23 +215,49 @@
     return Boolean(record.target.matches?.(CONTROLS))
       || (HIDING.has(record.attributeName) && isOrHasControl(record.target));
   }
+  // Count when what list() would report, or the root element, differs from the last look.
+  function recheck() {
+    if (!watched) return;
+    const root = rootOf(watched.selector);
+    const print = printOf(root);
+    if (root !== watched.root || print !== watched.print) controlChanges += 1;
+    watched = { selector: watched.selector, root, print };
+  }
   new MutationObserver((records) => {
     if (!watched) return;
     const real = records.filter((record) => record.attributeName !== ATTR);
     if (!real.length) return;
-    const root = rootOf(watched.selector);
-    const print = printOf(root);
-    if (real.some(touchesControl) || root !== watched.root || print !== watched.print) controlChanges += 1;
-    watched = { selector: watched.selector, root, print };
+    if (real.some(touchesControl)) controlChanges += 1;
+    recheck();
   }).observe(document.documentElement, {
     subtree: true, childList: true, characterData: true, attributes: true,
   });
+  // CSS animations and transitions can show or hide a control without any DOM change, so while a
+  // driver is reading (asked within the last 5 s) the report is also looked at every frame: what a
+  // person could see change, the count sees.
+  let lastAsked = 0;
+  let ticking = false;
+  function tick() {
+    if (performance.now() - lastAsked > 5000) {
+      ticking = false;
+      return;
+    }
+    recheck();
+    requestAnimationFrame(tick);
+  }
   // The count for the root `selector` names (the root list() reads); a new root starts a new watch.
   function changes(selector) {
+    lastAsked = performance.now();
     const root = rootOf(selector);
     if (!watched || watched.selector !== selector || watched.root !== root) {
       watched = { selector, root, print: printOf(root) };
       controlChanges += 1;
+    } else {
+      recheck();
+    }
+    if (!ticking) {
+      ticking = true;
+      requestAnimationFrame(tick);
     }
     return controlChanges;
   }
