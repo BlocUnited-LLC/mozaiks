@@ -508,6 +508,62 @@ def test_runner_does_not_run_workflows_llms_or_appgenerator() -> None:
     assert "execute_workflow" not in source
 
 
+@pytest.mark.parametrize(
+    ("content", "status"),
+    [
+        ("# Metrics client\ndef fetch_metrics():\n    return {}\n", "passed"),
+        ("def fetch_metrics():\n    return {'count': 1}\n", "warning"),
+        ("def fetch_metrics(:\n", "failed"),
+    ],
+)
+def test_integration_client_promotion_uses_real_validation_evidence(tmp_path: Path, content: str, status: str) -> None:
+    files = _integration_bundle_files()
+    path = next(iter(files))
+    source, plan, staging = _stage_workspace(
+        tmp_path,
+        request="Update the analytics_provider connector.",
+        change_class="patch",
+        workflow_sequence="app_revision",
+        affected_bundle_paths=[path],
+        files=files,
+    )
+    execution = apply_scoped_refinement_changes(
+        plan=plan, staging_result=staging, changes=[ScopedRefinementChange(path=path, new_content=content)]
+    )
+    create_refinement_review_record(staging, write_back_mode="local_workspace")
+    approve_refinement_staging(staging.staging_area, reviewer="reviewer-1")
+    review = mark_refinement_promotion_ready(staging.staging_area, reviewer="reviewer-1")
+    validation = run_refinement_validations(plan, staging, execution)
+    assert _item(validation, "integration_readiness_validation").status == status
+    result = promote_refinement_staging(
+        plan, staging, review, execution, source_bundle_path=source, confirm=True, dry_run=False,
+        backup=True, validation_evidence=validation.evidence,
+    )
+    assert result.mutation_applied is (status == "passed")
+    assert (source / path).read_text(encoding="utf-8") == (content if status == "passed" else files[path])
+
+
+def test_client_edit_does_not_clear_unverified_integration_setup(tmp_path: Path) -> None:
+    files = _integration_bundle_files()
+    path = next(iter(files))
+    files["config/integrations.yaml"] = "schema_version: mozaiks.integrations.v1\nrequirements: []\n"
+    _, plan, staging = _stage_workspace(
+        tmp_path,
+        request="Update the analytics_provider connector and setup.",
+        change_class="patch",
+        workflow_sequence="app_revision",
+        affected_bundle_paths=list(files),
+        files=files,
+    )
+    execution = apply_scoped_refinement_changes(
+        plan=plan, staging_result=staging,
+        changes=[ScopedRefinementChange(path=path, new_content="# Metrics client\n" + files[path])],
+    )
+    validation = run_refinement_validations(plan, staging, execution)
+    assert _item(validation, "integration_readiness_validation").status == "warning"
+    assert "integration_readiness_validation" not in validation.evidence.completed
+
+
 def test_validation_evidence_from_runner_can_enable_ui_patch_promotion(tmp_path: Path) -> None:
     source, plan, staging_result = _stage_workspace(
         tmp_path,

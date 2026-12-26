@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from mozaiksai.control_plane.dry_run import RefinementExecutionPlan
 from mozaiksai.control_plane.scoped_execution import ScopedRefinementResult
 from mozaiksai.control_plane.staging import WORKSPACE_DIRNAME, RefinementStagingResult
 from mozaiksai.control_plane.validation_evidence import ValidationEvidence
+from mozaiksai.core.utils.path_containment import contains_symlink_component
 
 ValidationStatus = Literal["passed", "failed", "skipped", "warning"]
 
@@ -597,7 +599,12 @@ def _managed_facade_boundary_validation(
     )
 
 
-def _integration_readiness_validation(files: dict[str, str]) -> RefinementValidationItemResult:
+def _integration_readiness_validation(
+    files: dict[str, str],
+    plan: RefinementExecutionPlan,
+    staging: RefinementStagingResult,
+    execution: ScopedRefinementResult | None,
+) -> RefinementValidationItemResult:
     entries = _integration_surface_entries(files)
     if not entries:
         return _result(
@@ -605,11 +612,41 @@ def _integration_readiness_validation(files: dict[str, str]) -> RefinementValida
             status="skipped",
             reason="No integration surfaces were present in the staged workspace.",
         )
+    paths = [entry["filename"] for entry in entries]
+    name = "integration_readiness_validation"
+    manual = _result(
+        name=name, status="warning", artifacts=paths,
+        reason="Integration behavior or setup requires review; unchanged client code could not be established.",
+    )
+    # Promotion consumes a run-wide check, so never pass on a subset of the edits.
+    if (
+        not execution or not staging.source_bundle_path or execution.staging_area != staging.staging_area
+        or set(paths) != set(plan.affected_bundle_paths)
+        or set(paths) != {item.path for item in staging.files if item.status == "copied"}
+        or set(paths) != {item.path for item in execution.changed_files if item.status == "updated"}
+    ):
+        return manual
+
+    source = Path(staging.source_bundle_path)
+    workspace = Path(staging.staging_area) / WORKSPACE_DIRNAME
+    for path in paths:
+        if PurePosixPath(path).parent != PurePosixPath("services/integrations") or not path.endswith("_client.py"):
+            return manual
+        if contains_symlink_component(source, path) or contains_symlink_component(workspace, path):
+            return manual
+        try:
+            original = (source / path).read_bytes()
+            staged = (workspace / path).read_bytes()
+            compile(staged, path, "exec", dont_inherit=True)
+            before = ast.parse(original, filename=path)
+            after = ast.parse(staged, filename=path)
+        except (OSError, SyntaxError, ValueError) as exc:
+            return _result(name=name, status="failed", artifacts=paths, reason=f"Cannot validate {path}: {exc}")
+        if not after.body or ast.dump(before) != ast.dump(after):
+            return manual
     return _result(
-        name="integration_readiness_validation",
-        status="warning",
-        reason="Deterministic integration readiness checks are not implemented yet; this remains a manual review signal.",
-        artifacts=[entry["filename"] for entry in entries],
+        name=name, status="passed", artifacts=paths,
+        reason="Staged clients compile and match the source Python syntax trees. Provider health was not tested.",
     )
 
 
@@ -737,7 +774,7 @@ def run_refinement_validations(
         elif name == "managed_facade_boundary_validation":
             items.append(_managed_facade_boundary_validation(files))
         elif name == "integration_readiness_validation":
-            items.append(_integration_readiness_validation(files))
+            items.append(_integration_readiness_validation(files, plan, staging_result, scoped_result))
 
     known_names = {item.name for item in items}
     for name in targets:
