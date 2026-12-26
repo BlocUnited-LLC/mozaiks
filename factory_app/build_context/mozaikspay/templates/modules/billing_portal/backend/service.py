@@ -14,7 +14,7 @@ from mozaiksai.core.runtime.app.subscriptions_loader import PlanPriceDef, Subscr
 
 from .schemas import (
     SubscriptionStatus,
-    current_plan_id,
+    mark_current_plan,
     my_subscription_response,
     safe_checkout_response,
     safe_portal_response,
@@ -188,13 +188,15 @@ class BillingPortalService:
         )
         return await adapter.subscription_view(app_id=ctx.app_id, **scope)
 
-    async def _current_plan(self, ctx: Any, catalog: dict[str, Any]) -> dict[str, Any]:
+    async def _current_plan(
+        self, ctx: Any, catalog: dict[str, Any], plans: list[dict[str, Any]],
+    ) -> dict[str, Any]:
         """The signed-in customer's own plan for the public catalog, or no marker."""
         scope = _subscriber_scope(ctx) if ctx is not None else None
         if scope is None or not getattr(ctx, "app_id", None):
             return {}
         try:
-            plan_id = current_plan_id(await self._subscription_view(ctx, catalog, scope), catalog)
+            plan_id = mark_current_plan(await self._subscription_view(ctx, catalog, scope), catalog, plans)
         except Exception:
             # The catalog still renders when the plan cannot be read; no plan is marked.
             return {}
@@ -311,15 +313,15 @@ class BillingPortalService:
 
     async def list_plans(self, ctx: Any) -> dict[str, Any]:
         raw, revision = await _catalog(ctx)
-        plans = raw.get("plans", [])
+        plans = [_safe_plan(plan) for plan in raw.get("plans", []) if isinstance(plan, dict)]
         top_up_products = raw.get("top_up_products", [])
-        current = await self._current_plan(ctx, raw)
+        current = await self._current_plan(ctx, raw, plans)
         return {
             **current,
             "success": True,
             "revision": revision,
             "default_plan_id": raw.get("default_plan_id") or "",
-            "plans": [_safe_plan(plan) for plan in plans if isinstance(plan, dict)],
+            "plans": plans,
             "top_up_products": [
                 _safe_top_up_product(product)
                 for product in top_up_products

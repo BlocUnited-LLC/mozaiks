@@ -31,6 +31,9 @@ def _iter_profile_manifests(app_root: Path):
         try:
             raw = yaml.safe_load(profile_path.read_text(encoding="utf-8")) or {}
             manifest = ModuleProfileManifest.model_validate(raw)
+            # Exclude the retired wallet tab from both manifest formats before loading profile data.
+            manifest.tabs = [tab for tab in manifest.tabs if tab.component != "TokenStatusTab"]
+            manifest.pages = [page for page in manifest.pages if page.component != "TokenStatusTab"]
             yield module_dir.name, manifest
         except Exception as exc:
             logger.warning("[profile] failed to read %s: %s", profile_path, exc)

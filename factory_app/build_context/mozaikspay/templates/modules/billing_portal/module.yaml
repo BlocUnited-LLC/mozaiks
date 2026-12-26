@@ -210,6 +210,8 @@ actions:
               label: {type: string}
               description: {type: string}
               price_display: {type: string}
+              disabled: {type: boolean}
+              disabled_reason: {type: string}
               price:
                 type: object
                 required: [amount_cents, currency, interval]

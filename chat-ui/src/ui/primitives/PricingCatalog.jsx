@@ -395,11 +395,14 @@ export function PricingCatalog({
   }
 
   function slotProps(key, action, item) {
+    const current = run.current;
     return {
       slot,
       slotKey: key,
       onNavigate,
-      onOutcome: (next) => show(key, next, slot?.trigger),
+      onOutcome: (next) => {
+        if (current === run.current) show(key, next, slot?.trigger);
+      },
       onRetry: action ? () => answer(key, action, item, slot?.trigger) : undefined,
       onDismiss: () => {
         const trigger = slot?.trigger;

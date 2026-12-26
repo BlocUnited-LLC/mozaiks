@@ -339,7 +339,7 @@ export function SectionRenderer({
   inheritedModalId = null,
 }) {
   const Primitive = getPrimitive(section.primitive);
-  const { startWorkflow, error: workflowError } = useWorkflowStart();
+  const { startWorkflow, error: workflowError, clearError: clearWorkflowError } = useWorkflowStart();
   const [modalContext, setModalContext] = useState(null);
   const [actionError, setActionError] = useState(null);
   const [sectionOutcome, setSectionOutcome] = useState(null);
@@ -432,6 +432,7 @@ export function SectionRenderer({
     dispatch.current.controller = controller;
     const epoch = dispatch.current.epoch;
     const isCurrent = () => dispatch.current.epoch === epoch;
+    clearWorkflowError?.();
     setActionError(null);
     setSectionOutcome(null);
 
@@ -551,6 +552,13 @@ export function SectionRenderer({
           throw new Error(`${response.status} ${response.statusText}`);
         }
 
+        if (inline && response.status !== 204 && response.headers.get('content-type')?.includes('json')) {
+          const result = await response.json();
+          if (!isCurrent()) return null;
+          if (result?.success === false) {
+            return { kind: 'error', message: 'This action could not be completed. Please try again.' };
+          }
+        }
         await onRefetch?.();
         if (!isCurrent()) return null;
         if (action.closes_modal && modalId) {
@@ -568,7 +576,7 @@ export function SectionRenderer({
       setActionError(error.message || 'The action could not be completed. Please try again.');
       return null;
     }
-  }, [effectiveData, actionContext, modalId, onNavigate, onRefetch, section.id, startWorkflow, invalidateDispatch]);
+  }, [effectiveData, actionContext, modalId, onNavigate, onRefetch, section.id, startWorkflow, clearWorkflowError, invalidateDispatch]);
 
   // PricingCatalog renders the outcome under the clicked card.
   const catalogAction = useCallback(async (action, item) => {
@@ -965,6 +973,7 @@ export function SectionRenderer({
             onDismiss={() => {
               setSectionOutcome(null);
               setActionError(null);
+              clearWorkflowError?.();
             }}
           />
         </div>

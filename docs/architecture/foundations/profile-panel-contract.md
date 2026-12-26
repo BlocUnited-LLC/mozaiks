@@ -15,12 +15,14 @@ an owner-only **Plan & billing** page at `/me?tab=billing`, rendered by the core
 `SubscriptionProfileTab` component and hydrated by
 `billing_portal.get_my_subscription`. That action takes no input and reads only
 the authenticated customer's entitlement assignment and `subscriptions.yaml`.
-The page shows the plan name, price, status (active, past due, cancels on a
-date, a scheduled change), the renewal or end date, the plan's included usage
-(the subscriber's own recorded plan name, price and allowances come first, so
-a retired offer still shows what they bought)
-with a meter when usage is known, and three actions: **Change plan** (the
-app's pricing page, which marks the current plan), **Manage payments** and
+The page shows the plan name, status, renewal or end date and included usage
+with a meter when usage is known. The subscriber’s recorded name and allowances
+take priority, even after an offer retires. A price appears only when recorded
+for that subscriber. Repricing a public offer cannot change the displayed rate.
+Pricing uses the assignment’s configured active statuses and expiry to mark the
+current plan. It explains pending activation or a payment issue and disables
+repeat purchase of the affected plan.
+The three actions are **Change plan** (the app’s pricing page), **Manage payments** and
 **Cancel plan** (both through the payment portal). Each action answers with a
 focused, visible result, including "Could not open payments. Nothing
 changed." with Retry. A customer on the default plan sees "You're on Free" and
@@ -32,7 +34,8 @@ actions through its billing adapter (`installSubscriptionUpgrade`):
 `openPayments({ intent, returnUrl, signal })`. Apps without billing do not show
 the plan section; the platform's built-in Tokens page still lists token
 wallets with the same component.
-Public profiles cannot hydrate owner-only pages.
+Public profiles cannot hydrate owner-only pages. Discovery skips retired
+`TokenStatusTab` declarations before either tabs or pages can run their actions.
 
 The shared profile UI renders the host's authenticated profile and declared
 sections. A failed profile or section request displays a retryable error; it

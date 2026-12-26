@@ -29,7 +29,7 @@
  * scrolled into view lands below the header instead of under it.
  */
 
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { Button } from './Button.jsx';
 import { CheckoutPanel } from './CheckoutPanel.jsx';
@@ -60,7 +60,36 @@ function isInAppPath(href) {
   return typeof href === 'string' && href.startsWith('/') && !href.startsWith('//');
 }
 
-function OutcomeActions({ actions, onOutcome, onNavigate }) {
+function OutcomeActions({ outcome, onOutcome, onNavigate }) {
+  const { actions } = outcome;
+  const [feedback, setFeedback] = useState(null);
+  const feedbackId = useId();
+  const feedbackRef = useRef(null);
+  const request = useRef(0);
+  useLayoutEffect(() => {
+    setFeedback(null);
+    // An answer belongs only to this panel, including when the same card is reopened.
+    return () => { request.current += 1; };
+  }, [outcome]);
+
+  // Focus once per attempt. Reuse the node on failure so moving on to Dismiss is respected.
+  useLayoutEffect(() => {
+    feedbackRef.current?.focus();
+  }, [feedback?.attempt]);
+
+  async function invoke(action) {
+    const current = ++request.current;
+    setFeedback({ attempt: current, pending: true });
+    try {
+      const next = await action.onClick?.();
+      if (current !== request.current) return;
+      setFeedback(null);
+      if (isOutcome(next)) onOutcome?.(next);
+    } catch {
+      if (current === request.current) setFeedback({ attempt: current, pending: false });
+    }
+  }
+
   if (!Array.isArray(actions) || actions.length === 0) return null;
   return (
     <div className="mt-3 flex flex-wrap gap-2">
@@ -87,15 +116,25 @@ function OutcomeActions({ actions, onOutcome, onNavigate }) {
             key={action.label}
             variant={action.variant ?? 'secondary'}
             size="sm"
-            onClick={async () => {
-              const next = await action.onClick?.();
-              if (isOutcome(next)) onOutcome?.(next);
-            }}
+            disabled={feedback?.pending}
+            aria-describedby={feedback?.pending ? feedbackId : undefined}
+            onClick={() => invoke(action)}
           >
             {action.label}
           </Button>
         );
       })}
+      {feedback && (
+        <p
+          id={feedbackId}
+          ref={feedbackRef}
+          tabIndex={-1}
+          role={feedback.pending ? 'status' : 'alert'}
+          aria-busy={feedback.pending || undefined}
+        >
+          {feedback.pending ? 'Working on it…' : 'Something went wrong. Try again.'}
+        </p>
+      )}
     </div>
   );
 }
@@ -174,7 +213,7 @@ export function ActionOutcome({
         </h3>
         {outcome.message ? <p className="mt-2 text-sm leading-6 text-muted-foreground">{outcome.message}</p> : null}
         {outcome.content ? <div className="mt-3">{outcome.content}</div> : null}
-        <OutcomeActions actions={outcome.actions} onOutcome={onOutcome} onNavigate={onNavigate} />
+        <OutcomeActions outcome={outcome} onOutcome={onOutcome} onNavigate={onNavigate} />
         {dismiss ? <div className="mt-2">{dismiss}</div> : null}
       </section>
     );
@@ -205,7 +244,7 @@ export function ActionOutcome({
         {outcome.title ? <p className="font-semibold">{outcome.title}</p> : null}
         <p className={outcome.title ? 'mt-1' : undefined}>{message}</p>
       </div>
-      <OutcomeActions actions={outcome.actions} onOutcome={onOutcome} onNavigate={onNavigate} />
+      <OutcomeActions outcome={outcome} onOutcome={onOutcome} onNavigate={onNavigate} />
       {(isError && onRetry && outcome.retry !== false) || dismiss ? (
         <div className="mt-2 flex flex-wrap gap-2">
           {isError && onRetry && outcome.retry !== false ? (

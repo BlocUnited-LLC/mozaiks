@@ -140,25 +140,27 @@ def _expired(value: str | None) -> bool:
     return parsed <= datetime.now(UTC)
 
 
-def _catalog_plans(catalog: dict[str, Any], product_id: str | None) -> tuple[dict[str, dict[str, Any]], str | None]:
-    products = [item for item in catalog.get("products") or [] if isinstance(item, dict)]
-    if products:
-        product = next(
-            (item for item in products if item.get("product_id") == (product_id or catalog.get("default_product_id"))),
-            products[0],
-        )
-        source, default_plan_id = product.get("plans") or [], product.get("default_plan_id")
-    else:
-        source, default_plan_id = catalog.get("plans") or [], catalog.get("default_plan_id")
-    plans = {plan["plan_id"]: plan for plan in source if isinstance(plan, dict) and plan.get("plan_id")}
-    return plans, default_plan_id
+def _plan_catalog(catalog: dict[str, Any], product_id: str | None) -> dict[str, Any]:
+    products = catalog.get("products") or []
+    if not products:
+        return catalog
+    selected = product_id or catalog.get("default_product_id")
+    return next((item for item in products if item.get("product_id") == selected), products[0])
 
 
-def _display_status(view: Any) -> str:
-    status = _DISPLAY_STATUS.get(getattr(view, "status", None) or "", "unknown")
-    if status in {"active", "trialing", "pending"} and _expired(getattr(view, "expires_at", None)):
-        return "ended"
-    return status
+def _assignment_state(view: Any, product: dict[str, Any]) -> tuple[bool, str]:
+    """Use the configured assignment status for the marker, never a display alias."""
+    if view is None or not view.plan_id:
+        return False, "free"
+    if _expired(view.expires_at):
+        return False, "ended"
+    store = product.get("assignment_store") or {}
+    current = view.status in store.get("active_statuses", [])
+    status = _DISPLAY_STATUS.get(view.status, "unknown")
+    # A cancelled plan can remain current until its paid-through date.
+    if (current and status == "ended") or (not current and status in {"active", "trialing"}):
+        status = "unknown"
+    return current, status
 
 
 def _recorded_or_offered(recorded: Any, offered: Any) -> list[Any]:
@@ -167,18 +169,27 @@ def _recorded_or_offered(recorded: Any, offered: Any) -> list[Any]:
     return list(offered or [])
 
 
-def current_plan_id(view: Any, catalog: dict[str, Any]) -> str | None:
-    """The plan the pricing page marks as current for a signed-in customer."""
-    _plans, default_plan_id = _catalog_plans(catalog, getattr(view, "product_id", None))
-    if view is not None and view.plan_id and _display_status(view) in {"active", "trialing", "past_due"}:
-        return str(view.plan_id)
-    return default_plan_id
+def mark_current_plan(view: Any, catalog: dict[str, Any], plans: list[dict[str, Any]]) -> str | None:
+    """Mark this customer's offer copies only. Activation and payment issues preclude a second purchase."""
+    product = _plan_catalog(catalog, getattr(view, "product_id", None))
+    current, status = _assignment_state(view, product)
+    reason = {
+        "pending": "Your plan is being activated.",
+        "past_due": "Update your payment method in Plan & billing.",
+    }.get(status)
+    if reason:
+        for plan in plans:
+            if plan["plan_id"] == view.plan_id:
+                plan.update(disabled=True, disabled_reason=reason)
+    return view.plan_id if current else product.get("default_plan_id")
 
 
 def my_subscription_response(view: Any, catalog: dict[str, Any], wallets: list[Any]) -> dict[str, Any]:
     """Display fields only: no provider, customer or subscription identifiers."""
-    plans, default_plan_id = _catalog_plans(catalog, getattr(view, "product_id", None))
-    status = _display_status(view) if view is not None else "free"
+    product = _plan_catalog(catalog, getattr(view, "product_id", None))
+    plans = {plan["plan_id"]: plan for plan in product.get("plans") or []}
+    default_plan_id = product.get("default_plan_id")
+    _, status = _assignment_state(view, product)
     plan_id = getattr(view, "plan_id", None)
     free = view is None or not plan_id or plan_id == default_plan_id or status == "ended"
     response: dict[str, Any] = {
@@ -197,11 +208,9 @@ def my_subscription_response(view: Any, catalog: dict[str, Any], wallets: list[A
     if free:
         response["name"] = plan.get("label") or response["plan_id"]
         return response
-    # The subscriber's own recorded terms come first, so a retired offer still
-    # shows what they bought; the current offer fills only what was not recorded.
+    # A plan can be repriced under the same ID. Only a recorded price belongs to this customer.
     response["name"] = getattr(view, "plan_label", None) or plan.get("label") or response["plan_id"]
-    recorded_price = getattr(view, "plan_price", None)
-    price = recorded_price or (plan.get("price") if isinstance(plan.get("price"), dict) else None)
+    price = view.plan_price
     if price:
         display = price.get("display")
         amount, currency, interval = price.get("amount_cents"), price.get("currency"), price.get("interval")

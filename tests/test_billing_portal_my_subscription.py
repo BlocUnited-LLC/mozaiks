@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from shutil import copytree
 from types import SimpleNamespace
 from typing import Any
@@ -9,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import yaml
+from jsonschema import validate
 
 from mozaiksai.core.runtime.app import live_catalog
 from mozaiksai.core.runtime.app.module_loader import ModuleLoader, ModuleProfileManifest
@@ -85,7 +87,8 @@ def _bind(module: Any, store: _Assignments) -> None:
 
 async def test_each_customer_reads_only_their_own_plan(billing):
     store = _Assignments(
-        _row("alice", "pro", billing_fulfillment={"metadata": {"cancel_at_period_end": True}}),
+        _row("alice", "pro", plan_snapshot={"price": SUBSCRIPTIONS["plans"][1]["price"]},
+             billing_fulfillment={"metadata": {"cancel_at_period_end": True}}),
         _row("bob", "pro", status="past_due"),
     )
     _bind(billing, store)
@@ -150,8 +153,65 @@ async def test_a_retired_offer_shows_the_subscriber_their_own_recorded_terms(bil
     ]
     bob = await billing.handler.get_my_subscription(_ctx("bob"))
     assert (bob["name"], bob["price_display"], bob["allowances"][0]["amount"]) == (
-        "Pro (2026 terms)", "USD 19.00/month", 750000,
+        "Pro (2026 terms)", None, 750000,
     )
+
+
+async def test_repricing_does_not_change_or_invent_a_subscribers_rate(billing):
+    original_price = SUBSCRIPTIONS["plans"][1]["price"]
+    _bind(billing, _Assignments(
+        _row("alice", "pro", plan_snapshot={"plan_id": "pro", "price": original_price}),
+        _row("bob", "pro"),
+    ))
+    path = Path("config/subscriptions.yaml")
+    catalog = yaml.safe_load(path.read_text(encoding="utf-8"))
+    catalog["plans"][1]["price"]["amount_cents"] = 2900
+    path.write_text(yaml.safe_dump(catalog), encoding="utf-8")
+    offered = await billing.handler.list_plans(_ctx("alice"))
+    assert offered["plans"][1]["price_display"] == "USD 29.00/month"
+    assert (await billing.handler.get_my_subscription(_ctx("alice")))["price_display"] == "USD 19.00/month"
+    assert (await billing.handler.get_my_subscription(_ctx("bob")))["price_display"] is None
+
+
+@pytest.mark.parametrize(("status", "active", "expired", "expected", "reason"), [
+    ("pending", None, False, "pro", "activat"),
+    ("pending", ["active"], False, "free", "activat"),
+    ("pending", None, True, "free", None),
+    ("past_due", None, False, "free", "payment"),
+    ("past_due", None, True, "free", None),
+    ("cancelled", ["cancelled"], False, "pro", None),
+    ("cancelled", ["cancelled"], True, "free", None),
+    ("approved", ["APPROVED"], False, "pro", None),
+    ("approved", ["approved"], True, "free", None),
+    ("active", ["approved"], False, "free", None),
+])
+async def test_pricing_respects_assignment_policy_and_expiry(billing, status, active, expired, expected, reason):
+    if active:
+        path = Path("config/subscriptions.yaml")
+        catalog = yaml.safe_load(path.read_text(encoding="utf-8"))
+        catalog["assignment_store"]["active_statuses"] = active
+        path.write_text(yaml.safe_dump(catalog), encoding="utf-8")
+    row = _row("alice", "pro", status=status)
+    if expired:
+        row["expires_at"] = "2001-01-01T00:00:00+00:00"
+    _bind(billing, _Assignments(row))
+    listing = await billing.handler.list_plans(_ctx("alice"))
+    validate(listing, billing.action_schemas_map["list_plans"]["output"])
+    assert listing["current_plan_id"] == expected
+    if expected == "pro":
+        assert (await billing.handler.get_my_subscription(_ctx("alice")))["plan_id"] == expected
+    pro = next(plan for plan in listing["plans"] if plan["plan_id"] == "pro")
+    if reason:
+        assert pro["disabled"] is True and reason in pro["disabled_reason"].lower()
+    else:
+        assert not pro.get("disabled_reason")
+    if expired:
+        assert (await billing.handler.get_my_subscription(_ctx("alice")))["status"] == "free"
+        assert not pro.get("disabled")
+    if status == "pending" and not expired:
+        assert (await billing.handler.get_my_subscription(_ctx("alice")))["status"] == "pending"
+        for ctx in (_ctx("alice", source="anonymous"), _ctx("bob")):
+            assert not (await billing.handler.list_plans(ctx))["plans"][1].get("disabled")
 
 
 async def test_checkout_refuses_the_free_plan_with_its_own_code(billing):

@@ -284,6 +284,144 @@ test('every control in the catalog answers, at desktop and phone widths', async 
   }
 });
 
+async function mountSecondaryCatalog(page) {
+  await page.evaluate((plans) => {
+    window.checkouts = 0;
+    window.mount('PricingCatalog', {
+      plans,
+      onPlanAction: (plan) => plan.plan_id === 'pro'
+        ? { kind: 'notice', message: 'Pro selected.' }
+        : { kind: 'panel', title: 'Launch options', actions: [{
+            label: 'Continue',
+            onClick: () => new Promise((resolve, reject) => {
+              window.fail = () => reject(new Error('private failure'));
+              window.finish = () => resolve({
+                kind: 'checkout', session: { id: 'test' },
+                adapter: { mountCheckout() { window.checkouts += 1; } },
+              });
+            }),
+          }] },
+    });
+  }, PLANS.slice(0, 2));
+}
+
+for (const width of [1280, 390]) {
+  test(`secondary action feedback keeps keyboard focus at ${width}px`, async (t) => {
+    const browser = await openBrowser(t);
+    const { page, errors } = await fixturePage(browser, { width, height: 760 });
+    await mountSecondaryCatalog(page);
+    const choose = page.getByRole('button', { name: 'Choose Launch' });
+    const proceed = page.getByRole('button', { name: 'Continue' });
+    const dismiss = page.getByRole('button', { name: 'Dismiss' });
+    const status = page.getByRole('status');
+    const alert = page.getByRole('alert');
+    await choose.press('Enter');
+    await expect(page.getByRole('heading', { name: 'Launch options' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(proceed).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(status).toHaveText('Working on it…');
+    await expect(status).toBeInViewport();
+    await expect(proceed).toBeDisabled();
+    const pendingFocus = await focusedRole(page);
+    await expect(proceed).toHaveAccessibleDescription('Working on it…');
+    await page.evaluate(() => window.fail());
+    await expect(alert).toHaveText('Something went wrong. Try again.');
+    await expect(alert).toBeInViewport();
+    assert.deepEqual([pendingFocus, await focusedRole(page)], ['status', 'alert']);
+    await expect(proceed).toBeEnabled();
+    await expect(proceed).toHaveAccessibleDescription('');
+
+    // Retry, move on deliberately, then dismiss. A late rejection must not steal focus.
+    await page.keyboard.press('Shift+Tab');
+    await expect(proceed).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(status).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(dismiss).toBeFocused();
+    await page.evaluate(() => window.fail());
+    await expect(alert).toBeVisible();
+    await expect(dismiss).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(choose).toBeFocused();
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('secondary actions answer visibly and cannot reopen a superseded checkout', async (t) => {
+  const browser = await openBrowser(t);
+  const { page, errors } = await fixturePage(browser);
+  await mountSecondaryCatalog(page);
+  const launch = page.locator('[data-plan-id="launch"]');
+  const start = async () => {
+    await launch.getByRole('button', { name: 'Choose Launch' }).click();
+    await launch.getByRole('button', { name: 'Continue' }).click();
+  };
+  for (const transition of ['dismiss', 'switch']) {
+    await start();
+    if (transition === 'dismiss') await launch.getByRole('button', { name: 'Dismiss' }).click();
+    else await page.getByRole('button', { name: 'Choose Pro' }).click();
+    await page.evaluate(async () => {
+      window.finish();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    assert.equal(await page.evaluate(() => window.checkouts), 0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    if (transition === 'switch') {
+      await expect(page.getByRole('status')).toHaveText('Pro selected.');
+      await expect(page.getByRole('status')).toBeFocused();
+    } else {
+      await expect(launch.getByRole('button', { name: 'Choose Launch' })).toBeFocused();
+    }
+  }
+  await start();
+  await expect(launch.getByRole('status')).toHaveAttribute('aria-busy', 'true');
+  await expect(launch.getByRole('button', { name: 'Continue' })).toBeDisabled();
+  await page.evaluate(() => window.fail());
+  await expect(launch.getByRole('alert')).toHaveText('Something went wrong. Try again.');
+  await start();
+  await page.evaluate(() => window.finish());
+  await expect(page.getByRole('dialog')).toBeVisible();
+  assert.equal(await page.evaluate(() => window.checkouts), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('a refused add-on submit does not announce success or refresh its catalog', async (t) => {
+  const browser = await openBrowser(t);
+  let reads = 0;
+  let writes = 0;
+  const { page, errors } = await fixturePage(browser, {
+    api: async (route, url) => {
+      if (url.pathname === '/api/modules/extras/catalog') {
+        reads += 1;
+        await route.fulfill({ json: { add_ons: [{ add_on_id: 'boost', label: 'Boost' }] } });
+      } else if (url.pathname === '/api/modules/extras/add') {
+        writes += 1;
+        await route.fulfill({ json: writes === 1 ? { success: false, error: 'private failure' } : { success: true } });
+      } else return false;
+      return true;
+    },
+  });
+  await page.evaluate(() => window.mount('PageRenderer', { schema: {
+    name: 'Extras', title: 'Extras', layout: 'full-width', sections: [{
+      id: 'extras', primitive: 'PricingCatalog', config: {
+        api_endpoint: '/api/modules/extras/catalog',
+        groups: [{ group_id: 'extras', label: 'Extras', kind: 'add_on' }],
+        add_on_action: { label: 'Add boost', action_type: 'submit', href: '/api/modules/extras/add' },
+      },
+    }],
+  } }));
+  const add = page.getByRole('button', { name: 'View option' });
+  await add.click();
+  await expect(page.getByRole('alert')).toHaveText('This action could not be completed. Please try again.');
+  await expect(page.getByText('Add boost: done.')).toHaveCount(0);
+  assert.equal(reads, 1);
+  await add.click();
+  await expect(page.getByRole('status')).toHaveText('Add boost: done.');
+  assert.deepEqual([reads, writes], [2, 2]);
+  assert.deepEqual(errors, []);
+});
+
 test('existing callers keep working: a plain handler gets the plan and no slot appears', async (t) => {
   const browser = await openBrowser(t);
   const { page } = await fixturePage(browser);
@@ -373,6 +511,25 @@ const CHECKOUT_RESPONSES = {
   opened: { status: 200, json: { success: true, checkout_url: 'https://pay.example.test/session/pro' } },
   error: { status: 503, json: { detail: 'unavailable' } },
 };
+
+test('pending activation explains why the same offer cannot be bought again', async (t) => {
+  const browser = await openBrowser(t);
+  const { page, errors } = await fixturePage(browser, {
+    api: async (route, url) => {
+      if (url.pathname !== '/api/modules/billing_portal/list_plans') return false;
+      const plans = CATALOG.plans.map(plan => plan.plan_id === 'pro'
+        ? { ...plan, disabled: true, disabled_reason: 'Your plan is being activated.' } : plan);
+      await route.fulfill({ json: { ...CATALOG, plans, current_plan_id: 'pro' } });
+      return true;
+    },
+  });
+  await page.evaluate(schema => window.mount('PageRenderer', { schema }), await templatePage('pricing'));
+  const pro = page.locator('article[data-plan-id="pro"]');
+  await expect(pro.getByText('Current', { exact: true })).toBeVisible();
+  await expect(pro.getByRole('button')).toBeDisabled();
+  await expect(pro.getByRole('button')).toHaveAccessibleDescription('Your plan is being activated.');
+  assert.deepEqual(errors, []);
+});
 
 test('the MozaiksPay pricing page starts checkout through the billing adapter in every sale state', async (t) => {
   const browser = await openBrowser(t);
@@ -882,6 +1039,12 @@ test('real workflow hook: a stale workflow failure is neither shown nor logged',
   await page.getByRole('button', { name: 'Start analysis' }).click();
   await expect(page.getByRole('alert')).toHaveText('Analyzer could not start');
   assert.ok(logs.some((line) => line.includes('[useWorkflowStart] trigger failed')));
+  await page.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Buy Pro' }).click();
+  await expect(page.getByRole('region', { name: 'pro is not on sale yet' })).toBeVisible();
+  await page.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
   await page.reload();
   await page.waitForFunction(() => typeof window.mount === 'function');
   await mount();
