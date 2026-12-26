@@ -1238,7 +1238,7 @@ async def get_profile_tabs(
     )
 
     for tab in raw_tabs:
-        if tab.get("component") == "TokenStatusTab" and subject_user_id != viewer_user_id:
+        if tab.get("component") == "SubscriptionProfileTab" and subject_user_id != viewer_user_id:
             continue
         action = tab.get("action")
         tab_out: dict[str, Any] = {**tab, "data": None, "error": None}
@@ -1326,7 +1326,7 @@ async def get_profile_tabs(
                     "id": "tokens",
                     "label": "Tokens",
                     "order": 80,
-                    "component": "TokenStatusTab",
+                    "component": "SubscriptionProfileTab",
                     "data": tokens_data,
                     "error": None,
                     "source": "platform_builtin",

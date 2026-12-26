@@ -11,6 +11,16 @@ import {
 let adapter = billingPortalUpgrade;
 let installed = false;
 
+/**
+ * The billing adapter in effect: the host's installSubscriptionUpgrade(billing)
+ * adapter, or the MozaiksPay pack's billing_portal adapter by default. Pricing
+ * pages call its startCheckout; profile billing calls loadSubscription,
+ * changePlanHref and openPayments.
+ */
+export function subscriptionAdapter() {
+  return adapter;
+}
+
 export function installSubscriptionUpgrade(billing) {
   if (typeof document === 'undefined') return;
   if (billing) adapter = billing;
