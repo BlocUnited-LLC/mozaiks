@@ -18,6 +18,7 @@ from factory_app.workflows._shared.subscription_contract_context import (
     approved_feature_inventory,
     capability_id_for_feature,
     concept_requires_contract,
+    reviewed_plan_terms,
     selected_feature_gates,
     subscription_assignment_store,
     subscription_design_context,
@@ -690,17 +691,72 @@ def _normalize_required(output: dict[str, Any], context_variables: Any) -> dict[
     return normalized
 
 
+class _ProviderReference(ValueError):
+    """A private product reference outside the list of excluded outputs."""
+
+
+def _edit_terms(output: dict[str, Any], reviewed: dict[str, Any], context: Any) -> dict[str, Any] | None:
+    """Keep the editable inputs from a valid review separate from the compiled contract."""
+    if not output.get("contract_required"):
+        return None
+    config = dict(output["subscription_config_file"])
+    config.pop("assignment_store", None)
+    return {
+        "chat_id": _cv_get(context, "chat_id"),
+        "run_build_binding": _cv_get(context, "run_build_binding"),
+        "terms": {
+            "subscription_config_file": config,
+            **{key: reviewed.get(key) or [] for key in (
+                "metering_declarations", "page_surface_requirements", "app_generator_instructions",
+                "plan_design_rationale", "validation_notes", "forbidden_outputs",
+            )},
+        },
+    }
+
+
+def _apply_label_change(output: dict[str, Any], context: Any) -> dict[str, Any]:
+    """Expand a typed name edit before compiling and validating the entire proposal again."""
+    change = output.pop("plan_label_change", None)
+    if change is None:
+        return output
+    if (not isinstance(change, dict) or set(change) != {"plan_id", "label"}
+            or not isinstance(change["label"], str) or not change["label"].strip()
+            or output.get("contract_required") is not True or output.get("subscription_config_file") is not None):
+        raise ValueError("A label edit requires one plan_id and label, contract_required=true and a null config.")
+    terms = reviewed_plan_terms(context)
+    if terms is None:
+        raise ValueError("A label edit requires a current plan review. Submit the full design for review first.")
+    config = terms["subscription_config_file"]
+    matches = [plan for plan in config["plans"] if plan["plan_id"] == change["plan_id"]]
+    if len(matches) != 1:
+        raise ValueError("Use the exact plan_id from the current review for a label edit.")
+    matches[0]["label"] = change["label"].strip()
+    return {**output, **terms}
+
+
 def normalize_subscription_contract(output: dict[str, Any], context_variables: Any = None) -> dict[str, Any]:
     """Normalize and validate a SubscriptionContractOutput dict."""
 
+    # An excluded implementation is not an instruction to generate it.
+    # Replace private exclusions with a fixed, provider-neutral prohibition.
+    exclusions = output.get("forbidden_outputs")
+    if isinstance(exclusions, list):
+        output = {**output, "forbidden_outputs": [
+            "operator billing internals" if _contains_proprietary_term(item) else item
+            for item in exclusions
+        ]}
     forbidden_authored = {
         "selected_features_by_plan", "module_contract_updates", "workflow_contract_updates", "code_files",
     } & output.keys()
     if forbidden_authored:
         raise ValueError(f"Model output must not author derived fields: {sorted(forbidden_authored)}")
-    term = _contains_proprietary_term(output)
-    if term:
-        raise ValueError(f"Subscription contract must be provider-neutral; found proprietary term {term!r}")
+    if output.get("plan_label_change") is not None:
+        raise ValueError("Apply a label edit to a reviewed plan before validating the contract.")
+    if _contains_proprietary_term(output):
+        raise _ProviderReference(
+            "Subscription contract must be provider-neutral. Remove product and operator billing names "
+            "from every field, including notes and exclusions. Leave forbidden_outputs empty."
+        )
 
     if not bool(output.get("contract_required")):
         return _normalized_noop(output)
@@ -743,6 +799,7 @@ async def save_subscription_contract(
 
     try:
         design_context = await subscription_design_context(context_variables)
+        output = _apply_label_change(output, context_variables)
         normalized = normalize_subscription_contract(output, design_context)
         validate_module_contract_updates(normalized, design_context)
         page_conflict = (
@@ -752,6 +809,11 @@ async def save_subscription_contract(
         # The designer can fix a malformed contract; give it the turn back with
         # the validator's message instead of a generic invalid_tool_outcome.
         result = _request_changes(context_variables, str(exc), source="contract_validation")
+        if isinstance(exc, _ProviderReference):
+            _cv_set(
+                context_variables, "subscription_contract_failure_feedback",
+                "The plan draft referenced a billing provider. Plans must use provider-neutral terms.",
+            )
         return {**result, "error": f"invalid_subscription_contract: {exc}", "details": str(exc)}
 
     if page_conflict:
@@ -844,6 +906,8 @@ async def save_subscription_contract(
                 review_response.get("action") == "request_changes"
                 and review_response.get("approved") is False
             )
+            if _cv_get(context_variables, "subscription_contract_edit_base") is not None:
+                _cv_set(context_variables, "subscription_contract_edit_base", None)
             if customer_ai_usage and review_response.get("customer_ai_usage_choice") == "included":
                 _cv_set(
                     context_variables, _INCLUDED_USAGE_BASELINE,
@@ -861,6 +925,11 @@ async def save_subscription_contract(
                     and isinstance(review_response.get("requested_changes"), str)
                     and review_response["requested_changes"].strip()
                 )
+                if explicit_edit:
+                    _cv_set(
+                        context_variables, "subscription_contract_edit_base",
+                        _edit_terms(output, normalized, context_variables),
+                    )
                 if included_usage_baseline is not None and explicit_edit:
                     _cv_set(context_variables, _INCLUDED_USAGE_BASELINE, None)
                 result = _request_changes(

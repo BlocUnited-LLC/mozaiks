@@ -93,8 +93,10 @@ agents:
           - token wallet accounting via /api/me/tokens and the OSS token wallet ledger
 
           Generated app code declares what is sold and what costs tokens. It must
-          not implement a custom token ledger, a duplicate usage ledger, hosted
+          not implement a custom token ledger, a duplicate usage ledger, operator
           billing internals, checkout provider internals, or payment settlement.
+          Keep exclusions generic. Leave forbidden_outputs empty for the standard
+          exclusions supplied by the save tool.
       - id: semantic_plan_reasoning
         heading: '[SEMANTIC PLAN REASONING]'
         content: |-
@@ -369,7 +371,14 @@ agents:
         content: |-
           Output ONLY valid JSON matching SubscriptionContractOutput.
           Use null for subscription_config_file when contract_required is false.
-          When contract_required is true, author plans[].included_features and
+          When the owner requests only a display name change to one plan in
+          [CURRENT PLAN REVIEW], set contract_required=true and plan_label_change
+          to the existing plan_id and new label. Set subscription_config_file
+          to null and leave the lists empty. Code applies the edit to the
+          reviewed terms and asks the owner to review again.
+          For every other change set plan_label_change to null. Use the current
+          review as the starting point and preserve all unrequested terms.
+          When authoring a full plan design, use plans[].included_features and
           usage_limits[].feature_id and add_on_products[].required_feature when
           applicable from the injected feature inventory. Author metering intent
           in metering_declarations when applicable. Do not author derived
