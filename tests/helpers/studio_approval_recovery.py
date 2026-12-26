@@ -2,10 +2,12 @@
 
 Run python -m tests.helpers.studio_approval_recovery from an isolated checkout.
 Seeded tool cases and one real AG2 workflow with scripted provider HTTP.
+Default: graceful restart. Use --ask-return or --crash for independent recovery cases.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import os
@@ -250,6 +252,26 @@ def human_turns(wal):
             if (event := json.loads(line))["event_type"] == "ag2.msg.text"]
 
 
+async def wait_out_orphan(root, pm, transport, session, before):
+    assert (await wait_for(root / "crash-refused"))["chat_id"] == session["chat_id"]
+    await observe_inline_lease(root, "crash-refused")
+    orphan = await wait_for(root / "orphan.json")
+
+    async def unchanged():
+        saved = await unanswered(pm, transport, session, cold=True)
+        assert saved == {key: before[key] for key in saved}
+        assert await pending_channel(pm, session) == before["run"]
+        assert calls(root) == before["calls"]
+
+    await unchanged()
+    # Never delete the row or advance the clock. A TTL sweep may remove it after expiry.
+    async with asyncio.timeout(70):
+        while time.time() <= orphan["expiry"]:
+            await asyncio.sleep(0.1)
+    await unchanged()
+    (root / "retry-ready").touch()
+
+
 async def resume_inline(root, pm, transport, session, before):
     from ag2.network import EV_PACKET
 
@@ -259,6 +281,8 @@ async def resume_inline(root, pm, transport, session, before):
     chat, app = session["chat_id"], session["app_id"]
     scope = {"chat_id": chat, "app_id": app}
     earlier = before["state"]
+    if (root / "crash-request.json").exists():
+        await wait_out_orphan(root, pm, transport, session, before)
     while not (root / "fresh-visible").exists():
         if (root / "lock-refused").exists():
             assert (await wait_for(root / "lock-refused"))["chat_id"] == chat
@@ -426,6 +450,15 @@ async def observe_inline_lease(root, phase):
         live.write_json(root / "held-lease.json", {"digest": digest, "expiry": expiry})
         return
     held = await wait_for(root / "held-lease.json")
+    if (root / "crash-request.json").exists():
+        if phase == "reopened":
+            # A final renewal can race generation one's last observation.
+            assert row and digest == held["digest"] and expiry >= held["expiry"], "Missing previous lease"
+            live.write_json(root / "orphan.json", {"digest": digest, "expiry": expiry})
+        held = await wait_for(root / "orphan.json")
+        if phase in {"reopened", "before-resume", "crash-refused"}:
+            assert row and digest == held["digest"] and local is None, "Expected the previous process's lease"
+            assert expiry == held["expiry"] and now < expiry, "Missed the unmodified orphan lease window"
     live.write_json(root / f"lease-{phase}.json", {
         "before_expiry": now < held["expiry"], "row_present": row is not None,
         "same_holder": digest == held["digest"], "row_live": bool(row and expiry > now),
@@ -495,6 +528,26 @@ async def host(root: Path, port: int) -> None:
         await serve(root, port)
 
 
+def child_identity(state):
+    return {key: state[key] for key in ("run_id", "api_generation", "api_pid", "owner_pid")}
+
+
+def crash_owned_child(root):
+    """Exit only this disposable API child at the owner's restart barrier."""
+    state = json.loads((root / "environment.json").read_text())
+    request = json.loads((root / "crash-request.json").read_text())
+    if (
+        sys.argv[1:3] != ["_host", "--evidence-dir"] or evidence_path(sys.argv[3]) != root
+        or state["status"] != "restarting" or state["api_generation"] != 1
+        or state["owner_pid"] != os.getppid() or state["api_pid"] != os.getpid()
+        or not (root / "host-stop").is_file() or not (root / "restart-requested").is_file()
+        or request != child_identity(state)
+    ):
+        raise RuntimeError("Crash request does not match the owned disposable API")
+    live.write_json(root / "crash-entered.json", request)
+    os._exit(73)  # Deliberately bypass ASGI shutdown and lease release in generation one.
+
+
 async def serve(root: Path, port: int) -> None:
     import uvicorn
 
@@ -522,6 +575,8 @@ async def serve(root: Path, port: int) -> None:
                 await asyncio.sleep(0.1)
             if not cold and (root / "restart-requested").exists():
                 await observe_inline_lease(root, "held")
+                if (root / "crash-request.json").exists():
+                    crash_owned_child(root)
         finally:
             server.should_exit = True
             task.cancel()
@@ -543,7 +598,7 @@ async def serve(root: Path, port: int) -> None:
         await asyncio.gather(watcher, return_exceptions=True)
 
 
-def run(root: Path) -> None:
+def run(root: Path, scenario: str = "graceful") -> None:
     from scripts.generated_ui_acceptance import bundle_digest
 
     for folder in (live.REPO, live.REPO / "web_shell"):
@@ -562,12 +617,15 @@ def run(root: Path) -> None:
                 raise RuntimeError("Studio owner failed readiness")
             time.sleep(0.25)
         state = json.loads(config.read_text())
+        if scenario == "crash":
+            assert state["owner_pid"] == owner.pid and state["api_generation"] == 1
+            live.write_json(root / "crash-request.json", child_identity(state))
         state["frontend_env"].update(STUDIO)
         state["bundle_sha256"] = digest
         with live.frontend_preview(state, root, dict(os.environ)) as preview:
             browser = subprocess.run([
-                "node", "playwright/studio/approval-recovery.mjs", str(root), str(live.__file__),
-            ], cwd=live.REPO / "web_shell", env=preview["env"], timeout=250, check=False)
+                "node", "playwright/studio/approval-recovery.mjs", str(root), str(live.__file__), scenario,
+            ], cwd=live.REPO / "web_shell", env=preview["env"], timeout=325 if scenario == "crash" else 250, check=False)
     finally:
         try:
             if owner.poll() is None:
@@ -582,7 +640,7 @@ def run(root: Path) -> None:
             if (root / "agent-calls").is_file():
                 known = {"IntakeAgent", "ReviewAgent", "ArtifactAgent", "SynthesisAgent"}
                 print("Scripted requests:", [a if a in known else "other" for _, a in calls(root)], flush=True)
-            for phase in ("reopened", "before-resume", "refused", "fresh", "settled"):
+            for phase in ("reopened", "before-resume", "crash-refused", "refused", "fresh", "settled"):
                 evidence = root / f"lease-{phase}.json"
                 if evidence.exists():
                     print("Inline chat lease", phase, json.loads(evidence.read_text()), flush=True)
@@ -594,7 +652,11 @@ def run(root: Path) -> None:
         browser.check_returncode()
     assert final["api_generation"] == 2 and final["api_pid"] != state["api_pid"]
     assert final["containers"] == state["containers"]
-    assert (root / f"stopped-{state['api_pid']}").is_file()
+    if scenario == "crash":
+        assert json.loads((root / "crash-entered.json").read_text()) == child_identity(state)
+        assert not (root / f"stopped-{state['api_pid']}").exists()
+    else:
+        assert (root / f"stopped-{state['api_pid']}").is_file()
     assert (root / f"stopped-{final['api_pid']}").is_file()
     assert (root / "verified").is_file()
     assert [json.loads(line) for line in (root / "invocations").read_text().splitlines()] == [
@@ -603,13 +665,19 @@ def run(root: Path) -> None:
     print("Studio processes:", state["api_pid"], final["api_pid"], "one approval hook", flush=True)
     browser.check_returncode()
     assert (root / "resumed").is_file()
-    for phase in ("reopened", "before-resume", "settled"):
+    if scenario == "crash":
+        for phase in ("reopened", "before-resume", "crash-refused"):
+            observed = json.loads((root / f"lease-{phase}.json").read_text())
+            assert observed["before_expiry"] and observed["row_live"] and observed["same_holder"]
+            assert observed["row_present"] and not observed["local_holder"]
+    for phase in (("settled",) if scenario == "crash" else ("reopened", "before-resume", "settled")):
         observed = json.loads((root / f"lease-{phase}.json").read_text())
         assert not observed["row_present"] and not observed["local_holder"]
         if phase == "reopened":
             assert observed["before_expiry"], "Cold observation came after lease expiry"
     fresh = json.loads((root / "lease-fresh.json").read_text())
-    assert fresh["before_expiry"] and fresh["row_live"] and not fresh["same_holder"] and fresh["local_matches_row"]
+    assert fresh["before_expiry"] is (scenario != "crash")
+    assert fresh["row_live"] and not fresh["same_holder"] and fresh["local_matches_row"]
     assert calls(root) == [
         [state["api_pid"], "IntakeAgent"], [state["api_pid"], "ReviewAgent"],
         [final["api_pid"], "ReviewAgent"], [final["api_pid"], "ArtifactAgent"],
@@ -644,6 +712,12 @@ if __name__ == "__main__":
         )
         live.run(settings, evidence_path(sys.argv[2]), host_driver=Path(__file__))
     else:
+        parser = argparse.ArgumentParser(description=__doc__)
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument("--crash", action="store_const", dest="scenario", const="crash")
+        mode.add_argument("--ask-return", action="store_const", dest="scenario", const="ask-return")
+        parser.set_defaults(scenario="graceful")
+        args = parser.parse_args()
         live.EVIDENCE_ROOT.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=live.EVIDENCE_ROOT) as tmp:
-            run(Path(tmp) / "studio")
+            run(Path(tmp) / "studio", args.scenario)

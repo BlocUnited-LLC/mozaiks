@@ -162,7 +162,7 @@ export function projectSavedArtifact(lastArtifact, workflowName) {
 
 // Replay sends history-attached tools in the boundary instead of sending a
 // second tool event. Only the authenticated server can confirm a live waiter.
-export function restoreInlineReviews(rows, frame, scope) {
+export function restoreInlineReviews(rows, frame, scope, pendingReviews = null) {
   const data = frame?.data;
   const replay = data?.ag2_resume;
   if (frame?.type !== 'chat.resume_boundary' || !Array.isArray(replay?.events)
@@ -172,6 +172,8 @@ export function restoreInlineReviews(rows, frame, scope) {
     key => scope[key] && (part?.[key] == null || part[key] === scope[key]),
   );
   if (![frame, data, replay].every(matches)) return rows;
+  // A partial resume can omit earlier unanswered events.
+  if (pendingReviews && replay.start_index === 0) pendingReviews.clear();
 
   for (const event of replay.events) {
     const meta = event?.metadata;
@@ -189,6 +191,7 @@ export function restoreInlineReviews(rows, frame, scope) {
     if (prior && (prior.tool_call_completed || prior.toolCall.workflow_name !== scope.workflow_name
       || prior.toolCall.payload?.review_id !== tool.payload.review_id)) continue;
     if (tool.tool_call_completed === true) {
+      pendingReviews?.set(id, {completed:true});
       if (prior) rows = rows.map(row => row === prior
         ? {...row, tool_call_completed: true, tool_call_status: tool.tool_call_status} : row);
       continue;
@@ -198,6 +201,13 @@ export function restoreInlineReviews(rows, frame, scope) {
       || tool.interaction_type === 'ui_surface') continue;
 
     const available = savedResponseAvailability(tool);
+    // Cache identity and availability only to detect a stale card. Never grant a response here.
+    if (pendingReviews) {
+      if (!pendingReviews.get(id)?.completed) {
+        pendingReviews.set(id, {reviewId: tool.payload.review_id, available});
+      }
+      continue;
+    }
     if (prior) {
       // Keep edits and callbacks on a live card. Revoke stale actions.
       if (available && prior.toolCall.response_available !== false) continue;
