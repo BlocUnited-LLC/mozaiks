@@ -94,3 +94,56 @@ substrate and framework capabilities; it adds no hosted product behavior.
 No sequence, transition, handoff, entrypoint, control-plane route, runtime,
 platform, or workspace contract changes now. Compatibility risk belongs to
 the follow-up changes, especially ingress, retained artifacts, and durable data.
+
+## Efficiency at scale without reducing agent customization
+
+**Target, not a result:** Test whether a warm, narrowly scoped refinement or
+restart can do up to 100× less repeated work than a full rerun. Report cold
+builds, warm refinements, and restart recovery separately. For example, if
+exactly one of 100 equally expensive independent units needs to run again,
+that's 100× fewer unit executions, not 100× faster end to end. Validation,
+scheduling, provider latency, and human review still take time.
+
+**Keep the agent contract intact.** AG2 continues to execute agents and tools.
+Mozaiks continues to own artifact contracts, validation, evidence, and staged
+promotion. Preserve workflow-authored prompts, model choices, tools, middleware,
+transitions, context projections, approvals, and custom code. Optimize
+deterministic work around those decisions, not by replacing agents, silently
+changing models, or dropping context the workflow declared as required.
+
+| Order | Proposed work | What must stay true |
+| --- | --- | --- |
+| 0. Measure and fix the blocked path | Use the [journey driver's timing output](../../scripts/live_journey_driver.py#L1528) and [usage ledger](../../mozaiksai/core/usage/ledger.py#L92) to find where time and model calls actually go. Fix A1 before measuring gains on integration refinements. | A stalled, incomplete, or unvalidated run is not a successful fast run. Keep approval time visible but separate from machine time. |
+| 1. Recompute only the changed work | Start with one deterministic validation or materialization step. Use existing [task input evidence](../../mozaiksai/core/workflow/task_batches.py#L708) and [content-addressed revision storage](../../mozaiksai/core/artifacts/revision_store.py#L220) as anchors, not as proof that incremental reuse already exists. Reuse an unchanged result only after proving that its declared inputs and version match. Invalidate affected downstream work transitively; if dependency evidence is incomplete, rerun. | Scope reuse to the authorized app/workspace and tenant. Include relevant input content, tool and contract versions, configuration, and dependency digests in reuse identity. Never cache credentials, execute a cached side effect, or reuse a prior approval. An undeclared read or effect makes a custom step ineligible for automatic reuse. |
+| 2. Repair the failed units, not the bundle | Extend the existing [bounded task recovery](../../factory_app/workflows/AppGenerator/tools/repair_policy.py#L96) only where traces show full reruns. Preserve accepted work, correct the rejected prerequisite with targeted evidence, and only rerun dependent units whose inputs changed. | Preserve retry limits, validation, and idempotent commit semantics. Never classify unknown or interrupted side effects as safe to replay. Measure waste removed per **validated** build, including failed attempts. |
+| 3. Parallelize only independent work | Tune the existing [AppGenerator task-batch bounds](../../factory_app/workflows/AppGenerator/extended_orchestration/task_batches.yaml#L26) against the measured critical path before increasing concurrency. Apply backpressure across concurrent runs as well as within a batch; test mixed workloads and avoid a new scheduler. | Preserve dependency order, allow only one committed result per unit, enforce provider budgets, and prevent noisy neighbors. More parallel work isn't a win if queue time, throttling, or duplicate work rises. |
+| 4. Reduce repeated model input if it remains a bottleneck | Reuse stable declared prompt prefixes through provider support where available and verify usage with existing cached-token accounting. Project only inputs a stage declares, but keep all evidence needed for its decision and repair. | Custom instructions and model choices remain authoritative. Never replay a previous model answer as a new decision or share private context across tenants. Measure actual tokens and cost; a provider prefix hit is not proof of output reuse. |
+
+**How to prove it:** Compare pinned baseline and candidate runs on the reference
+ideas in [#1198](https://github.com/BlocUnited-LLC/mozaiks/issues/1198):
+tool lending, volunteer shifts, and maintenance requests. Include cold
+creation, a warm leaf edit, a shared-contract edit that must invalidate
+dependents, interrupted resume, and a custom workflow with changed
+prompts/tools. Use equivalent inputs, model settings, runtime resources, and
+acceptance gates. Start with offline fixtures and replay; use live provider
+runs only with an approved budget.
+
+- Report per-scenario machine wall time (p50/p95 with sample size), queue time,
+  validated builds per hour at fixed resources, calls/tokens/cost per validated
+  build, repeated units, and first-pass and final validation rates. Label small
+  samples rather than treating an unstable tail estimate as proof.
+- Claim **100× less repeated work** only if the baseline executes at least 100
+  times as many measured units as the candidate on the stated workload. Claim
+  a latency, cost, or throughput multiplier only from that metric itself.
+- Before enabling reuse or higher concurrency, require equivalent validated
+  artifacts and observable behavior on deterministic fixtures, including
+  invalidation after custom input changes, unchanged approval boundaries, no
+  duplicated effects on restart, and no reuse across isolated workspaces.
+  Roll out one stage at a time with a way to disable the optimization.
+
+**First efficiency PR after A1:** Add a paired offline benchmark around one
+measured AppGenerator task or validation stage, using the existing fingerprints
+and usage evidence. Let the result pick the first optimization: repair if
+retries dominate, incremental reuse if unchanged work dominates, or concurrency
+if independent execution is sitting idle. Do not create a second orchestration
+or caching subsystem on the strength of the 100× target alone.
