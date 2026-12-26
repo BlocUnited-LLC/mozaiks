@@ -1,0 +1,250 @@
+name: AG2 Ask return once (scripted Studio)
+'on':
+  push:
+    branches: ['test/ag2-ask-replay-1dfdae5a-5598cc05']
+    paths: ['.github/workflows/ag2-ask-return-once.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    if: github.repository == 'BlocUnited-LLC/mozaiks' && !github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHON_DOTENV_DISABLED: '1'
+      PYTHONOPTIMIZE: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Verify the single workflow commit and detach at its reviewed parent
+        env:
+          CANDIDATE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git show -s --format=%P HEAD)" = "$CANDIDATE"
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/ag2-ask-return-once.yml'
+          git switch --detach "$CANDIDATE"
+          test "$(git show -s --format=%P HEAD)" = '1dfdae5a335f6bf4755a5d4f88c9283d066cfb0e'
+          test "$(git rev-parse 'HEAD^{tree}')" = 'fe81fce0d0e522c0f529edffc2e43a9fd12e0c1c'
+          test "$(git ls-tree HEAD -- 'chat-ui/src/components/chat/inlineSurfaces.js' | cut -f1)" = '100644 blob e85245f6f36b7db0be546147d8166f88ea86ba9f'
+          test "$(git ls-tree HEAD -- 'chat-ui/src/hooks/useChatStartupEffects.js' | cut -f1)" = '100644 blob 219b0d78c41d444149c2067b7c9ee4c1ec5ead4e'
+          test "$(git ls-tree HEAD -- 'chat-ui/src/hooks/useConversationModeController.js' | cut -f1)" = '100644 blob ad3f12f080e58251e9c92ec6d4f27a9abf72df2a'
+          test "$(git ls-tree HEAD -- 'chat-ui/src/pages/ChatPage.js' | cut -f1)" = '100644 blob e7515135a5d801324225a5b95b4250faf311d770'
+          test "$(git ls-tree HEAD -- 'web_shell/tests/uiResponseEnvelope.test.js' | cut -f1)" = '100644 blob a4451e18e5eab5a9badc7fc86b4aacbedb2dfc86'
+          test "$(git ls-tree HEAD -- 'web_shell/tests/workflowCatalogRecovery.browser.test.js' | cut -f1)" = '100644 blob a126763f83ad052e7ae3be5cc8f6ab1ba1c22016'
+          test "$(git ls-tree HEAD -- 'tests/helpers/studio_approval_recovery.py' | cut -f1)" = '100644 blob a0aa331361f5f3b937996714ad2614d6c6388300'
+          test "$(git ls-tree HEAD -- 'web_shell/playwright/studio/approval-recovery.mjs' | cut -f1)" = '100644 blob 55c933a01d991d58f0ec35eec13786ca10309162'
+          echo "Scripted Studio recovery candidate $(git rev-parse HEAD), workflow $GITHUB_SHA"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '20.20.2'
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.11.18'
+
+      - name: Install locked clients, Chromium and Python packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd chat-ui && npm ci --no-audit --no-fund)
+          (cd web_shell && npm ci --no-audit --no-fund && ./node_modules/.bin/playwright install --with-deps chromium)
+          # Public frontend 160202696913 plus 14 new dev pins from main lint 160337308368 and build tools.
+          python -m pip install --only-binary=:all: --no-deps \
+            connectrpc==0.14.0 e2b==2.68.1 e2b-code-interpreter==2.11.16 e2b-dockerfile-utils==0.1.2 \
+            h2==4.4.1 hpack==4.2.0 hyperframe==6.2.1 markdown-it-py==4.4.0 mdurl==0.1.2 \
+            protobuf-py==0.7.0 protobuf-py-ext==0.7.0 protobuf-py-pure==0.7.0 \
+            pyqwest==0.15.0 rich==15.0.0 \
+            MarkupSafe==3.0.4 PyJWT==2.15.1 a2a-sdk==1.4.1 ag2==1.4.4 agent-client-protocol==1.1.0 \
+            aiohappyeyeballs==2.7.1 aiohttp==3.14.5 aiologic==0.17.1 aiosignal==1.4.0 annotated-doc==0.0.7 \
+            annotated-types==0.8.0 anyio==4.16.0 ast-serialize==0.13.1 attrs==26.1.0 certifi==2026.11.20 \
+            cffi==2.1.1 charset_normalizer==3.5.3 click==8.5.1 coverage==7.18.0 cryptography==51.0.1 \
+            culsans==0.11.0 deprecated==1.3.1 distro==1.9.0 dnspython==2.9.2 fast-depends==3.0.11 \
+            fastapi==0.168.5 frozenlist==1.8.0 google-api-core==2.46.2 google-auth==2.63.7 \
+            google-genai==3.12.0 googleapis-common-protos==1.76.0 grpcio==1.86.1 grpcio-reflection==1.86.1 \
+            grpcio-tools==1.86.1 h11==0.16.0 httpcore==1.0.9 httpcore2==2.18.2 httptools==0.9.0 \
+            httpx==0.29.0 httpx2==2.18.2 idna==3.22 iniconfig==2.3.1 jinja2==3.1.6 jiter==0.21.0 \
+            json-rpc==1.15.3 jsonschema==4.26.0 jsonschema-specifications==2025.9.1 librt==0.17.0 \
+            limits==5.8.0 mcp==2.4.1 mcp-types==2.4.1 motor==3.7.1 multidict==7.3.0 mypy==2.5.0 \
+            mypy_extensions==1.2.0 openai==3.76.1 opentelemetry-api==1.46.2 opentelemetry-sdk==1.46.2 \
+            opentelemetry-semantic-conventions==0.67b2 packaging==26.4 pathspec==1.1.1 pluggy==1.7.0 \
+            propcache==0.5.4 proto-plus==1.29.0 protobuf==7.37.1 pyasn1==0.6.5 pyasn1-modules==0.4.2 \
+            pycparser==3.12 pydantic==2.14.4 pydantic-core==2.50.5 pygments==2.21.1 pymongo==4.20.3 \
+            pytest==9.1.1 pytest-asyncio==1.5.0 pytest-cov==7.1.0 pytest-mock==3.17.0 \
+            pytest-rerunfailures==16.7 python-dateutil==4.0.0 python-dotenv==1.2.4 python-multipart==0.0.37 \
+            pkgconfig==1.5.5 pyvips-binary==8.18.8 pyyaml==6.0.5 referencing==0.37.0 requests==2.34.2 \
+            rpds-py==2026.9.1 ruff==0.17.8 sniffio==1.3.1 sse-starlette==4.0.2 starlette==1.11.2 \
+            tenacity==9.1.4 tree-sitter==0.27.0 tree-sitter-css==0.25.0 tree-sitter-javascript==0.25.0 \
+            tree-sitter-python==0.25.0 tree-sitter-typescript==0.23.2 truststore==0.10.5 \
+            types-PyYAML==6.0.12.20261223 typing-inspection==0.4.5 typing_extensions==4.16.0 tzdata==2026.6 \
+            urllib3==2.8.1 uvicorn==0.58.0 uvloop==0.24.0 watchdog==7.1.1 watchfiles==1.3.0 \
+            websockets==17.4 wrapt==2.5.2 yarl==1.25.1 setuptools==83.0.0 wheel==0.46.3
+          # PyPI publishes pyvips as source. Build with the pinned setuptools, cffi and pkgconfig.
+          printf '%s\n' 'pyvips==3.2.0 --hash=sha256:5fa47cdce4e7f450747c118c12fde913e0710850c6015d8ec4f5af490003a347' \
+            | python -m pip install --no-deps --no-build-isolation --no-binary=pyvips --require-hashes -r /dev/stdin
+          python -m pip install --no-build-isolation --no-deps -e '.[dev]'
+          python -m pip check
+
+      - name: Pin the two local fixture images from the qualified job
+        shell: bash
+        run: |
+          set -euo pipefail
+          mongo=public.ecr.aws/docker/library/mongo@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
+          idp=quay.io/keycloak/keycloak@sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858
+          docker pull "$mongo"
+          docker tag "$(docker image inspect --format '{{.Id}}' "$mongo")" mongo:7
+          docker pull "$idp"
+          docker tag "$(docker image inspect --format '{{.Id}}' "$idp")" quay.io/keycloak/keycloak:26.0
+
+      - name: Five scoped replay and envelope cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd web_shell
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          node --test --test-reporter=tap --test-name-pattern='^(only a matching live socket|a chat-only snapshot|Ask requests one server replay|Ask stays open|WorkflowPlanReview revalidates)' tests/uiResponseEnvelope.test.js >"$log"
+          grep -E '^ok [0-9]+ - (only a matching live socket|a chat-only snapshot|Ask requests one server replay|Ask stays open|WorkflowPlanReview revalidates)' "$log"
+          test "$(grep -Ec '^ok [0-9]+ - (only a matching live socket|a chat-only snapshot|Ask requests one server replay|Ask stays open|WorkflowPlanReview revalidates)[^#]*$' "$log")" = 5
+          grep -Fx '# pass 5' "$log"
+          grep -Fx '# fail 0' "$log"
+          grep -Fx '# cancelled 0' "$log"
+
+      - name: Focused Chromium cases and signed-in Ask (scripted AG2 HTTP only)
+        shell: python
+        run: |
+          import hashlib, json, pathlib, re, signal, socket, subprocess, sys, tempfile, time
+
+          def require_clean():
+              containers = subprocess.check_output([
+                  "docker", "ps", "-aq", "--filter", "label=io.mozaiks.community-acceptance"
+              ], timeout=15)
+              root = pathlib.Path(".local/evidence/community-env")
+              if containers.strip() or (root.exists() and any(root.iterdir())):
+                  raise RuntimeError("Fixture resources remain")
+              deadline = time.monotonic() + 75
+              while True:
+                  try:
+                      for port in (18443, 14443, 28443, 27443):
+                          with socket.socket() as sock:
+                              sock.bind(("127.0.0.1", port))
+                      return
+                  except OSError:
+                      if time.monotonic() >= deadline:
+                          raise RuntimeError("Fixture ports still in use") from None
+                      time.sleep(1)
+
+          title = "a fresh Ask link keeps its workflow chat through late discovery and validation retry"
+          cases = ["verified link", "initial lookup failed", "socket lookup failed"]
+          native = "Native AG2 resumed one pending turn. One review packet matched its original trigger."
+          target = pathlib.Path(".local/evidence/community-env")
+          chat_hashes = set()
+
+          def observe_target():
+              # Only the disposable inline workflow's synthetic ID. Never log the raw ID or session.
+              for path in target.glob("*/studio/inline.json"):
+                  try:
+                      chat = json.loads(path.read_text()).get("chat_id")
+                      if isinstance(chat, str) and chat:
+                          chat_hashes.add(hashlib.sha256(chat.encode()).hexdigest())
+                  except (OSError, ValueError, AttributeError):
+                      continue
+
+          def catalog_receipt(lines):
+              rows = [line for line in lines if re.match(r"^\s*(?:(?:not )?ok |Bail out!|1\.\.)", line)]
+              for line in lines:
+                  if line in rows or re.match(r"^# (?:tests|suites|pass|fail|cancelled|skipped|todo) \d+$", line):
+                      print(line[:220])
+                  elif match := re.search(r"workflowCatalogRecovery\.browser\.test\.js:\d+:\d+", line):
+                      print("Catalog source", match.group(0))
+              wanted = [f"    ok {i} - {name}" for i, name in enumerate(cases, 1)] + ["    1..3", "ok 1 - " + title]
+              # The eight other top-level tests are filtered by Node 20. No selected case may skip.
+              summary = ["TAP version 13", "# tests 12", "# suites 0", "# pass 4", "# fail 0",
+                         "# cancelled 0", "# skipped 8", "# todo 0"]
+              return (rows[:5] == wanted and len(rows) == 14 and rows[-1] == "1..9"
+                      and all(re.fullmatch(fr"ok {i} - .+ # SKIP test name does not match pattern", row)
+                              for i, row in enumerate(rows[5:-1], 2))
+                      and all(lines.count(line) == 1 for line in summary))
+
+          def ask_receipt(lines):
+              marker = "Cold Ask return evidence"
+              for line in lines:
+                  if line.startswith(("Studio approval recovery failed:", marker, "Inline chat lease ",
+                                      "Scripted requests:", "Native AG2 resumed ", "Studio cleanup complete",
+                                      "Stale inline event refused,", "Explicit resume issued a fresh live event.")) or re.fullmatch(
+                      r"  (switches|requested|replayed|saved|actionable|submissions|posts): (true|false|\d+),?", line
+                  ):
+                      print(line[:320])
+              # The browser prints its diagnostic in finally, AFTER identity and switch ACK checks.
+              # Reaching it does not establish replay, stale denial or completion.
+              reached = sum(line.startswith(marker) for line in lines) == 1
+              print("Inline target ID count", len(chat_hashes), "SHA256", sorted(chat_hashes) if len(chat_hashes) == 1 else [],
+                    "same-chat switch ACK reached", reached)
+              required = [
+                  "switches: 1", "requested: true", "replayed: 1", "saved: 1",
+                  "actionable: 0", "submissions: 0", "posts: 0",
+              ]
+              stages = [
+                  "Stale inline event refused, original pending turn and Mongo snapshot unchanged.",
+                  "Explicit resume issued a fresh live event. Accepted once, one diagram and terminal completion.",
+              ]
+              observed = {line.strip().rstrip(",") for line in lines}
+              return (reached and all(field in observed for field in required)
+                      and all(lines.count(stage) == 1 for stage in stages)
+                      and len(chat_hashes) == 1 and lines.count(native) == 1
+                      and not any(line.startswith("Studio approval recovery failed:") for line in lines))
+
+          commands = {
+              "catalog": (["node", "--test", "--test-reporter=tap", "--test-name-pattern=^" + title + "$",
+                           "tests/workflowCatalogRecovery.browser.test.js"], "web_shell", 150),
+              "ask-return": ([sys.executable, "-u", "-m", "tests.helpers.studio_approval_recovery", "--ask-return"], ".", 480),
+          }
+          results = dict.fromkeys(commands, "not-run")
+          passed = []
+          try:
+              require_clean()
+              for mode, (cmd, cwd, limit) in commands.items():
+                  print(f"Starting {mode}", flush=True)
+                  results[mode] = "started"
+                  with tempfile.TemporaryFile() as log, subprocess.Popen(
+                      cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                  ) as run:
+                      deadline = time.monotonic() + limit
+                      while run.poll() is None:
+                          if mode == "ask-return":
+                              observe_target()
+                          if time.monotonic() >= deadline:
+                              results[mode] = "timed-out"
+                              run.send_signal(signal.SIGINT)
+                              try:
+                                  run.wait(timeout=150)
+                              except subprocess.TimeoutExpired:
+                                  run.kill()
+                                  run.wait(timeout=10)
+                              require_clean()
+                              raise RuntimeError("Driver timed out. No further cases permitted.")
+                          time.sleep(0.25)
+                      results[mode] = run.returncode
+                      print(f"{mode} exit={run.returncode}", flush=True)
+                      log.seek(0)
+                      lines = log.read(1048576).decode(errors="replace").splitlines()
+                  receipt = catalog_receipt(lines) if mode == "catalog" else ask_receipt(lines)
+                  require_clean()
+                  if mode == "ask-return":
+                      if lines.count("Studio cleanup complete") != 1:
+                          raise RuntimeError("Missing unique teardown receipt")
+                      print("ask-return disposal verified", flush=True)
+                  if run.returncode == 0 and receipt:
+                      passed.append(mode)
+          finally:
+              print("Scripted infrastructure results", results, "verified cases", passed, flush=True)
+          if passed != ["catalog", "ask-return"]:
+              raise SystemExit(1)
