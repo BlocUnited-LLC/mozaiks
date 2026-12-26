@@ -53,6 +53,7 @@ const filterArtifactPanelMessages = (messages) => {
 };
 
 export function useConversationModeController({
+  wsRef,
   activeGeneralChatId,
   conversationMode,
   refreshGeneralSessions,
@@ -537,7 +538,21 @@ export function useConversationModeController({
         || !selectedWorkflowMessages.some(row => row.toolCall?.tool_call_id === id
           && row.toolCall.workflow_name === resolvedWorkflow));
 
-    const suppressConnectReplay = !replayOnSwitch && !missingReview;
+    // The authenticated Ask socket can have a pending review before there is any disk snapshot.
+    const connection = wsRef?.current;
+    const hint = connection?.askReviews;
+    const missingSocketReview = hint && hint.chat_id === targetChatId && hint.workflow_name === resolvedWorkflow
+      && hint.app_id === currentAppId && hint.user_id === currentUserId
+      && currentChatIdRef.current === targetChatId && currentWorkflowNameRef.current === resolvedWorkflow
+      && [...hint.ids].some(([id, expected]) => {
+        const cached = selectedWorkflowMessages.find(row => row.toolCall?.tool_call_id === id
+          && row.toolCall.workflow_name === resolvedWorkflow);
+        if (expected.completed) return Boolean(cached && !cached.tool_call_completed);
+        if (cached?.tool_call_completed) return false;
+        return !cached || cached.toolCall.payload?.review_id !== expected.reviewId
+          || (cached.toolCall.response_available !== false) !== expected.available;
+      });
+    const suppressConnectReplay = !replayOnSwitch && !missingReview && !missingSocketReview;
 
     setCurrentChatId(targetChatId);
     setActiveChatId(targetChatId);
@@ -569,6 +584,10 @@ export function useConversationModeController({
     });
 
     if (sent) {
+      if (hint) connection.askReviews = null;
+      if (!replayOnSwitch && !suppressConnectReplay && connection?.chatId === targetChatId) {
+        connection.awaitingAskReplay = true;
+      }
       setConversationMode('workflow');
       generalMessagesCacheRef.current = messagesRef.current;
       // URL synchronization must not submit a second switch on Ask return.
@@ -617,6 +636,9 @@ export function useConversationModeController({
   }, [
     currentWorkflowName,
     currentWorkflowNameRef,
+    wsRef,
+    currentAppId,
+    currentUserId,
     generalMessagesCacheRef,
     messagesRef,
     sanitizeVisibleWorkflowMessages,
@@ -848,6 +870,8 @@ export function useConversationModeController({
                 refreshWorkflowSessions();
                 return;
               }
+              // A failed replay request must not reactivate a stale cached approval.
+              if (!workflowConnectReplayPolicyRef?.current?.suppressHistoryReplay) return;
               // Chat exists but WS send failed (e.g. dead connection during mode toggle).
               // Restore mode/messages from cache and let the WS reconnect naturally — do
               // NOT fall through to startEntryWorkflowSession which would create a new
@@ -906,6 +930,8 @@ export function useConversationModeController({
               return;
             }
 
+            // Stay in Ask until this chat can be revalidated. Do not try another chat.
+            if (!workflowConnectReplayPolicyRef?.current?.suppressHistoryReplay) return;
             // Chat exists but WS send failed — record the first valid candidate so we
             // can restore from it below without starting a new workflow.
             if (!foundExistingSessionChatId) {
