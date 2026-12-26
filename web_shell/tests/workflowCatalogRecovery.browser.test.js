@@ -61,6 +61,137 @@ async function chatBundle(configureApi, duringCommit = false) {
   return bundle.outputFiles.find(file => file.path.endsWith('.js')).text;
 }
 
+test('a fresh Ask link keeps its workflow chat through late discovery and validation retry', async t => {
+  const script = await chatBundle();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const [failAt, name] of ['verified link', 'initial lookup failed', 'socket lookup failed'].entries()) {
+    await t.test(name, async t => {
+      const page = await browser.newPage();
+      let release;
+      const catalog = new Promise(resolve => { release = resolve; });
+      t.after(async () => { release(); await page.close(); });
+      const starts = [], sockets = [], entered = [], unexpected = [], lookups = [];
+      let recovered = false;
+      const switches = [];
+      let replay;
+      const boundary = reason => JSON.stringify({type:'chat.resume_boundary', data:{
+        chat_id:'saved-study', resume_context:{reason}, ag2_resume:{start_index:0,events:[{
+          role:'assistant', metadata:{tool_call:{
+            tool_name:'review', component_type:'ApprovalCard', tool_call_id:'pending-study', workflow_name:'Study',
+            display:'inline', awaiting_response:true, tool_call_completed:false, tool_call_status:'pending',
+            response_available:false, payload:{review_id:'study-v1',title:'Review the study'},
+          }},
+        }]},
+      }});
+      page.on('pageerror', error => unexpected.push(error.name));
+      await page.route('**/*', async route => {
+        const request = route.request();
+        const {pathname} = new URL(request.url());
+        if (request.isNavigationRequest()) {
+          return route.fulfill({contentType:'text/html', body:'<!doctype html><main></main>'});
+        }
+        if (pathname === '/api/workflows') {
+          await catalog;
+          return route.fulfill({json:{workflows:[{name:'Study', startup_mode:'AgentDriven'}]}});
+        }
+        if (pathname === '/api/session/state') {
+          return route.fulfill({json:{session_state:{current_chat_id:'saved-study',current_workflow_id:'Study'}}});
+        }
+        if (pathname === '/api/tool-call/respond') unexpected.push(pathname);
+        if (pathname === '/api/general_chats/transcript/sample/ask1') {
+          return route.fulfill({json:{chat_id:'ask1',messages:[]}});
+        }
+        if (pathname.startsWith('/api/chats/exists/')) {
+          lookups.push(pathname);
+          if (failAt && lookups.length >= failAt) {
+            if (!await page.evaluate(() => window.reconnectClicked === true)) return route.fulfill({status:503});
+            recovered = true;
+          }
+          return route.fulfill({json:{exists:pathname === '/api/chats/exists/sample/Study/saved-study'}});
+        }
+        if (request.method() === 'POST' && pathname.endsWith('/start')) starts.push(pathname);
+        return route.fulfill({json:{}});
+      });
+      await page.routeWebSocket('**/ws/**', socket => {
+        const url = new URL(socket.url());
+        sockets.push([url.pathname, url.searchParams.get('transport_purpose')]);
+        socket.onMessage(raw => {
+          const frame = JSON.parse(raw);
+          if (frame.type === 'chat.enter_general_mode') {
+            entered.push(frame.chat_id);
+            if (!failAt) socket.send(boundary('on_connect'));
+            socket.send(JSON.stringify({type:'chat.mode_changed', data:{mode:'general', general_chat_id:'ask1'}}));
+          }
+          if (!failAt && frame.type === 'chat.switch_workflow') {
+            switches.push([frame.chat_id, frame.replay_on_switch]);
+            socket.send(JSON.stringify({type:'chat.context_switched', data:{
+              app_id:'sample', from_chat_id:'saved-study', to_chat_id:frame.chat_id, workflow_name:'Study',
+            }}));
+            if (frame.replay_on_switch === true) replay = () => socket.send(boundary('client_resume'));
+            return;
+          }
+          if (['chat.switch_workflow', 'user.input.submit'].includes(frame.type)) unexpected.push(frame.type);
+        });
+        socket.send(JSON.stringify({type:'chat_meta', data:{
+          app_id:'sample', user_id:'owner', chat_id:'saved-study', workflow_name:'Study', chat_exists:true,
+        }}));
+      });
+      const link = 'http://catalog.test/chat/sample/Study?mode=ask&chat_id=saved-study';
+      await page.goto(link);
+      await page.addScriptTag({type:'module', content:script});
+      const toggle = page.locator('button[aria-label="Switch to Workflow"]:visible').first();
+      const composer = page.locator('form textarea:visible');
+      const send = page.getByRole('button', {name:'Send message', exact:true});
+      await expect(toggle).toBeDisabled();
+      assert.equal(page.url(), link);
+      const failed = failAt && page.waitForResponse(r => r.url().includes('/api/chats/exists/') && r.status() === 503);
+      release();
+      if (failAt) {
+        await (await failed).finished();
+        await expect(toggle).toBeDisabled();
+        await composer.fill('Unsent question');
+        await expect(send).toBeDisabled();
+        await composer.press('Enter');
+        await expect(composer).toHaveValue('Unsent question');
+        assert.deepEqual([starts, sockets, unexpected], [[], [], []]);
+        const reconnect = page.getByRole('button', {name:'Reconnect', exact:true});
+        await reconnect.evaluate(button => button.addEventListener('click', () => {
+          window.reconnectClicked = true;
+        }, {capture:true, once:true}));
+        await reconnect.click();
+      }
+      await expect.poll(() => unexpected[0] || starts[0] || entered).toEqual(['saved-study']);
+      await expect(toggle).toBeEnabled();
+      assert.equal(recovered, Boolean(failAt));
+      // Wait for the client to bind the General session before composing in that scope.
+      await expect.poll(() => page.evaluate(() => localStorage.getItem('mozaiks.active_general_chat_id'))).toBe('ask1');
+      await composer.fill('Ask about this study');
+      await expect(send).toBeEnabled();
+      assert.equal(page.url(), link);
+      assert.equal(lookups[0], '/api/chats/exists/sample/Study/saved-study');
+      assert.deepEqual(sockets, [['/ws/Study/sample/saved-study/owner', null]]);
+      assert.deepEqual([starts, unexpected, switches], [[], [], []]);
+      if (failAt) return;
+
+      const saved = page.getByRole('log').getByRole('region', {name:'Inactive saved review', exact:true});
+      await expect(page.getByTestId('approval-action-approve')).toHaveCount(0);
+      await toggle.click();
+      await expect.poll(() => switches).toEqual([['saved-study', true]]);
+      // The ACK alone cannot restore the card. Hold replay until URL synchronization.
+      await expect.poll(() => new URL(page.url()).searchParams.get('mode')).toBe('workflow');
+      await expect(saved).toHaveCount(0);
+      replay();
+      await expect(saved).toHaveCount(1);
+      await expect(saved.locator('div[inert] h2')).toHaveText('Review the study');
+      await expect(page.locator('[data-testid="approval-action-approve"]:not([inert] *)')).toHaveCount(0);
+      assert.equal(new URL(page.url()).searchParams.get('chat_id'), 'saved-study');
+      assert.deepEqual(sockets, [['/ws/Study/sample/saved-study/owner', null]]);
+      assert.deepEqual([starts, unexpected, switches], [[], [], [['saved-study', true]]]);
+    });
+  }
+});
+
 test('a saved workflow opens after catalog discovery recovers', async t => {
   const script = await chatBundle();
   const browser = await chromium.launch();

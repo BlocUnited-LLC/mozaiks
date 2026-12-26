@@ -946,11 +946,11 @@ test('only a matching live socket can restore a pending inline review from a rep
   const reviewOwnerRef = {current:{app_id:'app',user_id:'owner'}};
   const currentWorkflowNameRef = {current:'DesignDocs'};
   const conversationModeRef = {current:'workflow'};
-  const pending = [];
+  const pending = [], received = [];
   const {onMessage} = vm.runInNewContext('({' + callback + '})', {
     connection, wsRef, currentChatIdRef, currentWorkflowNameRef, reviewOwnerRef, conversationModeRef,
     currentAppId:'app', currentUserId:'owner', workflowName:'DesignDocs', restoreInlineReviews,
-    handleIncomingRef:{current:null}, setMessagesWithLogging:fn=>pending.push(fn),
+    handleIncomingRef:{current:event=>received.push(event)}, setMessagesWithLogging:fn=>pending.push(fn),
   });
   const tool = {...reviewMessage('old').toolCall, awaiting_response:true, response_available:false,
     tool_call_status:'pending', tool_call_completed:false};
@@ -980,7 +980,32 @@ test('only a matching live socket can restore a pending inline review from a rep
     ref.current = active;
   }
   assert.equal(rows.length,0);
+  conversationModeRef.current = 'ask';
+  send(boundary(entry({...tool, user_id:'other'}), entry({...tool, display:'artifact'})));
+  assert.equal(connection.askReviews, null);
   send(frame);
+  send(frame);
+  send(boundary());
+  assert.deepEqual([...connection.askReviews.ids.keys()], ['old']);
+  assert.equal(connection.askReviews.ids.get('old').reviewId, 'old');
+  assert.equal(connection.askReviews.ids.get('old').available, false);
+  assert.equal(rows.length,0);
+  send(boundary(entry({...tool,tool_call_completed:true,tool_call_status:'responded'})));
+  send(frame);
+  assert.equal(connection.askReviews.ids.get('old').completed, true);
+  send({type:'chat.resume_boundary',data:{chat_id:'original',ag2_resume:{start_index:0,events:[]}}});
+  assert.equal(connection.askReviews, null);
+  connection.awaitingAskReplay = true;
+  const ack = {type:'chat.context_switched',data:{from_chat_id:'original',to_chat_id:'original',
+    app_id:'app',workflow_name:'DesignDocs'}};
+  received.length = 0;
+  send({...ack,data:{...ack.data,app_id:'other'}});
+  assert.equal(received.length,0);
+  assert.equal(conversationModeRef.current,'ask');
+  onMessage(ack);
+  assert.equal(received[0],ack);
+  send(frame);
+  assert.equal(connection.awaitingAskReplay,false);
   send(frame);
   assert.equal(rows.length,1);
   assert.equal(rows[0].toolCall.response_available,false);
@@ -1027,7 +1052,23 @@ test('Ask requests one server replay for an inline review missing from the selec
   const empty = () => {};
   const row = reviewMessage('pending');
   const text = {content:'prior turn'};
-  for (const [name, memory, saved, replay, current = 'chat', sent = true] of [
+  const socketHint = status => ({app_id:'app', user_id:'owner', chat_id:'chat', workflow_name:'DesignDocs',
+    ids:new Map([['pending', {reviewId:'pending',available:true,...status}]])});
+  const hint = socketHint({});
+  const inactive = {...row,toolCall:{...row.toolCall,response_available:false}};
+  for (const [name, memory, saved, replay, current = 'chat', sent = true, askReviews] of [
+    ['no snapshot', [], null, true, 'chat', true, hint],
+    ['no hint', [], null, false],
+    ['failed switch', [], null, true, 'chat', false, hint],
+    ['same live review', [row], null, false, 'chat', true, hint],
+    ['different review', [row], null, true, 'chat', true, socketHint({reviewId:'revised'})],
+    ['revoked', [row], null, true, 'chat', true, socketHint({available:false})],
+    ['no longer pending', [row], null, true, 'chat', true, socketHint({completed:true})],
+    ['completed without cache', [], null, false, 'chat', true, socketHint({completed:true})],
+    ['inactive now live', [inactive], null, true, 'chat', true, hint],
+    ['same inactive', [inactive], null, false, 'chat', true, socketHint({available:false})],
+    ...['app_id','user_id','chat_id','workflow_name'].map(key =>
+      ['other ' + key, [], null, false, 'chat', true, {...hint,[key]:'other'}]),
     ['cold', [], {}, true],
     ['only text', [text], {}, true],
     ['other event', [reviewMessage('previous')], {}, true],
@@ -1041,8 +1082,10 @@ test('Ask requests one server replay for an inline review missing from the selec
     const policy = {current:{suppressHistoryReplay:true}}, handled = {current:null};
     const pending = {current:false}, switches = [], visible = [];
     const currentChatIdRef = {current};
+    const connection = {chatId:current,askReviews};
     const resume = vm.runInNewContext(source + '\nresumeWorkflowSession;', {
-      readJsonValue:()=>({chatId:'chat',workflowName:'DesignDocs',messages:[row,text],...saved}),
+      wsRef:{current:connection}, currentAppId:'app', currentUserId:'owner',
+      readJsonValue:()=>saved === null ? null : ({chatId:'chat',workflowName:'DesignDocs',messages:[row,text],...saved}),
       getWorkflowTranscriptSnapshotKey:id=>id, logChatPersistence:empty, summarizeWorkflowTranscriptSnapshot:empty,
       summarizeWorkflowMessages:rows=>({total:rows.length,uiMessageCount:rows.filter(m=>m.toolCall).length}),
       useCallback:fn=>fn, currentChatIdRef, currentWorkflowName:'DesignDocs', currentWorkflowNameRef:{current:'DesignDocs'},
@@ -1061,8 +1104,51 @@ test('Ask requests one server replay for an inline review missing from the selec
     assert.equal(Boolean(policy.current?.suppressHistoryReplay),!replay,name);
     assert.equal(handled.current,sent ? 'chat:DesignDocs' : null,name);
     assert.equal(pending.current,sent && replay,name);
-    if (name === 'warm') assert.equal(visible[0],row);
+    if (askReviews) {
+      assert.equal(connection.askReviews, sent ? null : askReviews, name);
+      assert.equal(Boolean(connection.awaitingAskReplay), sent && replay, name);
+    }
+    if (name === 'same inactive') assert.equal(visible[0], inactive);
+    if (replay) assert.equal(visible.length, 0, name);
+    if (name === 'warm' || name === 'same live review') assert.equal(visible[0],row);
     else assert.ok(!visible.includes(row),name);
+  }
+});
+
+test('Ask stays open when a revoked review cannot be revalidated on either return path', async () => {
+  const source = await fs.readFile(path.resolve(shell, '../chat-ui/src/hooks/useConversationModeController.js'), 'utf8');
+  const empty = () => {};
+  const controller = vm.runInNewContext(source.slice(source.indexOf('const scoreWorkflowTranscriptMessages ='))
+    .replace('export function ', 'function ') + '\nuseConversationModeController;', {
+    useCallback:fn=>fn, logChatPersistence:empty, summarizeWorkflowMessages:rows=>({total:rows.length,uiMessageCount:0}),
+    readStoredWorkflowTranscriptSnapshot:()=>null, getStoredWorkflowChatId:()=>null, getStoredActiveChatId:()=>null,
+    getStoredActiveWorkflowName:()=>null, setStoredActiveChatId:empty, setStoredActiveWorkflowName:empty,
+    buildWorkflowResolutionCandidates:()=>['DesignDocs'], resolveWorkflowForChat:async()=>({workflowName:'DesignDocs'}),
+    summarizeWorkflowTranscriptSnapshot:empty,summarizeArtifactWorkspaceSnapshot:empty,
+    readStoredArtifactWorkspaceSnapshot:()=>null, URLSearchParams, setTimeout:empty,
+  });
+  for (const routed of [true,false]) {
+    const modes = [], visible = [], requests = [];
+    const row = reviewMessage('revoked');
+    const askReviews = {app_id:'app',user_id:'owner',chat_id:'chat',workflow_name:'DesignDocs',
+      ids:new Map([['revoked',{reviewId:'revoked',available:false}]])};
+    const {handleConversationModeChange} = controller({
+      currentAppId:'app',currentUserId:'owner',currentChatId:'chat',currentChatIdRef:{current:'chat'},
+      currentWorkflowName:'DesignDocs',activeWorkflowName:'DesignDocs',currentWorkflowNameRef:{current:'DesignDocs'},
+      resolveKnownWorkflowName:x=>x,workflowConfigLoaded:true,workflowConfig:{resolveKnownWorkflowName:x=>x}, applySessionRouterState:empty,
+      api:{get:async()=>routed ? {session_state:{current_chat_id:'chat',current_workflow_id:'DesignDocs'}} : {}},
+      refreshWorkflowSessions:empty,artifactWorkspaceSnapshotRef:{current:null},surfaceStateRef:{current:null},
+      modeChangeInProgressRef:{current:false},setModeChangePending:empty,conversationMode:'ask',
+      workflowMessagesSharedRef:{current:[row]},workflowMessagesCacheRef:{current:[row]},workflowMessages:[row],
+      messagesRef:{current:[]},generalMessagesCacheRef:{current:[]},sanitizeVisibleWorkflowMessages:rows=>rows,
+      workflowConnectReplayPolicyRef:{current:null},workflowReplayPendingRef:{current:false},
+      wsRef:{current:{chatId:'chat',askReviews}}, sendWsMessage:event=>{requests.push(event); return false;},
+      rememberWorkflowChatSession:empty,setActiveChatId:empty,setCurrentChatId:empty,setActiveWorkflowName:empty,
+      setCurrentWorkflowName:empty,setConversationMode:mode=>modes.push(mode),setMessagesWithLogging:x=>visible.push(x),
+    });
+    await handleConversationModeChange('workflow');
+    assert.deepEqual(requests.map(r=>[r.chat_id,r.replay_on_switch]), [['chat',true]]);
+    assert.deepEqual([modes, visible],[[],[]]);
   }
 });
 

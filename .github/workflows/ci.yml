@@ -505,6 +505,10 @@ jobs:
             web_shell/playwright/studio/approval-recovery.mjs examples/canonical-apps/community/scripts/live_environment.py \
             mozaiksai/core/{transport,workflow}/ui_tools.py mozaiksai/core/transport/run_replay.py \
             mozaiksai/core/data/persistence/persistence_manager.py mozaiksai/hosts/{runtime,studio}.py \
+            mozaiksai/core/transport/workflow_bridge.py chat-ui/src/pages/hooks/useWorkflowSubmission.js \
+            mozaiksai/core/transport/handlers/{workflow,input}_handlers.py mozaiksai/core/runtime/persistence/distributed_lock.py \
+            chat-ui/src/hooks/{useChatStartupEffects,useConversationModeController}.js \
+            chat-ui/src/{components/chat/inlineSurfaces.js,session/chatSessionStorage.js} \
             chat-ui/src/{adapters/uiToolResponse.js,core/ui/ApprovalCard.js,pages/ChatPage.js,components/chat/ChatInterface.jsx}; then
             echo 'run=false' >> "$GITHUB_OUTPUT"
           else
@@ -528,7 +532,41 @@ jobs:
           python -m pip install -e ".[dev]"
           bash scripts/ci/mongo_service.sh pull
           docker pull quay.io/keycloak/keycloak:26.0
+          # All scenarios own the same four loopback ports. Verify disposal
+          # and allow closed connections to drain before the next fresh run.
+          wait_for_studio_disposal() {
+            python - <<'PY'
+          import errno
+          import time
+          from tests.helpers.studio_approval_recovery import live
+
+          if live.docker("ps", "-aq", "--filter", f"label={live.LABEL}") or any(live.EVIDENCE_ROOT.iterdir()):
+              raise RuntimeError("Studio recovery left fixture resources behind")
+          deadline = time.monotonic() + 75
+          while True:
+              try:
+                  for port in (18443, 14443, 28443, 27443):
+                      live.free_port(port)
+                  break
+              except OSError as exc:
+                  if exc.errno != errno.EADDRINUSE or time.monotonic() >= deadline:
+                      raise
+                  time.sleep(1)
+          print("Studio fixture disposal verified")
+          PY
+          }
           python -m tests.helpers.studio_approval_recovery
+          wait_for_studio_disposal
+          python -m tests.helpers.studio_approval_recovery --ask-return
+          wait_for_studio_disposal
+          if ! git diff --quiet HEAD^ HEAD -- \
+            tests/helpers/studio_approval_recovery.py web_shell/playwright/studio/approval-recovery.mjs \
+            examples/canonical-apps/community/scripts/live_environment.py mozaiksai/hosts/runtime.py \
+            mozaiksai/core/transport/workflow_bridge.py chat-ui/src/pages/hooks/useWorkflowSubmission.js \
+            mozaiksai/core/runtime/persistence/distributed_lock.py mozaiksai/core/transport/handlers/input_handlers.py; then
+            python -m tests.helpers.studio_approval_recovery --crash
+            wait_for_studio_disposal
+          fi
 
   visual-regression:
     # Visual regression comparison against committed Playwright screenshot baselines.
