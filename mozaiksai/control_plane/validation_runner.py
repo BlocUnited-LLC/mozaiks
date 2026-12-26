@@ -632,17 +632,21 @@ def _integration_readiness_validation(
     for path in paths:
         if PurePosixPath(path).parent != PurePosixPath("services/integrations") or not path.endswith("_client.py"):
             return manual
-        if contains_symlink_component(source, path) or contains_symlink_component(workspace, path):
-            return manual
         try:
-            original = (source / path).read_bytes()
+            if contains_symlink_component(workspace, path):
+                return manual
             staged = (workspace / path).read_bytes()
             compile(staged, path, "exec", dont_inherit=True)
-            before = ast.parse(original, filename=path)
             after = ast.parse(staged, filename=path)
-        except (OSError, SyntaxError, ValueError) as exc:
+        except (OSError, SyntaxError, ValueError, RecursionError, MemoryError) as exc:
             return _result(name=name, status="failed", artifacts=paths, reason=f"Cannot validate {path}: {exc}")
-        if not after.body or ast.dump(before) != ast.dump(after):
+        try:
+            if contains_symlink_component(source, path):
+                return manual
+            before = ast.parse((source / path).read_bytes(), filename=path)
+            if not after.body or ast.dump(before) != ast.dump(after):
+                return manual
+        except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
             return manual
     return _result(
         name=name, status="passed", artifacts=paths,

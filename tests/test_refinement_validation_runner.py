@@ -543,6 +543,39 @@ def test_integration_client_promotion_uses_real_validation_evidence(tmp_path: Pa
     assert (source / path).read_text(encoding="utf-8") == (content if status == "passed" else files[path])
 
 
+@pytest.mark.parametrize("broken_source", [True, False], ids=["repair-broken-source", "deep-staged-client"])
+def test_integration_client_validation_distinguishes_source_and_staged_errors(
+    tmp_path: Path, broken_source: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = _integration_bundle_files()
+    path, content = next(iter(files.items()))
+    if broken_source:
+        files[path] = "def fetch_metrics(:\n"
+    else:
+        # Simulate a compiler depth limit without exhausting the test process's stack.
+        def reject_deep_client(*args, **kwargs):
+            raise RecursionError("maximum recursion depth exceeded during compilation")
+
+        monkeypatch.setattr(validation_runner_module, "compile", reject_deep_client, raising=False)
+
+    _, plan, staging = _stage_workspace(
+        tmp_path,
+        request="Update the analytics_provider connector.",
+        change_class="patch",
+        workflow_sequence="app_revision",
+        affected_bundle_paths=[path],
+        files=files,
+    )
+    execution = apply_scoped_refinement_changes(
+        plan=plan, staging_result=staging, changes=[ScopedRefinementChange(path=path, new_content="# Client\n" + content)]
+    )
+    validation = run_refinement_validations(plan, staging, execution)
+    name = "integration_readiness_validation"
+    assert _item(validation, name).status == ("warning" if broken_source else "failed")
+    assert name not in validation.evidence.completed
+    assert (name in validation.evidence.failed) is not broken_source
+
+
 def test_client_edit_does_not_clear_unverified_integration_setup(tmp_path: Path) -> None:
     files = _integration_bundle_files()
     path = next(iter(files))
