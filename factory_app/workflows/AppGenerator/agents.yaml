@@ -2159,7 +2159,6 @@ agents:
 
       ```json
       {
-        "max_revision_attempts": 1,
         "agent_message": "Module contract quality gate passed. Ready for typed backend schema generation."
       }
       ```

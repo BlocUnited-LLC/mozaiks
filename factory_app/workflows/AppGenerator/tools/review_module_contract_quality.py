@@ -104,17 +104,6 @@ def _dedupe(warnings: list[str]) -> list[str]:
 
 
 def review_module_contract_quality(
-    max_revision_attempts: Annotated[
-        int,
-        Field(
-            description=(
-                "Maximum automated revision loops before blocking. "
-                "Reserved for future loop-back support; currently unused "
-                "because ConfigMiddlewareAgent runs in task_run_mode and "
-                "cannot be revisited from the main workflow."
-            )
-        ),
-    ] = 1,
     agent_message: Annotated[
         str,
         Field(description="Concise message from ModuleContractQualityAgent (ignored by the tool)."),
