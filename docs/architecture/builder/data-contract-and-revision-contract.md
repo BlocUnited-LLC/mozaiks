@@ -434,7 +434,27 @@ its own declared placeholder on insert. The explicit module
 writes must include create and exclude that field from every client input.
 Scope and owner fields never qualify. For example, a `ProjectTask` may declare
 `task_id` this way. Mongo assigns both values at insert. Existing records
-are unchanged. Prefer `project_task_id` for new designs.
+are unchanged. Prefer `project_task_id` with a null default for new designs.
+
+DesignDocs records a correction to `server-assigned` when a new design
+gives one eligible, immutable, scope-unique abbreviated ID a fixed default
+that would collide on the second insert. It preserves natural keys and
+client-writable fields. Ambiguous assignments and already assembled contracts
+with a conflicting default fail validation. Regenerate the affected contract
+and module schema before use. Existing rows are never rekeyed automatically.
+
+A server-assigned alias identifies the reviewed row for custom mutations
+and page selection even when `search_by` is null. The canonical get selector
+does not change. Neither the alias nor the storage ID is a workflow input.
+A declared record precondition must resolve to one versioned collection.
+A request for a matching entity ID without a valid version target fails
+before the handler can write.
+
+Canonical create/update responses declare Mongo `_id` when it is the generated
+ID. Custom writes may return a public ID only. Page admission and final
+validation reject direct checks that throw on an ID absent from the action's
+declared item fields. Use the returned public key or fetch the saved record.
+Dynamic response transformations still require browser verification.
 
 A custom decision using this key and a managed update timestamp must bind both
 from the same setup row. Only the canonical producer's required

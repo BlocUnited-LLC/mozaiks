@@ -33,6 +33,8 @@ from mozaiksai.core.runtime.persistence.collection_writes import (
     approved_write_request,
     canonical_write_fields,
     canonical_write_input_schema,
+    checked_version_target,
+    version_identity,
     versioned_record_target,
 )
 from mozaiksai.core.semantics.closed_contract_schema import import_closed_contract_schema
@@ -180,6 +182,10 @@ def _record_schema(shape: dict[str, Any]) -> dict[str, Any]:
         properties[field_name] = declaration
         if field.get("required"):
             required.append(field_name)
+    # Keep the response in sync with the generated record serializer and list/get.
+    if shape["id_field"] == "_id" and "_id" not in properties:
+        properties["_id"] = {"type": "string"}
+        required.append("_id")
     result: dict[str, Any] = {"type": "object", "properties": properties}
     if required:
         result["required"] = required
@@ -830,7 +836,7 @@ def _close_record_versions(
             continue
         where = f"{module_id}/{name}.input_schema"
         request = _materialize_schema_contract(schema, closed_request=True, where=where)
-        target = versioned_record_target(collections, request.get("required") or [])
+        target = checked_version_target(collections, request.get("required") or [])
         if target is None:
             continue
         _, key = target
@@ -857,8 +863,9 @@ def _close_record_versions(
         from .module_smoke_fixtures import bind_record_versions
 
         # Only writes implemented by the generator guarantee the item envelope.
+        keys = {row["name"]: version_identity(row) for row in collections}
         item_actions = {
-            canonical_write_action_id(shape["entity"], op): shape["id_field"]
+            canonical_write_action_id(shape["entity"], op): keys[shape["name"]]
             for shape in write_shapes for op in shape["operations"] if op in {"create", "update"}
         }
         bundle[_FIXTURES_KEY] = bind_record_versions(module_id, bundle[_FIXTURES_KEY], selectors, item_actions)

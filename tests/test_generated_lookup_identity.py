@@ -9,13 +9,25 @@ import pytest
 import yaml
 
 from mozaiksai.core.runtime.persistence.collection_writes import (
+    DataContractFieldError,
     RecordVersion,
     assigned_record_id,
+    checked_version_target,
     generated_lookup_id,
     record_id_field,
+    version_identity,
     versioned_record_target,
 )
+from mozaiksai.core.runtime.persistence.intent_loader import (
+    DataContractLoadError,
+    iter_data_contract_collections,
+)
 from mozaiksai.core.runtime.persistence.mongo import MongoPersistenceContext
+from mozaiksai.core.workflow.generator_support.data_contract_fields import (
+    normalize_structured_defaults,
+    read_lookup_field,
+    validate_collection_fields,
+)
 from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import (
     SCHEMA_VERSION,
     load_module_smoke_fixtures,
@@ -163,6 +175,102 @@ def test_no_inference_from_an_id_suffix_or_unique_index_alone(case):
         field["default"] = "server-assigned"
         row["search_by"] = None
         assert assigned_record_id(row) is None
+
+
+@pytest.mark.parametrize("default", ["server_generated", "fixed-value", ""])
+def test_only_design_can_correct_a_constant_unique_key_before_the_second_insert(default):
+    row = collection()
+    row["search_by"] = None
+    row["fields"][0]["default"] = default
+    with pytest.raises(DataContractFieldError, match="immutable unique ID"):
+        validate_collection_fields(row, "desk")
+    with pytest.raises(DataContractLoadError, match="pair_id"):
+        list(iter_data_contract_collections(contract(row)))
+    assert row["fields"][0]["default"] == default
+    assert len(normalize_structured_defaults(row, "desk")) == 1
+    assert normalize_structured_defaults(row, "desk") == []
+    validate_collection_fields(row, "desk")
+    assert row["fields"][0]["default"] == "server-assigned"
+    assert read_lookup_field(row) == "_id"
+    assert version_identity(row) == "pair_id"
+    assert versioned_record_target([row], ["pair_id", "expected_updated_at"]) == ("pairs", "pair_id")
+
+
+@pytest.mark.parametrize("case", ["unrelated", "writable", "natural", "owner", "nonunique", "ambiguous"])
+def test_design_does_not_repurpose_a_business_field_or_choose_between_ids(case):
+    row = collection()
+    row["search_by"] = None
+    row["fields"][0]["default"] = "constant"
+    if case == "unrelated":
+        row["entity"] = "Invoice"
+    elif case == "writable":
+        row["lifecycle"]["module_writes"][0]["fields"].append("pair_id")
+    elif case == "natural":
+        row["fields"][0]["name"] = row["indexes"][0]["keys"][1]["field"] = "slug"
+    elif case == "owner":
+        row["owner_field"] = "pair_id"
+    elif case == "nonunique":
+        row["indexes"][0]["unique"] = False
+    else:
+        row["entity"] = "SavedEditorialPair"
+        row["fields"].append(dict(row["fields"][0], name="editorial_pair_id"))
+        row["indexes"].append({"keys": [{"field": "editorial_pair_id", "order": 1}], "unique": True})
+    before = deepcopy(row)
+    assert not normalize_structured_defaults(row, "desk")
+    assert row == before
+    if case == "ambiguous":
+        with pytest.raises(DataContractFieldError, match="immutable unique ID"):
+            validate_collection_fields(row, "desk")
+
+
+@pytest.mark.parametrize("primary_key", ["editorial_pair_id", "id"])
+def test_foreign_key_on_a_collection_with_its_own_id_does_not_own_the_version(primary_key):
+    pairs = dict(collection(), entity="Pair", search_by=None)
+    references = dict(collection(), name="references", search_by=None, indexes=[])
+    references["fields"].append({"name": primary_key, "type": "string", "required": True})
+    references["lifecycle"]["module_writes"][0]["fields"].append("pair_id")
+    required = ["pair_id", "expected_updated_at"]
+    assert checked_version_target([pairs, references], required) == ("pairs", "pair_id")
+    assert checked_version_target([references], required) is None
+    with pytest.raises(DataContractFieldError, match="requires one managed record"):
+        checked_version_target([pairs, references], [*required, primary_key])
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_writable_reference_on_a_mongo_collection_does_not_compete_with_the_version_owner(operation):
+    pairs = dict(collection(), entity="Pair", search_by=None)
+    references = dict(collection(), name="references", search_by=None, indexes=[])
+    write = next(w for w in references["lifecycle"]["module_writes"] if w["operation"] == operation)
+    write["fields"].append("pair_id")
+    required = ["pair_id", "expected_updated_at"]
+    for rows in ([pairs, references], [references, pairs]):
+        assert checked_version_target(rows, required) == ("pairs", "pair_id")
+        assert checked_version_target(rows, ["pair_id"]) == ("pairs", "pair_id")
+    # A reference alone is never an enforceable version target.
+    with pytest.raises(DataContractFieldError, match="requires one managed record"):
+        checked_version_target([references], required)
+    # Contradictory ownership declarations must still fail closed.
+    for declared in (dict(references, search_by="pair_id"), references):
+        if declared is references:
+            declared["fields"][0]["default"] = "server-assigned"
+        with pytest.raises(DataContractFieldError, match="requires one managed record"):
+            checked_version_target([pairs, declared], required)
+
+
+def test_guard_cannot_be_silently_bypassed_with_storage_id_or_ambiguous_alias():
+    row = collection()
+    row["search_by"] = None
+    row["fields"][0]["default"] = "server-assigned"
+    params = {"_id": "abc", "expected_updated_at": "2026-01-01T00:00:00.123Z"}
+    with pytest.raises(DataContractFieldError, match="requires one managed record"):
+        RecordVersion.from_request("desk", [row], list(params), params)
+    params["pair_id"] = params.pop("_id")
+    other = dict(collection(), entity="SpecialPair", name="other", indexes=[])
+    with pytest.raises(DataContractFieldError, match="requires one managed record"):
+        checked_version_target([row, other], ["pair_id"])
+    with pytest.raises(DataContractFieldError, match="requires one managed record"):
+        RecordVersion.from_request("desk", [row, other], list(params), params)
+    assert RecordVersion.from_request("desk", [row], list(params), params).key == "pair_id"
 
 
 def test_timestamp_and_lookup_guard_the_same_row():

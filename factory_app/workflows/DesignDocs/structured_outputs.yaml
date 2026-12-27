@@ -137,8 +137,9 @@ models:
           null for no default. It must decode to the declared type: "true"
           only for boolean, "0" for integer/number, "[]" or "{}" for
           array/object; a string field also accepts a bare string
-          ("pending"). "null" is never a default: omit it and set
-          required=false or nullable=true instead.
+          ("pending"). Use null for a generated full entity ID. A unique
+          immutable ID cannot have a constant default. "null" is never a
+          default: omit it and set required=false or nullable=true instead.
       enum:
         type: optional_list
         items: str

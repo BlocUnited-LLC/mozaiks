@@ -385,6 +385,42 @@ def test_service_prompt_projects_post_dispatch_fields_from_the_admitted_module()
     assert "  - revise: task_id, title" in text.splitlines()
 
 
+def test_flat_setup_uses_the_assigned_alias_even_when_get_uses_the_storage_id():
+    context = _context("revise", "approve")
+    row = context["data_contract"]["surfaces"][0]["collections"][0]
+    context["design_surface_map"]["surfaces"][0]["primary_entities"] = ["ProjectTask"]
+    context["app_build_plan"]["capability_packs"][0]["primary_entities"] = ["ProjectTask"]
+    row.update(entity="ProjectTask", search_by=None)
+    row["fields"][0]["default"] = "server-assigned"
+    row["lifecycle"]["module_writes"] = [{"operation": "create", "fields": ["title"]}]
+    source = _sample()
+    first, change = source["module_contract"]["fixtures_yaml"]["fixtures"][0]["setup"]
+    first["action"] = "create_project_task"
+    change["params"][0]["response_path"] = ["task_id"]
+    closed = close_module_actions(source, **context)
+    changed = closed["module_contract"]["fixtures_yaml"]["fixtures"][0]["setup"][1]
+    assert changed["params"] == [_ref("task_id", "first"), _ref(VERSION, "first")]
+    assert VERSION in _actions(closed)["revise"]["input_schema"]["required"]
+    files = extract_code_file_map_from_payload(closed)
+    files["data/contract.json"] = json.dumps(context["data_contract"])
+    assert (MODULE, "approve") in load_module_smoke_fixtures(files)
+
+
+def test_explicit_guard_requires_an_enforceable_target_at_compilation_and_final_validation():
+    context = _context("revise", "approve")
+    row = context["data_contract"]["surfaces"][0]["collections"][0]
+    row["fields"][-1]["required"] = False
+    action = _action("approve")
+    action["input_schema"] = _inputs("task_id", VERSION)
+    with pytest.raises(ValueError, match="expected_updated_at requires one"):
+        close_module_actions(_output([action, _action("revise")]), **context)
+    files = _service_files("async def approve(ctx, params): return params['task_id']\n")
+    files["data/contract.json"] = json.dumps(context["data_contract"])
+    result = validate_module_implementation_contract(files)
+    errors = [d for d in result["failed_tests"] if d["test"] == "module_record_version_target"]
+    assert len(errors) == 2 and all(err["path"] == MANIFEST for err in errors)
+
+
 def test_task_and_final_validation_reject_consumed_version_in_both_module_functions():
     files = _service_files("""
 async def revise(ctx, params):

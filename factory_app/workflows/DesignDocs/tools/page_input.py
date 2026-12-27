@@ -6,7 +6,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from mozaiksai.core.runtime.persistence.collection_writes import record_id_field
+from mozaiksai.core.runtime.persistence.collection_writes import version_identity
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.workflow.context.authority import (
     CALLER_INPUT_WRITER,
@@ -73,8 +73,9 @@ def _resolve_page_input(
     ):
         raise ValueError(f"{path} requires the approved collection fields")
     declared = {field["name"]: field["type"] for field in columns}
-    key = record_id_field(record, list(declared))
-    excluded = {record.get("owner_field"), key}
+    # Select by the same public key a successful mutation returns. The GET selector may still be Mongo _id.
+    key = version_identity(record)
+    excluded = {record.get("owner_field"), "_id", key}
     inputs = {}
     for field in binding["fields"]:
         kind = declared.get(field)

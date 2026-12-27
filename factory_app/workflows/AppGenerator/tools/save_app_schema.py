@@ -1506,16 +1506,13 @@ def save_app_schema(
         # One rejection carries every defect it can see. Reporting the first one and
         # stopping meant a page with three independent faults needed three turns
         # against a two-turn budget, and the run died one fix short.
-        from factory_app.workflows.AppGenerator.tools.page_record_versions import (
-            check_versioned_calls,
-            versioned_actions,
-        )
+        from factory_app.workflows.AppGenerator.tools.page_record_versions import check_record_calls
 
         page_defects = [
-            f"{issue['error']} {issue['fix_suggestion']}" for issue in check_versioned_calls(
+            f"{issue['error']} {issue['fix_suggestion']}" for issue in check_record_calls(
                 {entry.get("path") or "": entry.get("content") or ""
                  for entry in custom_route_bundle_page_files(custom_route_bundle)},
-                versioned_actions(modules),
+                modules,
             )
         ]
         for page in page_list:

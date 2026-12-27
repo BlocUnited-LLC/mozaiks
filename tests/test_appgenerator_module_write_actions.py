@@ -1446,6 +1446,10 @@ def test_generated_id_is_the_entity_id_field_never_a_natural_search_key():
     actions = _actions(_closed(contract=no_declared_id))
     assert sorted(actions["create_task"]["input_schema"]["properties"]) == ["display_name", "email"]
     assert actions["update_task"]["input_schema"]["required"] == ["_id"]
+    for name in ("create_task", "update_task"):
+        item = actions[name]["output_schema"]["properties"]["item"]
+        assert item["properties"]["_id"] == {"type": "string"}
+        assert "_id" in item["required"]
     owner_named_like_id = _contract(fields=[_field("user_id"), _field("title"), _field("created_at", "date")])
     owner_named_like_id["surfaces"][0]["collections"][0]["entity"] = "User"
     owner_named_like_id["surfaces"][0]["collections"][0]["search_by"] = "user_id"

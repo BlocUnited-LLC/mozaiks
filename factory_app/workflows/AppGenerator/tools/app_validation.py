@@ -73,7 +73,7 @@ from mozaiksai.core.runtime.app.auth_contract import AppAuthContractError
 from mozaiksai.core.runtime.app.module_loader import is_handler_method_name, module_diagnostic_path
 from mozaiksai.core.runtime.persistence.collection_writes import (
     EXPECTED_UPDATED_AT,
-    versioned_record_target,
+    checked_version_target,
 )
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.workflow.context.frozen import detach
@@ -81,6 +81,7 @@ from mozaiksai.core.workflow.generator_support.app_validation_strategy import (
     resolve_app_validation_strategy,
 )
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
+    ModuleActionIndex,
     pack_owned_output_paths,
 )
 from mozaiksai.core.workflow.generator_support.module_authored_code import (
@@ -597,6 +598,7 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
     warnings: list[str] = []
     module_reports: list[dict[str, Any]] = []
     guarded_actions: set[tuple[str, str]] = set()
+    page_actions: ModuleActionIndex = {}
     parsed_backend: dict[str, ast.Module] = {}
 
     # A partial manifest check can use the declared request alone. On a complete
@@ -724,11 +726,20 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
                 )
                 continue
             action_id = str(action.get("id") or "").strip() or f"actions[{index}]"
+            page_actions.setdefault(module_id, {})[action_id] = action
             required_fields = _input_schema_required_fields(action)
-            guarded = EXPECTED_UPDATED_AT in required_fields and (
-                "data/contract.json" not in files
-                or versioned_record_target(collections.get(module_id, []), required_fields) is not None
-            )
+            try:
+                guarded = EXPECTED_UPDATED_AT in required_fields and (
+                    "data/contract.json" not in files
+                    or checked_version_target(collections.get(module_id, []), required_fields) is not None
+                )
+            except ValueError as exc:
+                guarded = False
+                failed_tests.append({
+                    "test": "module_record_version_target", "path": module_yaml_path,
+                    "error": f"{action_id}: {exc}",
+                    "fix_suggestion": "Bind the request to the collection's declared immutable record ID and version.",
+                })
             if guarded:
                 guarded_actions.add((module_id, action_id))
             handler_method = str(action.get("handler_method") or "").strip()
@@ -819,12 +830,10 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
 
         module_reports.append(module_report)
 
-    if guarded_actions:
-        from factory_app.workflows.AppGenerator.tools.page_record_versions import (
-            check_versioned_calls,
-        )
+    if page_actions:
+        from factory_app.workflows.AppGenerator.tools.page_record_versions import check_record_calls
 
-        failed_tests.extend(check_versioned_calls(files, guarded_actions))
+        failed_tests.extend(check_record_calls(files, page_actions, guarded=guarded_actions))
     if not module_reports:
         warnings.append("No generated modules/*/module.yaml files found; module implementation validation was advisory.")
 

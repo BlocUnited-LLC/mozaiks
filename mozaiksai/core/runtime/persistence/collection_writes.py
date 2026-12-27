@@ -31,7 +31,7 @@ class RecordVersion:
     def from_request(
         cls, module: str, collections: Iterable[Mapping[str, Any]], required: Collection[str], params: Mapping[str, Any],
     ) -> RecordVersion:
-        target = versioned_record_target(collections, required)
+        target = checked_version_target(list(collections), required)
         if target is None:
             raise ValueError("Expected one versioned record")
         collection, key = target
@@ -122,39 +122,67 @@ class AssignedRecordId:
     placeholder: str
 
 
-def assigned_record_id(collection: Mapping[str, Any]) -> AssignedRecordId | None:
-    """Resolve one immutable ID alias at insert without changing the get selector."""
-    fields = {
+def _eligible_record_alias(
+    collection: Mapping[str, Any], fields: Mapping[str, Mapping[str, Any]], key: str,
+) -> bool:
+    if not key.endswith("_id") or key in SCOPE_FIELDS or key in {"_id", collection.get("owner_field")}:
+        return False
+    # Only an abbreviated entity ID, never e.g. external_id on an invoice.
+    entity = collection.get("entity")
+    if not isinstance(entity, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", entity):
+        return False
+    if not (entity_identifier(entity) + "_id").endswith("_" + key):
+        return False
+    lifecycle = collection.get("lifecycle")
+    if not isinstance(lifecycle, Mapping) or lifecycle.get("write_mode") != "module_action":
+        return False
+    writes = lifecycle.get("module_writes")
+    if (not isinstance(writes, list)
+            or not all(isinstance(w, Mapping) and isinstance(w.get("fields"), list) for w in writes)
+            or not any(w.get("operation") == "create" for w in writes)
+            or any(key in w["fields"] for w in writes)):
+        return False
+    field = fields.get(key, {})
+    return (
+        field.get("type") == "string" and field.get("required") is True
+        and not field.get("nullable") and not field.get("enum")
+        and record_id_field(collection, list(fields)) == "_id" and search_by_is_unique(collection, key)
+    )
+
+
+def _declared_fields(collection: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    return {
         f["name"]: f for f in collection.get("fields") or []
         if isinstance(f, Mapping) and isinstance(f.get("name"), str)
     }
+
+
+def assigned_record_id(collection: Mapping[str, Any]) -> AssignedRecordId | None:
+    """Resolve one immutable ID alias at insert without changing the get selector."""
+    fields = _declared_fields(collection)
     key = collection.get("search_by")
     if key is None:
         marked = [name for name, field in fields.items() if field.get("default") == "server-assigned"]
         if len(marked) != 1:
             return None
         key = marked[0]
-    if (not isinstance(key, str) or not key.endswith("_id") or key in SCOPE_FIELDS
-            or key in {"_id", collection.get("owner_field")} or not collection.get("entity")):
+    if not isinstance(key, str) or not _eligible_record_alias(collection, fields, key):
         return None
-    # Only an abbreviated entity ID, never e.g. external_id on an invoice.
-    entity = collection["entity"]
-    if not isinstance(entity, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", entity):
+    default = fields[key].get("default")
+    if default not in ("", "server-assigned"):
         return None
-    if not (entity_identifier(entity) + "_id").endswith("_" + key):
-        return None
-    lifecycle = collection.get("lifecycle") or {}
-    writes = lifecycle.get("module_writes") or []
-    if (lifecycle.get("write_mode") != "module_action" or not any(w.get("operation") == "create" for w in writes)
-            or any(key in w.get("fields", ()) for w in writes)):
-        return None
-    field = fields.get(key, {})
-    if (field.get("type") != "string" or field.get("required") is not True or field.get("nullable")
-            or field.get("default") not in ("", "server-assigned") or field.get("enum")
-            or record_id_field(collection, list(fields)) != "_id"
-            or not search_by_is_unique(collection, key)):
-        return None
-    return AssignedRecordId(key, field["default"])
+    return AssignedRecordId(key, default)
+
+
+def fixed_record_aliases(collection: Mapping[str, Any]) -> list[str]:
+    """A fixed default on an immutable, scope-unique ID collides on the second insert."""
+    fields = _declared_fields(collection)
+    assigned = assigned_record_id(collection)
+    return [
+        name for name, field in fields.items()
+        if field.get("default") is not None and (assigned is None or name != assigned.field)
+        and _eligible_record_alias(collection, fields, name)
+    ]
 
 
 def generated_lookup_id(collection: Mapping[str, Any]) -> str | None:
@@ -165,7 +193,41 @@ def generated_lookup_id(collection: Mapping[str, Any]) -> str | None:
 
 def version_identity(collection: Mapping[str, Any]) -> str:
     """The declared string identifier usable in reviewed write requests."""
-    return generated_lookup_id(collection) or record_id_field(collection, [f["name"] for f in collection.get("fields") or []])
+    assigned = assigned_record_id(collection)
+    return assigned.field if assigned else record_id_field(collection, [f["name"] for f in collection.get("fields") or []])
+
+
+def record_version_candidate(
+    collection: Mapping[str, Any], required: Collection[str], *, bound_key: str | None = None,
+) -> bool:
+    """Recognize attempts to guard an owned record, even when its alias is invalid."""
+    if not collection.get("entity"):
+        return False
+    fields = _declared_fields(collection)
+    canonical = record_id_field(collection, list(fields))
+    if canonical in required:
+        return True
+    # An explicit primary key takes precedence over suffixes on related records.
+    if canonical != "_id":
+        return False
+    # Once another collection owns the key, a writable reference is not a
+    # competing ID. Keep conflicting lookup and assignment declarations visible.
+    if (bound_key is not None and bound_key in fields and bound_key != collection.get("search_by")
+            and fields[bound_key].get("default") != "server-assigned"):
+        lifecycle = collection.get("lifecycle") or {}
+        if lifecycle.get("write_mode") == "module_action" and any(
+            write.get("operation") in {"create", "update"} and bound_key in (write.get("fields") or [])
+            for write in lifecycle.get("module_writes") or []
+        ):
+            del fields[bound_key]
+    # A client must not be able to request a version on a shortened entity ID
+    # and have it silently treated as an unrelated business parameter.
+    full = entity_identifier(collection["entity"]) + "_id"
+    return any(
+        key in required and key.endswith("_id") and key not in SCOPE_FIELDS
+        and key != collection.get("owner_field") and (key == full or full.endswith("_" + key))
+        for key in fields
+    )
 
 
 def next_record_timestamp(previous: datetime) -> datetime:
@@ -196,6 +258,22 @@ def versioned_record_target(
         if target or not (is_managed_timestamp(stamp) and stamp.get("required") and not stamp.get("nullable")):
             return None
         target = collection["name"], key
+    return target
+
+
+def checked_version_target(
+    collections: Collection[Mapping[str, Any]], required: Collection[str],
+) -> tuple[str, str] | None:
+    """Never accept an explicit record precondition that dispatch cannot enforce."""
+    target = versioned_record_target(collections, required)
+    if target is not None or EXPECTED_UPDATED_AT in required:
+        candidates = sum(
+            record_version_candidate(row, required, bound_key=target[1] if target else None) for row in collections
+        )
+        if candidates > 1 or (candidates and target is None):
+            raise DataContractFieldError(
+                f"{EXPECTED_UPDATED_AT} requires one managed record ID and a required non-null updated_at timestamp"
+            )
     return target
 
 
@@ -276,6 +354,12 @@ def canonical_write_fields(collection: Mapping[str, Any]) -> dict[str, tuple[str
             raise DataContractFieldError(f"{location}.{operation} needs unique fields, at least one for update and none for delete")
         operations[operation] = tuple(names)
     if "create" in operations:
+        fixed = fixed_record_aliases(collection)
+        if fixed:
+            raise DataContractFieldError(
+                f"{location}: immutable unique ID {fixed!r} cannot use a constant default. "
+                "Declare one server-assigned ID or use the full entity ID."
+            )
         required = {name for name in writable if fields[name].get("required") and fields[name].get("default") is None}
         missing = required.difference(operations["create"])
         if missing:

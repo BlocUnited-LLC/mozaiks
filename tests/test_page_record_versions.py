@@ -10,7 +10,7 @@ from factory_app.workflows.AppGenerator.tools.app_validation import (
 from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import (
     _build_file_contracts_body,
 )
-from factory_app.workflows.AppGenerator.tools.page_record_versions import check_versioned_calls
+from factory_app.workflows.AppGenerator.tools.page_record_versions import check_record_calls
 
 PAGE = "ui/pages/custom/Review.jsx"
 MANIFEST = "modules/notes/module.yaml"
@@ -100,4 +100,81 @@ def test_unrelated_module_same_action_and_custom_payload_remain_valid():
         moduleAction('notes', 'approve', {note_id, expected_updated_at});
         moduleAction('notes', 'list_notes', {});
     """
-    assert not check_versioned_calls({PAGE: source}, {("notes", "approve")})
+    assert not check_record_calls({PAGE: source}, {"notes": {"approve": {}}}, guarded={("notes", "approve")})
+
+
+def _response_files(guard, *, key="note_id"):
+    files = _files("note_id, expected_updated_at")
+    module = yaml.safe_load(files[MANIFEST])
+    module["actions"][0]["output_schema"] = {
+        "type": "object", "required": ["item"],
+        "properties": {"item": {"type": "object", "required": [key], "properties": {key: {"type": "string"}}}},
+    }
+    # List/GET results can expose the storage selector without promising it on writes.
+    module["actions"][1]["output_schema"] = {
+        "type": "object", "properties": {"item": {"type": "object", "properties": {"_id": {"type": "string"}}}},
+    }
+    files[MANIFEST] = yaml.safe_dump(module)
+    files[PAGE] = (
+        "const MODULE_ID = 'notes'; async function save(note_id, expected_updated_at) {"
+        "const result = await moduleAction(MODULE_ID, 'approve', {note_id, expected_updated_at});"
+        + guard + " }"
+    )
+    return files
+
+
+@pytest.mark.parametrize("guard", [
+    "const saved = result?.item; if (!saved?._id) throw new Error('Not saved');",
+    "if (!result.item._id) { /* missing */ throw new Error('No record'); }",
+])
+def test_reject_undeliverable_response_identity_on_page_and_assembled_bundle(guard, tmp_path, monkeypatch):
+    from tests.test_appgenerator_save_app_schema import (
+        _Context,
+        _custom_route_bundle,
+        save_app_schema_module,
+    )
+
+    files = _response_files(guard)
+    result = validate_module_implementation_contract(files)
+    assert [(issue["test"], issue["path"]) for issue in result["failed_tests"]] == [("page_record_response", PAGE)]
+    monkeypatch.setattr(save_app_schema_module, "_resolve_output_dir", lambda **_: tmp_path)
+    context = _Context({"generated_files": {MANIFEST: files[MANIFEST]}})
+    bundle = _custom_route_bundle()
+    page = bundle["page_files"][0]
+    page["content"] += "\n" + files[PAGE]
+    with pytest.raises(ValueError, match=r"notes\.approve does not declare item\._id"):
+        save_app_schema_module.save_app_schema(
+            manifest={"app_name": "Review", "version": "1.0.0", "default_route": "/deal-room",
+                      "pages": [], "custom_routes": ["deal-room"]},
+            pages=[], custom_route_bundle=bundle, context_variables=context,
+        )
+    assert not context.get("app_schema_ready")
+    assert not (tmp_path / page["path"]).exists()
+
+
+def test_response_identity_check_runs_without_any_versioned_action():
+    files = _response_files("if (!result.item._id) throw Error();")
+    module = yaml.safe_load(files[MANIFEST])
+    action = module["actions"][0]
+    action["input_schema"]["required"].remove("expected_updated_at")
+    del action["input_schema"]["properties"]["expected_updated_at"]
+    files[MANIFEST] = yaml.safe_dump(module)
+    files[PAGE] = files[PAGE].replace(", expected_updated_at", "")
+    result = validate_module_implementation_contract(files)
+    assert [issue["test"] for issue in result["failed_tests"]] == ["page_record_response"]
+
+
+@pytest.mark.parametrize(("guard", "key"), [
+    ("const saved = result?.item; if (!saved?.note_id) throw Error();", "note_id"),
+    ("if (!result?.item?._id) throw Error();", "_id"),
+    ("if (!result?.item?._id) return refresh();", "note_id"),
+    ("if (!result.item._id && !result.item.note_id) throw Error();", "note_id"),
+    ("const saved = normalize(result.item); if (!saved._id) throw Error();", "note_id"),
+    ("const other = await moduleAction('notes', 'list_notes'); if (!other.item._id) throw Error();", "note_id"),
+    ("function other(result) { if (!result.item._id) throw Error(); }", "note_id"),
+])
+def test_direct_record_guard_preserves_declared_keys_and_legitimate_fallbacks(guard, key):
+    files = _response_files(guard, key=key)
+    result = validate_module_implementation_contract(files)
+    assert result["passed"], result["failed_tests"]
+    assert not check_record_calls({PAGE: files[PAGE]}, {})
