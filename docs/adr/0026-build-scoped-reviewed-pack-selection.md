@@ -4,6 +4,13 @@ Date: 2026-11-18
 
 Status: proposed; implementation and live acceptance are pending
 
+Note 2026-12-15: [ADR 0029](0029-deterministic-subscriptions.md) supersedes
+this ADR's provider-choice language for apps that take money: the owner's
+explicit provider choice at design review and the distinct self-managed
+assignment provider. From ADR 0029's WP3C the `mozaikspay` pack is selected by
+code from the approved money flows, there is no provider to choose, and the
+self-managed path is deleted. Until then, do not extend that language.
+
 ## Context
 
 The live Factory traversal on OSS `65c4c259` reached AppGenerator but reported

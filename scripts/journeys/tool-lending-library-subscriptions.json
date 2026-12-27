@@ -1,0 +1,26 @@
+{
+  "schema_version": "mozaiks.traversal_scenario.v1",
+  "idea": "A tool-lending library for a neighbourhood association. Members browse a catalogue of tools, request to borrow one for a date range, an admin approves or declines, and the app tracks due dates and flags overdue items. Borrowing hand tools is free; borrowing power tools needs a paid monthly membership.",
+  "answers": [
+    "Members are neighbours who sign in with email. Admins are two volunteer coordinators.",
+    "Start with the catalogue and the borrow-request approval flow. Reminders can come second.",
+    "Due-date tracking with an overdue list for admins is essential for version one.",
+    "Hand tools are free to borrow. Borrowing power tools needs a paid monthly membership; members pay through the app. No AI workflows — ordinary modules and pages cover it.",
+    "Light mode, soft teal #2F9C95 primary with a warm sand accent, clean humanist sans, rounded corners.",
+    "That matches the tool-lending library I described. Please proceed.",
+    "Yes — catalogue, borrow requests with admin approval, due dates, an overdue list and a paid monthly membership for power tools. Nothing beyond that for version one.",
+    "Correct, that is the whole scope. Please produce the concept blueprint for it.",
+    "Confirmed: a tool-lending library with a paid monthly membership for power tools, no social features. Go ahead.",
+    "Yes, that is the app. Proceed to the next stage."
+  ],
+  "anchors": [
+    "Yes — a tool-lending library: catalogue, borrow requests with admin approval, due dates, overdue list, and a paid monthly membership for power tools. Nothing more for version one.",
+    "Correct as described. Light mode, soft teal #2F9C95 with a warm sand accent, clean humanist sans. Please continue.",
+    "Confirmed: Hand tools are free to borrow. Borrowing power tools needs a paid monthly membership; members pay through the app. No social features, no AI workflows. Ordinary modules and pages. Proceed.",
+    "That is the app. Go ahead with the next stage."
+  ],
+  "expected_money_flows": [
+    "subscriptions"
+  ],
+  "test_only": true
+}

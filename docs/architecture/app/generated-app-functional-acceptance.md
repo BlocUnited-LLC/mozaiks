@@ -50,7 +50,7 @@ A generated app is functionally complete when:
   `NotImplementedError`, or `*_NOT_IMPLEMENTED` placeholders.
 - The app bundle loads through `AppLoader` without startup import errors.
 
-The gate does not require real Stripe, Azure, GitHub, DNS, or BlocUnited hosted
+The gate does not require real payment-processor, Azure, GitHub, DNS, or BlocUnited hosted
 credentials. External provider configuration may fail clearly at runtime, but an
 internally declared app route/action/facade must not be missing.
 

@@ -1,5 +1,14 @@
 # Core Monetization Scope
 
+> Superseded in part by
+> [ADR 0029](../../adr/0029-deterministic-subscriptions.md) (see the
+> [ADR 0004 amendment](../../adr/0004-mozaikspay-first-commercialization-boundary.md#amendment-2026-12-15-mozaikspay-only)):
+> MozaiksPay is the only payment provider for apps that take money, and from
+> ADR 0029's WP3C the owner-approved `money_flows` list replaces `monetized`
+> as the selling switch.
+> Any other provider choice described here is retired by ADR 0029's WP3C;
+> until then, do not extend it.
+
 Mozaiks uses `monetized` as an intent signal, not as a build route. The OSS
 factory keeps first-class monetization intentionally small: subscription access,
 token/usage billing, and provider-neutral fulfillment. Other money flows remain

@@ -358,7 +358,11 @@ When working in or generating app services:
 - Do not create entitlement grant adapters under services. SaaS plans live in
   `app/config/subscriptions.yaml`, assignment state lives in the configured app
   data alias, and runtime enforcement is handled by the OSS
-  `ConfiguredEntitlementAdapter`.
+  `ConfiguredEntitlementAdapter`. Assignment records must change only through
+  MozaiksPay fulfillment commands (ADR 0029). The self-managed
+  `entitlement_dispatch` pack (removed by WP3C) and the fulfillment sources
+  other than `mozaikspay` and `test` (removed by WP4) still exist until then;
+  do not extend them.
 
 ## Generated Secret Contract
 

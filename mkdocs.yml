@@ -335,3 +335,4 @@ nav:
       - adr/0025-authenticated-journal-replay-and-app-data-transactions.md
       - adr/0026-build-scoped-reviewed-pack-selection.md
       - adr/0028-workflow-results-on-private-records.md
+      - adr/0029-deterministic-subscriptions.md

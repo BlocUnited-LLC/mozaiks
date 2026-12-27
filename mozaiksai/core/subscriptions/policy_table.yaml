@@ -1,0 +1,729 @@
+# Subscription and payment rules for apps that take money through MozaiksPay.
+#
+# Each row is one rule in plain language, with the few typed fields code will
+# read. ADR 0029 (docs/adr/0029-deterministic-subscriptions.md) records the
+# decision. The Mozaiks owner signs these rows off on the pull request that
+# adds or changes them.
+#
+# Who reads this file:
+# - today: tests only, tests/test_subscription_policy_table.py (parse and
+#   shape) and tests/test_user_facing_processor_names.py (naming); no runtime
+#   code reads it;
+# - planned (ADR 0029, implementation order): the runtime resolver and writer,
+#   the compiler and the conformance oracle, each reading the same rows. The
+#   oracle parses this file itself and imports no runtime code.
+#
+# Rows with an owner_decision field are defaults the owner confirms
+# explicitly, with counsel where the field says so, before live sales.
+#
+# Rows whose flows are only one_time_sales or marketplace_payouts take effect
+# when that money flow ships; until then nothing reads them.
+#
+# The `unproven` section at the end names what no build has proven yet.
+#
+# Protected file: scripts/check_subscription_trust_split.py refuses a pull
+# request that changes this file together with runtime code (anything else
+# under mozaiksai/, factory_app/ or mozaiks_cli/). Change the rule and the code
+# in separate pull requests, in the order ADR 0029 ("Trust split") gives for
+# that kind of change.
+#
+# Processor-neutral: no payment processor is named here. How MozaiksPay carries
+# out these rules with its processor is private to the hosted service.
+
+schema_version: mozaiks.subscription_policy_table.v1
+
+# The closed vocabulary for every `flows` field below. ADR 0029 says which
+# flows have shipped; a flow is offered to app owners only once it works.
+flow_names: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+
+money:
+  rule: >-
+    Every amount is a whole number of cents in one currency from this table.
+    One currency per catalog. Owners type every price; no model writes an
+    amount, and no price is free text.
+  currencies:
+    - {code: usd, minor_unit_digits: 2, min_amount_cents: 100, max_amount_cents: 1000000}
+    - {code: eur, minor_unit_digits: 2, min_amount_cents: 100, max_amount_cents: 1000000}
+    - {code: gbp, minor_unit_digits: 2, min_amount_cents: 100, max_amount_cents: 1000000}
+    - {code: cad, minor_unit_digits: 2, min_amount_cents: 100, max_amount_cents: 1000000}
+    - {code: aud, minor_unit_digits: 2, min_amount_cents: 100, max_amount_cents: 1000000}
+  max_token_amount: 1000000000
+  max_token_packs: 3
+  owner_decision: >-
+    The price bounds (100 to 1,000,000 cents per period), the largest token
+    amount and the three-pack limit are defaults added with this table; the
+    owner confirms them.
+
+intervals:
+  rule: One billing interval per catalog, monthly or yearly.
+  values: [month, year]
+
+tiers:
+  rule: >-
+    Plans sit on one ladder. Free is the default plan and is never priced.
+    A model may propose at most 3 paid tiers; the owner may use a 4th.
+    Prices rise with rank among priced tiers, and token allowances never fall
+    as rank rises.
+  ladder:
+    - {tier: free, rank: 0, default_label: Free, priced: false}
+    - {tier: basic, rank: 1, default_label: Basic, priced: true}
+    - {tier: plus, rank: 2, default_label: Plus, priced: true}
+    - {tier: pro, rank: 3, default_label: Pro, priced: true}
+    - {tier: premium, rank: 4, default_label: Premium, priced: true}
+  default_plan_id: free
+  max_paid_tiers_proposed: 3
+  max_paid_tiers: 4
+
+statuses:
+  canonical: [active, trialing, past_due, incomplete, paused, cancelled, expired]
+  access: [active, trialing, past_due]
+
+# renewal_backstop_hours is added once, to period_end (see windows).
+limits:
+  max_past_due_days: 30
+  renewal_backstop_hours: 72
+  deletion_restore_days: 14
+
+# Time windows the access rows refer to. period_end is the end of the current
+# paid period as MozaiksPay reports it; status_since is when the record
+# entered its current status. The 72 hours are added to period_end exactly
+# once. A store that keeps period_end plus the backstop as its own expiry
+# (App Zero's hosted assignment rows keep it in expires_at) compares now with
+# that expiry and never adds renewal_backstop_hours again.
+windows:
+  any: Always.
+  before_backstop_end: Now is earlier than period_end plus renewal_backstop_hours.
+  after_backstop_end: Now is period_end plus renewal_backstop_hours or later.
+  within_past_due_limit: >-
+    Now is earlier than status_since plus max_past_due_days, and earlier than
+    period_end plus renewal_backstop_hours.
+  beyond_past_due_limit: Any time that is not within_past_due_limit.
+
+# What the plan named on a record must be for an access row to match.
+plan_conditions:
+  any: Always, including when there is no record.
+  in_catalog: The record names a plan the app's catalog contains.
+  not_in_catalog: The record names a plan the app's catalog does not contain.
+
+# Each access row matches on three typed fields: status (a canonical status,
+# none for no record, any for any record, or not_canonical for a record whose
+# status is not in statuses.canonical), plan (a plan_conditions name)
+# and window (a windows name). Rows are checked from the top; the first row
+# whose three fields all match decides.
+access_evaluation: first_match
+access:
+  - id: access.no_record
+    flows: [subscriptions]
+    status: none
+    plan: any
+    window: any
+    access: default_plan
+    rule: A customer with no subscription record uses the Free plan.
+  - id: access.unknown_plan
+    flows: [subscriptions]
+    status: any
+    plan: not_in_catalog
+    window: any
+    access: default_plan
+    rule: >-
+      A record naming a plan the catalog does not contain gives Free, whatever
+      its status, and the app logs an error.
+  - id: access.unknown_status
+    flows: [subscriptions]
+    status: not_canonical
+    plan: any
+    window: any
+    access: default_plan
+    rule: >-
+      A record whose status is not one of the canonical statuses (for example
+      'pending', which earlier code wrote) gives Free, and the app logs an
+      error.
+  - id: access.active
+    flows: [subscriptions]
+    status: active
+    plan: in_catalog
+    window: before_backstop_end
+    access: record_plan
+    rule: >-
+      An active subscription gives its plan until 72 hours after the current
+      period's end date, so a late renewal message never locks out a paying
+      customer. A subscription set to cancel at period end stays active until
+      then.
+  - id: access.active_after_backstop
+    flows: [subscriptions]
+    status: active
+    plan: in_catalog
+    window: after_backstop_end
+    access: default_plan
+    rule: >-
+      If no renewal arrives within 72 hours after the period's end date, the
+      customer falls back to Free.
+  - id: access.trialing
+    flows: [subscriptions]
+    status: trialing
+    plan: in_catalog
+    window: before_backstop_end
+    access: record_plan
+    rule: A trial gives its plan on the same terms as an active subscription.
+  - id: access.trialing_after_backstop
+    flows: [subscriptions]
+    status: trialing
+    plan: in_catalog
+    window: after_backstop_end
+    access: default_plan
+    rule: A trial with no renewal 72 hours after its end date falls back to Free.
+  - id: access.past_due_within_limit
+    flows: [subscriptions]
+    status: past_due
+    plan: in_catalog
+    window: within_past_due_limit
+    access: record_plan
+    rule: >-
+      While a failed renewal payment is retried, the customer keeps the plan
+      for up to 30 days from when the subscription became past due, and never
+      later than 72 hours after the current period's end date.
+  - id: access.past_due_beyond_limit
+    flows: [subscriptions]
+    status: past_due
+    plan: in_catalog
+    window: beyond_past_due_limit
+    access: default_plan
+    rule: >-
+      After those 30 days, or from 72 hours after the current period's end
+      date if that comes first, a past-due customer falls back to Free.
+  - id: access.incomplete
+    flows: [subscriptions]
+    status: incomplete
+    plan: in_catalog
+    window: any
+    access: default_plan
+    rule: A subscription whose first payment never succeeded gives nothing.
+  - id: access.paused
+    flows: [subscriptions]
+    status: paused
+    plan: in_catalog
+    window: any
+    access: default_plan
+    rule: A paused subscription gives nothing until it resumes.
+  - id: access.cancelled
+    flows: [subscriptions]
+    status: cancelled
+    plan: in_catalog
+    window: any
+    access: default_plan
+    rule: A cancelled subscription falls back to Free.
+  - id: access.expired
+    flows: [subscriptions]
+    status: expired
+    plan: in_catalog
+    window: any
+    access: default_plan
+    rule: An expired subscription falls back to Free.
+
+resolution:
+  - id: resolve.union_of_products
+    flows: [subscriptions]
+    rule: >-
+      A customer may use a feature when the effective plan of any product
+      they subscribe to includes it.
+  - id: resolve.deny_by_default
+    flows: [subscriptions]
+    rule: >-
+      A paid feature is refused unless an effective plan includes it. The
+      refusal is HTTP 402 ENTITLEMENT_REQUIRED and names the feature, the
+      plans that include it and the plans the customer can buy.
+  - id: resolve.store_unavailable
+    flows: [subscriptions, token_purchases]
+    rule: >-
+      If the subscription records cannot be read, the answer is HTTP 503
+      ENTITLEMENT_UNAVAILABLE, never a 402.
+  - id: resolve.reads_never_gated
+    flows: [subscriptions]
+    rule: >-
+      The standard list and detail views of a module's own records, and the
+      MozaiksPay billing pages and other managed-service actions an app calls,
+      are never behind a paid plan. Only features the owner confirmed can be.
+
+writes:
+  - id: writes.single_writer
+    flows: [subscriptions, token_purchases, one_time_sales]
+    rule: >-
+      Subscription records, paid token credits (paid periods and token packs)
+      and order payments change only through MozaiksPay messages to the app,
+      pushed or pulled. App code and generated code never write them, and
+      never write a token balance. The runtime itself makes exactly three
+      other billing writes: the debit for each metered AI use
+      (grants.metered_use_debited_once), the Free plan's monthly token grant
+      (grants.default_plan_monthly), and the deletion of a customer's billing
+      data (lifecycle.subject_deletion_erasure).
+  - id: writes.state_by_revision
+    flows: [subscriptions]
+    rule: >-
+      A plan-state message replaces the record only when its revision number
+      is higher than the record's. An older or equal revision changes nothing,
+      and a repeated message changes nothing.
+  - id: writes.paid_facts_apply_once
+    flows: [subscriptions, token_purchases, one_time_sales]
+    rule: >-
+      A message saying money was paid (a paid period, a token pack, an order)
+      is applied exactly once, in any order. A later plan-state message never
+      cancels it.
+
+grants:
+  - id: grants.paid_period
+    flows: [subscriptions]
+    rule: >-
+      Each paid period of plan P grants P's token allowance scaled by what was
+      paid, minus the tokens that belong to unused time credited from earlier
+      plans on the same invoice. A full-price period gives the full allowance,
+      a 99 percent discount gives 1 percent, and $0 gives nothing. The grant is
+      keyed by the period's end date in UTC, so a repeated message never grants
+      twice.
+    formula: >-
+      grant = max(0, floor(A_P * min(V, L_P) / L_P) - sum over Q of
+      ceil(A_Q * min(c_Q, L_Q) / L_Q))
+    terms:
+      A_P: Token allowance of the paid plan P, per period.
+      L_P: List price of plan P, in cents.
+      V: Value of the period line after discounts, before credits and balance use, in cents.
+      c_Q: Credit for unused time on an earlier plan Q carried by the same invoice, in cents.
+      A_Q: Token allowance of plan Q, per period.
+      L_Q: List price of plan Q, in cents. A plan with no price contributes nothing.
+  - id: grants.taken_back_only_on_refund
+    flows: [subscriptions, token_purchases]
+    rule: >-
+      Tokens already granted are taken back only when MozaiksPay reports a
+      refund or a chargeback: the runtime then debits the token amount that
+      message names, once per message. If the balance is smaller than that
+      amount, the debit is refused, unless the app's token wallet allows a
+      negative balance, in which case the balance goes below zero. Nothing
+      else takes granted tokens back: a plan change, a cancellation or a new
+      period never removes tokens already given.
+  - id: grants.default_plan_monthly
+    flows: [subscriptions, token_purchases]
+    rule: The Free plan's token allowance, if any, is granted once per calendar month in UTC.
+  - id: grants.token_pack
+    flows: [token_purchases]
+    rule: >-
+      A token pack adds the catalog's token amount for that pack once per
+      purchase, looked up by the pack's product id. A message whose amount
+      differs from the catalog is refused.
+    owner_decision: >-
+      Refusing a catalog mismatch is a default the owner confirms before live
+      sales, and it conflicts with BlocUnited-LLC/mozaiks-app#722 (not merged),
+      which credits the token amount a checkout recorded so that a purchase in
+      flight survives a catalog change. Example: a checkout records 100 tokens
+      and the catalog later says 200; #722 credits 100, this row refuses the
+      grant. The owner chooses one. Today the runtime credits the token_amount
+      the MozaiksPay message carries and does not compare it with the catalog.
+  - id: grants.prepaid_balance_persists
+    flows: [subscriptions, token_purchases]
+    rule: >-
+      Paid tokens stay in the balance after a subscription ends, as prepaid
+      credit. AI features still need a plan that includes them.
+  - id: grants.metered_use_debited_once
+    flows: [subscriptions, token_purchases]
+    rule: Each metered AI use is debited exactly once, even if the store fails for a moment.
+
+plan_changes:
+  - id: plan_change.upgrade
+    flows: [subscriptions]
+    when: target_rank_higher
+    takes_effect: now_new_period
+    credit_for_unused_time: true
+    rule: >-
+      An upgrade applies now. A new paid period starts today, the customer is
+      credited for the unused time on the old plan, and tokens follow
+      grants.paid_period, so the credited time's tokens come off the new grant.
+  - id: plan_change.downgrade
+    flows: [subscriptions]
+    when: target_rank_lower
+    takes_effect: end_of_period
+    credit_for_unused_time: false
+    rule: A downgrade takes effect when the current period ends. Nothing changes before then.
+  - id: plan_change.same_rank
+    flows: [subscriptions]
+    when: target_rank_equal
+    takes_effect: now_new_period
+    credit_for_unused_time: true
+    rule: >-
+      Moving between plans of the same rank, such as from a retired version to
+      the current one, applies now with credit, like an upgrade.
+    owner_decision: Default added with this table; the owner confirms it.
+
+offers:
+  - id: offer.self_serve
+    flows: [subscriptions]
+    offer: self_serve
+    purchasable: true
+    rule: A priced paid tier that anyone signed in can buy.
+  - id: offer.draft
+    flows: [subscriptions]
+    offer: draft
+    purchasable: false
+    rule: A paid tier without a price. Nobody can buy it, and its features stay free.
+  - id: offer.retired
+    flows: [subscriptions]
+    offer: retired
+    purchasable: false
+    rule: >-
+      A plan the owner retired in favour of a replacement. Existing
+      subscribers keep it with its pinned terms and renew at its price unless
+      they are moved at renewal (catalog.subscribers_keep_pinned_terms);
+      nobody new can buy it.
+  - id: offer.contact_sales
+    flows: [subscriptions]
+    offer: contact_sales
+    purchasable: false
+    rule: Hand-written catalogs only. Sold by arrangement, with no self-serve checkout.
+
+catalog_rules:
+  - id: catalog.subscribers_keep_pinned_terms
+    flows: [subscriptions, token_purchases]
+    rule: >-
+      Existing subscribers keep the features, usage limits and token
+      allowances pinned on their subscription record, even if the plan is
+      later edited or retired; publishing an edit is refused while an
+      affected subscriber's terms are not pinned. Owners can edit the offer
+      for new sales in Customer plans: plan names, descriptions and prices in
+      the plan's currency, which editable features each plan includes, new
+      plans, and retiring a plan in favour of a replacement. A new
+      subscription takes the offer current when it is bought. An edit cannot
+      change a plan's other features, usage limits or token allowances, its
+      currency, whether it is free or paid, the Free plan's identity or price,
+      or token packs; those need a new reviewed build. The Free plan's
+      editable features can be moved like any plan's, so an edit can make an
+      action that was free a paid one. A retired plan id is
+      never reused. Existing subscribers move onto a newer offer only at
+      renewal, only through MozaiksPay, and only after the owner separately
+      confirms it (ADR 0030).
+  - id: catalog.unconfirmed_never_gates
+    flows: [subscriptions, token_purchases]
+    rule: Nothing the owner has not confirmed can lock a feature or charge anyone.
+
+lifecycle:
+  - id: lifecycle.subject_deletion
+    flows: [subscriptions, token_purchases, one_time_sales]
+    rule: >-
+      Before a customer confirms deleting their account, the app tells them
+      that deletion ends their access immediately, stops every future
+      renewal, does not automatically refund the current period, and loses
+      their unused AI tokens and credits unless they restore the account
+      within 14 days by signing in. Deletion is refused until the customer
+      confirms that notice (DELETION_NOTICE_NOT_CONFIRMED). On confirmation
+      their access ends at once and the account can only be signed into to
+      restore it; MozaiksPay sets every subscription to end at the close of
+      its current paid period, so none renews, and voids any unpaid invoice;
+      nothing is refunded. Paid orders not yet fulfilled are cancelled and
+      refunded in full, because nothing was delivered.
+    owner_decision: >-
+      No automatic refund of the current period, a 14-day restore window and
+      full refunds of unfulfilled orders are defaults the owner and counsel
+      confirm before live sales.
+  - id: lifecycle.subject_deletion_restore
+    flows: [subscriptions, token_purchases, one_time_sales]
+    rule: >-
+      A customer who deleted their account by mistake signs in within 14
+      days and restores it. Their data and their token and credit balances
+      come back, and so does access for the rest of any paid period that has
+      not ended. Restoring does not turn renewal back on: each subscription
+      stays set to end at the close of its paid period until the customer
+      chooses to renew it. Restoring does not undo anything that happened to
+      money: a refunded order stays refunded and cancelled, and no charge is
+      made. A subscription whose paid period ended during the 14 days stays
+      ended, and the customer can subscribe again.
+    owner_decision: >-
+      Restore without renewal or refunds being undone is a default the owner
+      confirms before live sales.
+  - id: lifecycle.subject_deletion_erasure
+    flows: [subscriptions, token_purchases, one_time_sales]
+    rule: >-
+      After 14 days without a restore, MozaiksPay cancels any subscription
+      still open, with no refund. The app keeps the erasure pending, retrying,
+      until MozaiksPay confirms. Only then does it erase the customer's
+      billing records and balances where the law allows and keep a marker, so
+      that any later message about that customer is dropped
+      (SUBJECT_DELETED). Invoices the law requires are kept.
+  - id: lifecycle.app_stops_selling
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    triggers:
+      - owner_stops_selling
+      - app_deleted
+      - app_suspended
+      - hosting_ended
+      - credential_revoked
+      - required_plan_lapsed
+    rule: >-
+      When an app stops selling, including when Mozaiks suspends it for a
+      reason other than safety (lifecycle.app_suspended_for_safety covers
+      that), every customer subscription is set to cancel at the end of its
+      current period, customers get a notice and keep access until then, and
+      every new checkout is refused (APP_NOT_SELLING): subscriptions, token
+      packs, orders and marketplace sales alike.
+  - id: lifecycle.app_suspended_for_safety
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    triggers:
+      - app_suspended_for_safety
+    rule: >-
+      When Mozaiks suspends an app because it is unsafe, its customers lose
+      access immediately. A hosted app is taken offline; a self-hosted app's
+      MozaiksPay access is revoked, so it can no longer charge anyone or grant
+      paid access. MozaiksPay cancels every customer subscription at once,
+      refuses every new checkout (APP_SUSPENDED), refunds customers as
+      lifecycle.safety_suspension_refunds says, and holds every payout to the
+      app's owner from that moment.
+  - id: lifecycle.safety_suspension_refunds
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    rule: >-
+      Customers of an app suspended for safety are refunded to the payment
+      method they paid with. Subscriptions: the unused days of the current
+      paid period, in proportion to the amount paid, rounded down to the cent.
+      This covers the tokens the subscription included; they are never
+      refunded a second time. Token packs bought separately: only each pack's
+      tokens not yet used. Every use is charged at that moment to the tokens
+      then held, plan and granted tokens first and then the oldest pack, and a
+      refund or chargeback of a pack removes that pack's remaining tokens; a
+      pack's unused tokens are what is left of it after that. Tokens granted
+      later never make a spent pack unused again: buy 100, spend 100, receive
+      100 free, and no pack token is refundable. Each pack's unused tokens are
+      refunded at that pack's own price per token, rounded down to the cent.
+      Orders and marketplace sales not yet fulfilled: in full. Fulfilled
+      orders are not refunded automatically. Target: the token wallet keeps
+      one balance today, not what is left of each pack, so it cannot compute
+      this refund yet.
+    formula: >-
+      subscription_refund = floor(amount_paid * unused_days / period_days);
+      remaining_p = tokens_p - used_p - reversed_p, where used_p counts each use
+      charged to pack p at the time of use (plan and granted tokens first, then
+      packs oldest first);
+      pack_refund = sum over packs of floor(price_p * remaining_p / tokens_p)
+    owner_decision: >-
+      Refunds of unused paid time, unused pack tokens and unfulfilled orders
+      are defaults the owner and counsel confirm before live sales.
+  - id: lifecycle.safety_suspension_costs
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    rule: >-
+      Within one business day of the suspension, MozaiksPay opens a refund
+      for every affected payment and shows its status to the customer, the
+      owner and Mozaiks operators: processing, pending funding, succeeded or
+      failed. Opening a refund does not mean the money has been sent: the
+      money is sent when funding is available, and the customer's bank
+      decides when it arrives, so nothing promises receipt by a set time.
+      When the money for a refund is not available, the customer sees
+      "pending funding" and the refund goes to support. A failed refund is
+      retried or handled by support, and its status stays visible. The app's
+      owner pays for these refunds: each refund is taken from the owner's
+      balance in full, including MozaiksPay's fee on the refunded part, which
+      is not returned. For a marketplace sale, the
+      seller's share is taken back first (owner_share.refund_or_dispute_reverses)
+      and the owner pays the rest. Held payouts and the owner's balance pay
+      for refunds first; what they cannot cover follows
+      lifecycle.safety_suspension_shortfall.
+    owner_decision: >-
+      The owner paying for safety refunds is a default the owner and counsel
+      confirm before live sales.
+  - id: lifecycle.safety_suspension_shortfall
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    rule: >-
+      When the owner's balance and held payouts cannot cover the refunds, the
+      uncovered amount is recorded as the owner's debt, the owner's balance
+      stays below zero, payouts stay refused, and the unfunded refunds stay
+      "pending funding" with support. A funding policy decides the rest:
+      whether and how MozaiksPay pays customers before it recovers that debt,
+      how that exposure is funded, the limit per app, who absorbs losses that
+      cannot be recovered, and who pays the refunds and puts back the owner's
+      balance when Mozaiks suspended an app by mistake. Live sales stay
+      disabled until the owner explicitly approves that policy
+      (SHORTFALL_POLICY_NOT_APPROVED). Only a recorded, explicit approval
+      counts; silence, a lapse of time or approval of this table does not.
+      Until then nothing promises that MozaiksPay covers a shortfall or the
+      cost of a mistaken suspension.
+    owner_decision: >-
+      Not decided by this table. The owner must explicitly approve the
+      shortfall funding policy (funding, limit per app, unrecoverable losses,
+      and who pays after a mistaken suspension) before any live sale.
+
+orders:
+  - id: orders.total_from_server
+    flows: [one_time_sales]
+    rule: >-
+      An order total is computed on the app's server from the app's own
+      product prices, never from the browser or from model-written code.
+  - id: orders.paid_on_exact_match
+    flows: [one_time_sales]
+    rule: >-
+      An order is marked paid only when the amount and currency paid equal the
+      stored order total. Otherwise it stays pending (ORDER_TOTAL_MISMATCH).
+  - id: orders.stock_reduced_once
+    flows: [one_time_sales]
+    rule: Stock is reduced once per paid order.
+  - id: orders.refunded_once
+    flows: [one_time_sales]
+    rule: A refund marks the order refunded once.
+
+# One MozaiksPay fee rule for every sale (the owner's decision of 2026-12-17):
+# MozaiksPay's fee is fee_bps (350 basis points, 3.5%, the hosted service's one
+# fee setting) of the full sale price, rounded down to the cent, and the seller
+# gets the rest. It replaces the 2026-09-12 basis net of the processing fee.
+# Planned: the hosted service implements it in BlocUnited-LLC/mozaiks-app#722,
+# which has not merged; ADR 0029 says what the hosted service does until then.
+owner_share:
+  - id: owner_share.subscriptions
+    flows: [subscriptions]
+    basis: gross_sale_price
+    remainder_to: owner
+    rule: >-
+      For each subscription payment to an app owner, MozaiksPay's fee is its
+      rate applied to the full sale price, rounded down to the cent. The app
+      owner gets the rest. The payment processor's fee is not deducted from
+      the owner's share.
+    formula: >-
+      platform_fee = floor(amount * fee_bps / 10000); owner_share = amount - platform_fee
+    owner_decision: >-
+      The owner decided this rule on 2026-12-17 for every sale through
+      MozaiksPay. Planned: BlocUnited-LLC/mozaiks-app#722, not merged yet.
+      The owner confirms it here before live sales.
+  - id: owner_share.token_purchases
+    flows: [token_purchases]
+    basis: gross_sale_price
+    remainder_to: owner
+    rule: >-
+      A token pack a generated app's customer buys is that app owner's sale,
+      split the same way as a subscription payment. The owner's share is
+      recorded as held earnings, which the owner cannot spend or withdraw
+      until MozaiksPay can verify the sale's seller and order.
+    formula: >-
+      platform_fee = floor(amount * fee_bps / 10000); owner_share = amount - platform_fee
+    owner_decision: >-
+      The owner decided this rule on 2026-12-17 for every sale through
+      MozaiksPay, including AI tokens a generated app's customer buys.
+      Planned: BlocUnited-LLC/mozaiks-app#722, not merged yet. The owner
+      confirms it here before live sales.
+  - id: owner_share.one_time_sales
+    flows: [one_time_sales]
+    basis: gross_sale_price
+    remainder_to: owner
+    rule: Order payments to an app owner are split the same way as subscription payments.
+    formula: >-
+      platform_fee = floor(amount * fee_bps / 10000); owner_share = amount - platform_fee
+    owner_decision: >-
+      The owner decided this rule on 2026-12-17 for every sale through
+      MozaiksPay. Planned: BlocUnited-LLC/mozaiks-app#722, not merged yet.
+      The owner confirms it here before live sales.
+  - id: owner_share.marketplace_payouts
+    flows: [marketplace_payouts]
+    basis: gross_sale_price
+    remainder_to: seller
+    rule: >-
+      For a sale by a third-party seller, MozaiksPay's fee and the app owner's
+      commission are each taken on the full sale price and rounded down to the
+      cent. The seller gets the rest. The payment processor's fee is not
+      deducted first.
+    formula: >-
+      platform_fee = floor(amount * fee_bps / 10000);
+      commission = floor(amount * commission_bps / 10000);
+      seller_share = amount - platform_fee - commission
+    owner_decision: >-
+      MozaiksPay's fee follows the owner's 2026-12-17 rule for every sale
+      through MozaiksPay (Planned: BlocUnited-LLC/mozaiks-app#722, not merged
+      yet; it does not cover marketplace sales, which have no path). Taking the
+      app owner's commission on the full price too is a default the owner
+      confirms before live sales.
+  - id: owner_share.mozaiks_own_sales
+    flows: [subscriptions, token_purchases, one_time_sales]
+    basis: gross_sale_price
+    remainder_to: mozaiks
+    rule: >-
+      When Mozaiks itself is the seller (the hosted product's own plans, AI
+      tokens bought in the hosted product itself, and its marketplace
+      placements), no MozaiksPay fee is charged and there is no owner share:
+      the whole price is Mozaiks' revenue.
+    formula: platform_take = amount; owner_share = 0
+    owner_decision: >-
+      The owner decided this rule on 2026-12-17. Planned:
+      BlocUnited-LLC/mozaiks-app#722, not merged yet. The owner confirms it
+      here before live sales.
+  - id: owner_share.recorded_on_each_payment
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    rule: >-
+      Every payment record carries the seller, the fee basis, the fee rate
+      and policy used, MozaiksPay's take and the owner's share, so each split
+      can be checked to the cent. A record made under an earlier basis (the
+      2026-09-12 basis net of the processing fee, its gross fallback, or a
+      rate a checkout recorded before the change) keeps its own arithmetic
+      and is never repriced.
+  - id: owner_share.available_after_settlement
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    rule: An owner's or seller's share can be paid out only after the payment's funds have settled.
+    owner_decision: Default added with this table; the owner confirms it before live sales.
+  - id: owner_share.refund_or_dispute_reverses
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    rule: >-
+      A refund or a lost dispute takes back the share that payment credited:
+      all of it for a full refund, the same fraction rounded up to the cent for
+      a partial one. A balance may go below zero, and payouts are refused while
+      it is below zero.
+    owner_decision: >-
+      Default added with this table; the owner and counsel confirm it before
+      live sales.
+
+payouts:
+  - id: payouts.onboarding_required
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    rule: >-
+      A payout is refused until the payee has finished payout setup, which
+      includes accepting the payment processor's terms, and payouts are
+      enabled on their account. This is checked again at the moment of each
+      payout request (PAYOUT_ONBOARDING_REQUIRED).
+  - id: payouts.within_available_share
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    rule: A payout can never be larger than the payee's available share.
+  - id: payouts.owner_payouts_off_until_approved
+    flows: [subscriptions, token_purchases, one_time_sales, marketplace_payouts]
+    rule: >-
+      Payouts to app owners stay off until Mozaiks turns them on. The control
+      is App Zero's real_payouts platform flag, which is off: while it is off,
+      payout requests, payout setup links and payout account setup are
+      refused. The hosted payout compliance gate requires counsel's approval
+      to be recorded (evidence stamp MOZAIKS_PAYOUT_COMPLIANCE_APPROVED_AT)
+      before payouts are enabled for anyone. This row governs owner payouts
+      only: it stops no sale, including Mozaiks' own sales, and owners' shares
+      are still recorded while payouts are off.
+    owner_decision: >-
+      Turning owner payouts on is the owner's decision, after counsel's payout
+      compliance approval.
+
+codes:
+  - {code: ENTITLEMENT_REQUIRED, http_status: 402, meaning: A paid feature was used without a plan that includes it.}
+  - {code: ENTITLEMENT_UNAVAILABLE, http_status: 503, meaning: Subscription records could not be read.}
+  - {code: APP_NOT_SELLING, meaning: The app no longer sells, so checkout is refused.}
+  - {code: SUBJECT_DELETED, meaning: A message arrived for a customer whose account was deleted, and was dropped.}
+  - {code: DELETION_NOTICE_NOT_CONFIRMED, meaning: The customer has not confirmed the deletion notice, so the account is not deleted.}
+  - {code: APP_SUSPENDED, meaning: The app was suspended for safety, so checkout is refused.}
+  - {code: SHORTFALL_POLICY_NOT_APPROVED, meaning: The owner has not explicitly approved the shortfall funding policy, so live sales are refused.}
+  - {code: ORDER_TOTAL_MISMATCH, meaning: The amount paid does not match the order, so the order stays pending.}
+  - {code: PAYOUT_ONBOARDING_REQUIRED, meaning: Payout setup is not finished, so the payout is refused.}
+
+# Written down here but not proven end to end by any build. Each entry names
+# the rows or sections it qualifies; they stay unproven until a build proves
+# them (ADR 0029, "What is not proven").
+unproven:
+  - id: unproven.yearly_billing
+    applies_to: [intervals, grants.paid_period, grants.default_plan_monthly]
+    note: >-
+      Yearly billing. The table allows a yearly plan, but no yearly
+      subscription has been proven, including how a plan's monthly token
+      allowance is given across a yearly period.
+  - id: unproven.non_usd_currencies
+    applies_to: [money, owner_share.subscriptions, owner_share.token_purchases, owner_share.one_time_sales, owner_share.marketplace_payouts]
+    note: >-
+      Currencies other than the US dollar. The hosted wallet that holds
+      owners' shares is USD-only: a share paid in another currency is parked,
+      not credited. Every path exercised so far is in US dollars; the other
+      currencies under money are unproven.
+  - id: unproven.trial_tokens
+    applies_to: [access.trialing, grants.paid_period]
+    note: >-
+      Tokens during a free trial. By grants.paid_period a trial period, for
+      which nothing is paid, grants no tokens, but no build has proven what a
+      trial grants.

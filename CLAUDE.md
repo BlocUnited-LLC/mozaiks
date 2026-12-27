@@ -143,7 +143,7 @@ Deterministic app behavior belongs in generated app/module contracts hosted by `
 | Secret manager provider support | OSS `mozaiksai.core.secrets`; app workspaces declare names in `app/security/secrets.yaml` |
 | Secret management contract, names only | `app/security/secrets.yaml` in an app workspace |
 | SaaS plan/tier catalog (subscriptions) | `app/config/subscriptions.yaml` in an app workspace |
-| SaaS entitlement enforcement | OSS `ConfiguredEntitlementAdapter` wired from `app/config/subscriptions.yaml`; apps persist assignments through the configured data alias |
+| SaaS entitlement enforcement | OSS `ConfiguredEntitlementAdapter` wired from `app/config/subscriptions.yaml`; assignment records must change only through MozaiksPay fulfillment commands (ADR 0029). The self-managed `entitlement_dispatch` pack (removed by WP3C) and the fulfillment sources other than `mozaikspay` and `test` (removed by WP4) still exist until then; do not extend them. |
 | Data contract and migrations | `app/data/contract.json`, `app/data/migrations/` in an app workspace |
 | External database adapter | `app/services/adapters/database/{provider}.py` in an app workspace |
 | Multi-module page | `app/ui/pages/{name}.yaml` in an app workspace |
@@ -423,7 +423,7 @@ The tool receives already-reasoned data and just persists/emits it.
 | EntitlementPort | generic contract for capability entitlement checks at module action dispatch time; default is no-op (non-SaaS apps unaffected) |
 | entitlement_gate | optional `ActionDef` field — capability_id the executor checks via `EntitlementPort` before dispatching the action |
 | subscriptions.yaml | SaaS-only plan catalog at `app/config/subscriptions.yaml` — declares plan_ids and the capability_ids each plan grants; loaded at startup and passed to `ConfiguredEntitlementAdapter` |
-| ConfiguredEntitlementAdapter | OSS `EntitlementPort` implementation that reads `app/config/subscriptions.yaml` and its assignment-store data alias; app payment providers create or update assignment records, but do not replace the runtime entitlement adapter |
+| ConfiguredEntitlementAdapter | OSS `EntitlementPort` implementation that reads `app/config/subscriptions.yaml` and its assignment-store data alias; MozaiksPay fulfillment commands create or update assignment records through the runtime fulfillment path (ADR 0029). The rule is that apps do not add their own payment providers or assignment writers; the self-managed `entitlement_dispatch` pack (removed by WP3C) and the fulfillment sources other than `mozaikspay` and `test` (removed by WP4) still exist until then, so do not extend them |
 | app_backend_url | optional base URL of an external/generated backend for split deployments |
 | module | self-contained deterministic capability unit declared in an app workspace `modules/` root or a generated app bundle |
 | module.yaml | handler/action manifest — identity, capabilities, and action definitions; event declarations live in `events.yaml` |
@@ -456,8 +456,16 @@ without hosting their app on the mozaiks-app platform.
    `/api/mozaikspay/v1/` endpoints for subscription status, billing portal,
    checkout sessions, and token top-up.
 
-Stripe remains invisible throughout. The developer's app only ever sees the
-MozaiksPay abstraction.
+The rule (ADR 0029): apps integrate only with MozaiksPay, and product copy and
+chat name only MozaiksPay. The payment processor it uses is an internal detail
+of the hosted service, named only on the legal surfaces ADR 0029 lists; never
+deny that it exists when asked.
+Processor-specific code paths that remain in this repository, a
+fulfillment source (removed by WP4) and a discovery label and keyword
+(replaced by WP3C), are removed by that ADR's retirement work; do not add new
+ones. The generated-bundle check's detection catalog
+(`factory_app/build_context/AppGenerator/payment_provider_backstop.yaml`)
+names processors only to refuse them.
 
 ### What lives where
 
@@ -471,9 +479,11 @@ MozaiksPay abstraction.
 
 ### What NOT to build in OSS for this
 
-- Do not add a Stripe adapter in OSS. Stripe lives in `mozaiks-app` only.
-- Do not build credential issuance in OSS. It requires the hosted billing
-  platform to create and manage the underlying Stripe Connect infrastructure.
+- Do not add a payment-processor adapter, SDK or webhook handler to OSS or to
+  generated apps. Every app that takes money uses MozaiksPay (ADR 0029), and
+  the generated-bundle check refuses any other payment provider.
+- Do not build credential issuance in OSS. It requires the hosted MozaiksPay
+  service, which owns the payment-processor accounts.
 - Do not build a second wallet or subscription state store for self-hosted
   apps. The hosted MozaiksPay platform owns billing state; the OSS runtime
   owns token wallets and entitlement state after fulfillment commands arrive.

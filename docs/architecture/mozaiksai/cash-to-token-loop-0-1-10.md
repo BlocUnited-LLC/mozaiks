@@ -1,5 +1,13 @@
 # Cash-to-Token Loop Plan for 0.1.10
 
+> Superseded in part by
+> [ADR 0029](../../adr/0029-deterministic-subscriptions.md) (see the
+> [ADR 0004 amendment](../../adr/0004-mozaikspay-first-commercialization-boundary.md#amendment-2026-12-15-mozaikspay-only)):
+> MozaiksPay is the only payment provider for apps that take money, and
+> the generated-bundle check refuses any other (#1298). Any other fulfillment
+> source described here is retired by ADR 0029's WP4; until then, do not
+> extend it.
+
 ## Purpose
 
 `0.1.10` should close the gap between the existing token runtime primitives and
@@ -117,10 +125,9 @@ effects into OSS fulfillment code.
 
 OSS owns the cash-to-token contract.
 
-Payment providers own payment fulfillment only. MozaiksPay is the recommended
-managed provider adapter, but Stripe, Paddle, manual invoice, enterprise
-contract billing, or a custom app-owned integration should be able to feed the
-same runtime contract.
+Payment providers own payment fulfillment only. MozaiksPay is the payment
+provider for every app that takes money (ADR 0029, from WP3C); the runtime
+fulfillment contract itself stays provider-neutral.
 
 Do not add a second wallet ledger, usage ledger, plan catalog, entitlement
 system, or billing state machine. The `0.1.10` work should connect verified
@@ -164,7 +171,7 @@ class BillingFulfillmentCommand(BaseModel):
     user_id: str | None = None
     tenant_id: str | None = None
     workspace_id: str | None = None
-    source: Literal["mozaikspay", "stripe", "manual", "custom"]
+    source: BillingFulfillmentSource  # see mozaiksai/core/billing/fulfillment.py
     event_type: Literal[
         "subscription_activated",
         "subscription_updated",
@@ -775,8 +782,7 @@ platform.
 ## Non-Goals for 0.1.10
 
 - No full payment platform in OSS.
-- No direct Stripe/Paddle implementation unless explicitly selected as a small
-  adapter example.
+- No payment-processor implementation in OSS.
 - No invoice, tax, settlement, dispute, payout, or provider customer lifecycle
   engine in OSS runtime.
 - No second token ledger.
