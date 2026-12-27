@@ -911,6 +911,16 @@ The save tool renders the UI YAML and a single Surface Realization Map in
 the backend document. Keep bespoke design prose and code samples outside
 the map section. An incomplete code fence goes back for correction.
 
+AppPlanAgent keeps the full approved page inventory. The file contract hook
+lists the routes supplied by selected pack templates separately from the exact
+paths an app worker owns. A route such as `/pricing` stays open to app authoring
+when no selected pack supplies its path. The manifest still covers all pages.
+
+For a first plan with only module or UI surfaces and no workflow evidence,
+the hook omits the workflow examples. Workflow surfaces, source references,
+retained plans and uncertain surface maps keep the catalog. This choice only
+affects prompt guidance. DesignDocs owns the approved scope.
+
 AppPlanAgent chooses each task's type, scope, dependencies and instructions.
 The strict planner output omits `initial_agent`. Plan review derives the worker
 from the canonical task-type mapping in `app_build_plan.py` before dispatch.
@@ -1389,9 +1399,15 @@ During a feature revision, a reviewed collection page can retain its accepted
 layout and Create action while adding a result column and a selected-record
 editor. Factory checks the accepted artifact, the new public action schemas,
 the approved workflow result and the page task before offering this compilation
-to AppSchemaAgent. The worker receives the owner's request, exact old and
-proposed files, their build identities, related tasks and source-matched graph
-edges. It can select the compiled files, correct existing display text that
+to AppSchemaAgent. The worker receives the owner's request, build identities,
+related tasks and source-matched graph edges. The review prompt includes the
+unchanged manifest once when present. In `page_chunks`, shared leading and
+trailing lines appear once as `both`. Reading those chunks in order with
+`accepted` or `proposed` reconstructs either page exactly. The size and
+redaction checks still inspect both complete inputs. The offer digest binds
+the review to that evidence and the compiled file hashes.
+
+The worker can select the compiled files, correct existing display text that
 the new behavior makes inaccurate, or author the page using its ordinary task.
 The final files still pass the page schema, row-binding and ownership checks.
 Changes to copy require the offered section ID, field and exact original text.
