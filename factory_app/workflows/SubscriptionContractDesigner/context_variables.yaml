@@ -401,6 +401,14 @@ definitions:
     model_visible: false
     description: Safe failure summary for chat. Excludes owner text and model output.
     source: {type: state, default: ""}
+  subscription_contract_edit_base:
+    type: object
+    description: Validated terms awaiting an owner-requested edit in this review session. Never an approval.
+    authority_class: closed_writer_quality_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    model_visible: false
+    source: {type: state, default: null}
   subscription_contract_included_usage_baseline:
     type: object
     description: Reviewed contract terms pinned while revising a proposed AI wallet to included usage.

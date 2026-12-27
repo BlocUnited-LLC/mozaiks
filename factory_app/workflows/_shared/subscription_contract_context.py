@@ -322,21 +322,6 @@ def _render_contract(contract: Mapping[str, Any], *, assignment_writers: Mapping
     )
 
 
-def _apply_text(agent: Any, text: str, *, prepend: bool = False) -> None:
-    current = getattr(agent, "_system_message", None) or getattr(agent, "system_message", "") or ""
-    updated = (f"{text}\n\n{current}" if prepend else f"{current}\n\n{text}").strip()
-    if hasattr(agent, "update_system_message"):
-        agent.update_system_message(updated)
-    elif hasattr(agent, "_system_message"):
-        agent._system_message = updated
-    else:
-        try:
-            agent.system_message = updated
-        except Exception:
-            return
-    agent._mozaiks_base_system_message = updated
-
-
 async def subscription_design_context(context: Any) -> dict[str, Any]:
     """Give the pricing compiler a turn-local view of the design reviewed for this build."""
     from factory_app.workflows._shared.export_inputs import load_pinned_input_record
@@ -377,6 +362,18 @@ async def subscription_design_context(context: Any) -> dict[str, Any]:
     return data
 
 
+def reviewed_plan_terms(context: Any) -> dict[str, Any] | None:
+    """Only the current chat's tool-owned, unconfirmed review can seed an edit."""
+    base = _context_value(context, "subscription_contract_edit_base")
+    if (not isinstance(base, dict) or not base.get("chat_id") or base["chat_id"] != _context_value(context, "chat_id")
+            or not base.get("run_build_binding") or base["run_build_binding"] != _context_value(context, "run_build_binding")):
+        return None
+    terms = base.get("terms")
+    if not isinstance(terms, dict) or not isinstance(terms.get("subscription_config_file"), dict):
+        return None
+    return terms
+
+
 async def inject_subscription_action_inventory(agent: Any, messages: list[dict[str, Any]]) -> None:
     """Give the designer the finite feature choices its save validator accepts."""
     if getattr(agent, "name", None) != "ContractDesignerAgent":
@@ -384,12 +381,13 @@ async def inject_subscription_action_inventory(agent: Any, messages: list[dict[s
     data = await subscription_design_context(_context_data(agent))
     from factory_app.workflows._shared.subscription_revision import subscription_revision_prompt
 
+    trailing: list[str] = []
     revision = subscription_revision_prompt(_context_data(agent))
     if revision is not None:
-        update_agent_section(agent, "[SELECTED SUBSCRIPTION REVISION]", revision)
+        trailing.append("[SELECTED SUBSCRIPTION REVISION]\n" + revision)
     inventory = approved_feature_inventory(data)
     rendered = yaml.safe_dump(inventory, sort_keys=True).strip()
-    _apply_text(agent, "\n".join([
+    trailing.append("\n".join([
         "[APPROVED PRICING FEATURE INVENTORY]",
         "Select plans[].included_features only from these exact feature ids.",
         "Module features project approved app-owned writes, canonical writes, and declared custom_reads.",
@@ -403,6 +401,7 @@ async def inject_subscription_action_inventory(agent: Any, messages: list[dict[s
         rendered,
     ]))
     context = getattr(agent, "context_variables", None) or getattr(agent, "_context_variables", None)
+    terms = reviewed_plan_terms(context)
     leading: list[str] = []
     review = data.get("subscription_contract_review_response")
     if isinstance(review, Mapping) and review.get("action") == "request_changes":
@@ -411,6 +410,13 @@ async def inject_subscription_action_inventory(agent: Any, messages: list[dict[s
             leading.append("[OWNER REQUEST]\n" + owner_instruction.strip())
         requested_changes = str(review.get("requested_changes") or "").strip()
         leading.append("[REQUIRED CORRECTION]\n" + (requested_changes or "Revise the subscription contract."))
+    if terms:
+        leading.append("\n".join([
+            "[CURRENT PLAN REVIEW]",
+            "Unconfirmed plan data for this edit. Preserve unrequested terms. For a name-only change,",
+            "use plan_label_change with the existing plan_id and new label, and a null subscription_config_file.",
+            json.dumps(terms["subscription_config_file"], ensure_ascii=False, sort_keys=True),
+        ]))
     if concept_requires_contract(context):
         blueprint = data["concept_blueprint"]
         summary = str(blueprint["monetization_intent"].get("money_flow_summary") or "").strip()
@@ -418,11 +424,26 @@ async def inject_subscription_action_inventory(agent: Any, messages: list[dict[s
             "[CONTRACT DECISION]",
             "The approved concept requires a subscription contract for this build.",
             f"Approved money_flow_summary: {json.dumps(summary, ensure_ascii=False)}",
-            "Emit contract_required=true and a subscription_config_file plan design.",
+            "Emit contract_required=true." if terms
+            else "Emit contract_required=true and a subscription_config_file plan design.",
             "The no-op contract is unavailable.",
         ]))
-    if leading:
-        _apply_text(agent, "\n\n".join(leading), prepend=True)
+    # Replace only the text this hook added. Write the whole turn once, including
+    # on agents that expose just a public system_message attribute.
+    current = getattr(agent, "system_message", "") or getattr(agent, "_system_message", "") or ""
+    current = current.removeprefix(getattr(agent, "_subscription_review_prefix", "")).lstrip()
+    current = current.removesuffix(getattr(agent, "_subscription_review_suffix", "")).rstrip()
+    prefix, suffix = "\n\n".join(leading), "\n\n".join(trailing)
+    updated = "\n\n".join(part for part in (prefix, current, suffix) if part)
+    if callable(getattr(agent, "update_system_message", None)):
+        agent.update_system_message(updated)
+    elif hasattr(agent, "system_message"):
+        agent.system_message = updated
+    else:
+        agent._system_message = updated
+    agent._subscription_review_prefix = prefix
+    agent._subscription_review_suffix = suffix
+    agent._mozaiks_base_system_message = updated
     logger.info("SUBSCRIPTION_FEATURE_INVENTORY injected features=%d", len(inventory))
 
 
@@ -486,6 +507,7 @@ __all__ = [
     "concept_requires_contract",
     "inject_subscription_action_inventory",
     "inject_subscription_contract_context",
+    "reviewed_plan_terms",
     "selected_feature_gates",
     "subscription_assignment_store",
     "validate_module_contract_updates",

@@ -275,7 +275,21 @@ def test_subscription_contract_designer_pack_is_host_agnostic() -> None:
     text = _workflow_text().lower()
     assert "mozaikspay" not in text
     assert "managed_billing" not in text
-    assert "hosted billing" not in text
+    assert "hosted billing" not in " ".join(text.split())
+
+
+def test_review_edit_base_is_private_and_only_the_tool_can_set_it():
+    from mozaiksai.core.workflow.context.authority import build_context_authority_policy
+
+    context = _read_yaml(SUBSCRIPTION_WORKFLOW / "context_variables.yaml")
+    policy = build_context_authority_policy(
+        workflow_name="SubscriptionContractDesigner", definitions=context["definitions"],
+    )
+    key = "subscription_contract_edit_base"
+    assert context["definitions"][key]["model_visible"] is False
+    assert policy.can_write(key, writer_id="deterministic_tool")
+    for writer in ("caller_input", "agent_text", "structured_output", "transition_router"):
+        assert not policy.can_write(key, writer_id=writer)
 
 
 def test_subscription_contract_designer_schema_supports_semantic_pricing_catalog() -> None:
@@ -866,6 +880,24 @@ def test_subscription_contract_normalizer_rejects_hosted_product_terms() -> None
 
     with pytest.raises(ValueError, match="provider-neutral"):
         normalize_subscription_contract(contract, {"design_surface_map": _sample_design_surface_map()})
+
+
+def test_operator_exclusions_are_neutral_but_plan_content_stays_strict() -> None:
+    from factory_app.workflows.SubscriptionContractDesigner.tools.save_subscription_contract import (
+        normalize_subscription_contract,
+    )
+
+    design = {"design_surface_map": _sample_design_surface_map()}
+    proposal = _sample_contract()
+    proposal["forbidden_outputs"] = ["hosted billing internals", "custom checkout"]
+    contract = normalize_subscription_contract(proposal, design)
+    assert "operator billing internals" in contract["forbidden_outputs"]
+    assert "custom checkout" in contract["forbidden_outputs"]
+    assert "hosted billing" not in json.dumps(contract)
+    proposal["subscription_config_file"]["plans"][1]["label"] = "Hosted billing"
+    with pytest.raises(ValueError, match="provider-neutral") as exc:
+        normalize_subscription_contract(proposal, design)
+    assert "hosted billing" not in str(exc.value).lower()
 
 
 def test_subscription_contract_allows_access_only_saas_without_token_wallets() -> None:
@@ -1579,6 +1611,176 @@ async def test_guided_price_and_rename_reach_a_fresh_review_after_an_invalid_dra
     before["plans"][1]["label"] = "Studio"
     assert before == after
     persist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_label_edit_recompiles_the_reviewed_csv_plan_without_regenerating_its_terms(monkeypatch):
+    from factory_app.workflows._shared.subscription_contract_context import (
+        inject_subscription_action_inventory,
+    )
+    from factory_app.workflows.SubscriptionContractDesigner.tools import (
+        save_subscription_contract as module,
+    )
+    from mozaiksai.core.workflow.context.structured_output_overlay import StructuredOutputOverlay
+    from mozaiksai.core.workflow.validation.tool_outcomes import wrap_tool_outcome
+
+    review = AsyncMock(return_value={
+        "action": "request_changes", "approved": False, "requested_changes": "Rename Pro to Studio.",
+    })
+    persist = AsyncMock()
+    monkeypatch.setattr(module, "use_ui_tool", review)
+    monkeypatch.setattr(module, "persist_summary_artifact", persist)
+    spec = _review_outcome_spec()
+    save = wrap_tool_outcome(module.save_subscription_contract, spec)
+    create = "module.owner_list.create_list_item"
+    export = "module.owner_list.export_list_items"
+    design = {"surfaces": [{
+        "surface_id": "owner_list", "surface_kind": "module", "owner": "app",
+        "owned_mutations": ["create_list_item"], "custom_reads": ["export_list_items"],
+    }]}
+    draft = {**_no_contract_output(), "contract_required": True, "subscription_config_file": {
+        "label": "List plans", "schema_version": "mozaiks.subscriptions.v1", "default_plan_id": "free",
+        "plans": [
+            {"plan_id": "free", "label": "Free", "included_features": [create],
+             "usage_limits": [], "token_allowances": []},
+            {"plan_id": "pro", "label": "Pro", "included_features": [create, export], "usage_limits": [],
+             "token_allowances": [],
+             "price": {"amount_cents": 1700, "currency": "usd", "interval": "month", "display": "$17/month"}},
+        ],
+        "token_wallets": [], "top_up_products": [], "add_on_products": [], "usage_charge_policies": [],
+        "pricing_catalog": None,
+    }}
+    reply = _designer_reply(draft)
+    assert reply.validation_passed, reply.error
+    context = _live_designer_context_with(
+        {"design_surface_map": design, "coding_participation": "guided", "subscription_contract_edit_base": None},
+        blueprint=None, monetization_enabled=False, output=reply.structured_data,
+    )
+    base = context._base
+    assert (await save(context_variables=context))["review_status"] == "review_changes"
+    before = review.await_args.args[1]
+    agent = SimpleNamespace(name="ContractDesignerAgent", context_variables=base, system_message="BASE")
+    await inject_subscription_action_inventory(agent, [])
+    assert "[CURRENT PLAN REVIEW]" in agent.system_message
+    assert '"amount_cents": 1700' in agent.system_message
+    assert export in agent.system_message
+    assert "feature.module." not in agent.system_message
+    assert base.get("subscription_contract") is None
+
+    # The agent supplies a stable identifier and a label. No plan, price or feature list.
+    def rename(plan_id):
+        response = _designer_reply({
+            **_no_contract_output(), "contract_required": True,
+            "plan_label_change": {"plan_id": plan_id, "label": "Studio"},
+        })
+        assert response.validation_passed, response.error
+        return StructuredOutputOverlay(base, response.structured_data)
+
+    assert (await save(context_variables=rename("missing")))["review_status"] == "changes_requested"
+    assert review.await_count == 1
+    await inject_subscription_action_inventory(agent, [])
+    assert agent.system_message.count("[CURRENT PLAN REVIEW]") == 1
+    assert agent.system_message.count("[APPROVED PRICING FEATURE INVENTORY]") == 1
+    assert agent.system_message.count("Rename Pro to Studio.") == 1
+    assert (await save(context_variables=rename("pro")))["review_status"] == "review_changes"
+    assert base.get(spec.attempts_key) == 1
+    after = review.await_args.args[1]
+    expected = yaml.safe_load(before["yaml_preview"])
+    assert expected["default_plan_id"] == "free"
+    free, paid = expected["plans"]
+    assert paid["plan_id"] == "pro" and paid["label"] == "Pro"
+    assert paid["price"] == {"amount_cents": 1700, "currency": "usd", "interval": "month", "display": "$17/month"}
+    assert "feature." + export in paid["capabilities"] and "feature." + export not in free["capabilities"]
+    paid["label"] = "Studio"
+    actual = yaml.safe_load(after["yaml_preview"])
+    assert actual == expected
+    await _check_csv_access(SubscriptionsConfig.model_validate(actual), "feature." + export)
+    assert after["module_contract_updates"] == before["module_contract_updates"]
+    assert any(gate["action_id"] == "export_list_items" and gate["entitlement_gate"] == "feature." + export
+               for gate in after["module_contract_updates"])
+    assert not base.get("subscription_contract_files")
+    withdrawn = _live_designer_context_with(
+        {"subscription_contract_edit_base": base.snapshot()["subscription_contract_edit_base"]},
+        blueprint=None, monetization_enabled=False, output=rename("pro").get("structured_output"),
+    )
+    assert "unavailable features" in (await save(context_variables=withdrawn))["error"]
+    assert review.await_count == 2
+    persist.assert_not_awaited()
+
+
+async def _check_csv_access(config, capability):
+    from mozaiksai.core.runtime.app.entitlements import ConfiguredEntitlementAdapter
+
+    async def find_one(query, projection):
+        if query.get("user_id") == "subscriber":
+            return {"plan_id": "pro", "status": "active"}
+        return None
+
+    assignments = SimpleNamespace(find_one=find_one)
+    reader = ConfiguredEntitlementAdapter(config=config, collection_resolver=lambda alias: assignments)
+    paid = await reader.check(capability, app_id="app_test", user_id="subscriber")
+    free = await reader.check(capability, app_id="app_test", user_id="free-user")
+    assert paid.granted and paid.reason == "active_subscription"
+    assert not free.granted and free.reason == "no_grant"
+
+
+@pytest.mark.asyncio
+async def test_label_edit_requires_the_same_review_and_cannot_replace_a_plan(monkeypatch):
+    from factory_app.workflows.SubscriptionContractDesigner.tools import (
+        save_subscription_contract as module,
+    )
+    from mozaiksai.core.workflow.context.structured_output_overlay import StructuredOutputOverlay
+
+    review = AsyncMock(return_value={
+        "action": "request_changes", "approved": False, "requested_changes": "Rename Pro.",
+    })
+    monkeypatch.setattr(module, "use_ui_tool", review)
+    change = {"plan_label_change": {"plan_id": "pro", "label": "Studio"}, "contract_required": True}
+    original = _sample_contract()
+    context = _live_designer_context(blueprint=None, monetization_enabled=False, output=original)
+    base = context._base
+
+    async def rejected(output):
+        result = await module.save_subscription_contract(StructuredOutputOverlay(base, output))
+        assert result["review_status"] == "changes_requested"
+        assert not base.get("subscription_contract")
+
+    await rejected(change)
+    assert (await module.save_subscription_contract(context))["review_status"] == "review_changes"
+    saved = base.snapshot()["subscription_contract_edit_base"]
+    for invalid_terms in (None, {"subscription_config_file": None}):
+        malformed = _live_designer_context_with(
+            {"subscription_contract_edit_base": {**saved, "terms": invalid_terms}},
+            blueprint=None, monetization_enabled=False, output=change,
+        )
+        result = await module.save_subscription_contract(malformed)
+        assert result["review_status"] == "changes_requested"
+        assert "requires a current plan review" in result["error"]
+    await rejected({**original, **change})
+    await rejected({**change, "plan_label_change": {"plan_id": "pro", "label": "Studio", "price": None}})
+    await rejected({**change, "plan_label_change": {"plan_id": "pro", "label": "   "}})
+    await rejected({**change, "plan_label_change": {"plan_id": "pro", "label": "Hosted billing"}})
+    assert "billing provider" in base.get("subscription_contract_failure_feedback")
+    other = _live_designer_context_with(
+        {"subscription_contract_edit_base": base.snapshot()["subscription_contract_edit_base"]},
+        blueprint=None, monetization_enabled=False, output=change, chat_id="another-chat",
+    )
+    assert (await module.save_subscription_contract(other))["review_status"] == "changes_requested"
+    another_build = _live_designer_context_with(
+        {"subscription_contract_edit_base": base.snapshot()["subscription_contract_edit_base"],
+         "run_build_binding": {**base.snapshot()["run_build_binding"], "build_id": "another-build"}},
+        blueprint=None, monetization_enabled=False, output=change,
+    )
+    assert (await module.save_subscription_contract(another_build))["review_status"] == "changes_requested"
+    assert review.await_count == 1
+
+    persist = AsyncMock(return_value=SimpleNamespace(id="approved-test-terms"))
+    monkeypatch.setattr(module, "persist_summary_artifact", persist)
+    review.return_value = {"action": "confirm", "approved": True}
+    result = await module.save_subscription_contract(StructuredOutputOverlay(base, change))
+    assert result["review_status"] == "confirmed"
+    assert base.get("subscription_contract_edit_base") is None
+    persist.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -26,7 +26,8 @@ _SAMPLE = {
     "agent_message": "No subscription contract is required.", "contract_required": False,
     "rationale": "This isolated transport test has no paid features.",
     "plan_design_rationale": [], "app_id": None, "app_name": "Schema transport test",
-    "subscription_config_file": None, "metering_declarations": [], "page_surface_requirements": [],
+    "plan_label_change": None, "subscription_config_file": None,
+    "metering_declarations": [], "page_surface_requirements": [],
     "app_generator_instructions": [], "validation_notes": [], "forbidden_outputs": [],
 }
 
