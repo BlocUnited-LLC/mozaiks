@@ -204,6 +204,10 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Reviewed integration-client edits that preserve the Python syntax tree can
+  now pass staged refinement validation without contacting a provider.
+  Changes to connector behavior or setup still require separate review.
+
 - Module actions no longer re-read the app's data contract
   (`app/data/contract.json`) and secret policy (`app/security/secrets.yaml`) on
   every alias lookup and database handle. Each file is now parsed once per

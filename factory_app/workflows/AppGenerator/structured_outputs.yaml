@@ -2020,13 +2020,6 @@ models:
   ModuleContractQualityReviewRequest:
     type: model
     fields:
-      max_revision_attempts:
-        type: int
-        description: >
-          Maximum automated revision loops before blocking. Reserved for future
-          loop-back support; currently unused because ConfigMiddlewareAgent runs
-          as a scoped task batch worker and cannot be revisited from the main workflow.
-        default: 1
       agent_message:
         type: str
         description: >
