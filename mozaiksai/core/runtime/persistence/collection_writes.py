@@ -197,17 +197,29 @@ def version_identity(collection: Mapping[str, Any]) -> str:
     return assigned.field if assigned else record_id_field(collection, [f["name"] for f in collection.get("fields") or []])
 
 
-def record_version_candidate(collection: Mapping[str, Any], required: Collection[str]) -> bool:
+def record_version_candidate(
+    collection: Mapping[str, Any], required: Collection[str], *, bound_key: str | None = None,
+) -> bool:
     """Recognize attempts to guard an owned record, even when its alias is invalid."""
     if not collection.get("entity"):
         return False
-    fields = [field["name"] for field in collection.get("fields") or []]
-    canonical = record_id_field(collection, fields)
+    fields = _declared_fields(collection)
+    canonical = record_id_field(collection, list(fields))
     if canonical in required:
         return True
     # An explicit primary key takes precedence over suffixes on related records.
     if canonical != "_id":
         return False
+    # Once another collection owns the key, a writable reference is not a
+    # competing ID. Keep conflicting lookup and assignment declarations visible.
+    if (bound_key is not None and bound_key in fields and bound_key != collection.get("search_by")
+            and fields[bound_key].get("default") != "server-assigned"):
+        lifecycle = collection.get("lifecycle") or {}
+        if lifecycle.get("write_mode") == "module_action" and any(
+            write.get("operation") in {"create", "update"} and bound_key in (write.get("fields") or [])
+            for write in lifecycle.get("module_writes") or []
+        ):
+            del fields[bound_key]
     # A client must not be able to request a version on a shortened entity ID
     # and have it silently treated as an unrelated business parameter.
     full = entity_identifier(collection["entity"]) + "_id"
@@ -255,7 +267,9 @@ def checked_version_target(
     """Never accept an explicit record precondition that dispatch cannot enforce."""
     target = versioned_record_target(collections, required)
     if target is not None or EXPECTED_UPDATED_AT in required:
-        candidates = sum(record_version_candidate(row, required) for row in collections)
+        candidates = sum(
+            record_version_candidate(row, required, bound_key=target[1] if target else None) for row in collections
+        )
         if candidates > 1 or (candidates and target is None):
             raise DataContractFieldError(
                 f"{EXPECTED_UPDATED_AT} requires one managed record ID and a required non-null updated_at timestamp"
