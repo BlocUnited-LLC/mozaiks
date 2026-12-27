@@ -62,6 +62,37 @@ def test_page_author_receives_the_same_record_binding_that_validation_accepts(ag
     assert result["passed"], result["failed_tests"]
 
 
+@pytest.mark.parametrize("lookup", [None, "sample_id"])
+def test_selected_key_is_public_assigned_identity_but_never_a_model_input(lookup):
+    from factory_app.workflows.DesignDocs.tools.page_input import page_record_key
+
+    context = _context()
+    data = context["data_contract"]
+    record = data["surfaces"][0]["collections"][0]
+    record.update(
+        entity="ReviewedSample", search_by=lookup,
+        indexes=[{"keys": [{"field": "sample_id", "order": 1}], "unique": True}],
+        lifecycle={"write_mode": "module_action", "module_writes": [{"operation": "create", "fields": ["note"]}]},
+    )
+    record["fields"][0].update(required=True, default="server-assigned")
+    author = SimpleNamespace(name="AppSchemaAgent", context_variables=context, system_message="Page author")
+    author.update_system_message = lambda text: setattr(author, "system_message", text)
+    inject_workflow_integration_contract(author, [])
+    assert 'useRecordSelection(rows, "sample_id", "notes.samples")' in author.system_message
+    assert 'fields={["note", "count"]} record={selectedRecord} recordKeyField="sample_id"' in author.system_message
+    files = _files(IMPORT + TAG)
+    files["data/contract.json"] = json.dumps(data)
+    assert validate_workflow_integration_contract(files, context)["passed"]
+    files[PAGE] = files[PAGE].replace('"sample_id"', '"_id"')
+    assert not validate_workflow_integration_contract(files, context)["passed"]
+
+    workflow = context["workflow_integration_metadata"]["workflows"][0]
+    workflow["launch_context_variables"]["sample_id"] = "string"
+    workflow["page_input"]["fields"].append("sample_id")
+    with pytest.raises(ValueError, match="scalar business field"):
+        page_record_key(workflow, data)
+
+
 @pytest.mark.parametrize("jsx", [
     "const answer = await startWorkflow('Review');",
     f"{IMPORT}\n// {TAG}",

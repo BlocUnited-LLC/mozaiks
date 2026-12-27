@@ -16,6 +16,7 @@ from mozaiksai.core.runtime.persistence.collection_writes import (
     MANAGED_TIMESTAMP_FIELDS,
     DataContractFieldError,
     canonical_write_fields,
+    fixed_record_aliases,
     is_managed_timestamp,
     record_id_field,
     search_by_is_unique,
@@ -231,6 +232,14 @@ def normalize_structured_defaults(collection: Mapping[str, Any], location: str) 
     left for validation to reject as well.
     """
     normalized: list[str] = []
+    # Only the design owner may correct a new ID. Never reinterpret a stored literal at runtime.
+    fixed = fixed_record_aliases(collection)
+    if len(fixed) == 1 and collection.get("search_by") in (None, fixed[0]):
+        fields = [f for f in collection["fields"] if isinstance(f, dict)]
+        if not any(f.get("default") == "server-assigned" for f in fields):
+            field = next(f for f in fields if f.get("name") == fixed[0])
+            field["default"] = "server-assigned"
+            normalized.append(f"{location} field {fixed[0]!r}: immutable unique ID needs a server-assigned value")
     for field in collection.get("fields") or []:
         if not isinstance(field, dict):
             continue

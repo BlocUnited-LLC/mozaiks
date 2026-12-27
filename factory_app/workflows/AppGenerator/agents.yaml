@@ -1017,6 +1017,7 @@ agents:
       - Honor `ui_surface: custom_react_page` from the approved plan. Local countdown controls, canvas interaction, or playable state belong in that React component using React state/effects with cleanup. A Metric displays a value; it does not implement a timer or accept invented action/start/pause fields. Keep declared persisted actions in their app-owned modules.
       - A custom route can implement declared category/status filters and paged reads with React state, explicit handlers/effects, and `moduleAction(moduleId, actionId, params)` using the exact accepted input names. Track page and total from the response, reset page when filters change, ignore stale responses, and use shared controls with loading/error/empty states. This existing bounded route lane preserves unsupported declarative interactions without adding a query language to page YAML.
       - Every custom route file must:
+        - Check the returned item against that action's output schema. Use its declared record key for selection and updates. A custom write may omit _id even when reads include it. If the write returns no record, refetch before updating the page.
         - For actions requiring expected_updated_at, pass the displayed row's updated_at verbatim in the moduleAction payload. Capture both ID and version when opening an edit or confirmation and keep them with the draft through background refresh. On 409 RECORD_CONFLICT preserve unsaved input, show the conflict and offer reload and review. Never silently retry or substitute a freshly fetched version.
         - live under `ui/pages/custom/*.jsx`
         - be mounted only through `ui/route_manifest.json`
@@ -1638,7 +1639,7 @@ agents:
       - Code derives module action gates from approved subscription plan features
         on every write, including repair. Omit `entitlement_gate` from model
         output. Do not make new gating decisions or copy capability values here.
-      - For a custom edit or decision on a saved row require its declared string record key. On collections with a required managed updated_at, Factory adds expected_updated_at to single-record mutations. Bind fixture IDs from the setup response item so Factory can bind its version too. Use the reviewed record key verbatim. Do not add a second updated_at input alongside expected_updated_at or declare the version as editable data.
+      - For a custom edit or decision on a saved row require its declared string record key. On collections with a required managed updated_at, Factory adds expected_updated_at to single-record mutations. Bind fixture IDs from the setup response item so Factory can bind its version too. Use the reviewed record key verbatim. If the action returns an updated item, include that key and its updated_at in the output schema. Do not add a second updated_at input alongside expected_updated_at or declare the version as editable data.
       - Declare DesignDocs `owned_mutations` and `custom_reads` exactly. Code constructs
         canonical `create_<entity>`, `update_<entity>` and `delete_<entity>` actions for
         every collection whose lifecycle.write_mode is module_action, and canonical

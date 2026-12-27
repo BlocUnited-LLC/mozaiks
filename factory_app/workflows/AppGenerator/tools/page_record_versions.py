@@ -1,4 +1,4 @@
-"""Catch missing preconditions in direct custom-page calls before export."""
+"""Check record preconditions and returned identity in direct custom-page calls."""
 from __future__ import annotations
 
 from factory_app.workflows._shared.generated_ui_contract import jsx_nodes
@@ -34,11 +34,63 @@ def _exposes_version(payload) -> bool:
     return False
 
 
-def check_versioned_calls(files: dict[str, str], actions: set[tuple[str, str]]) -> list[dict[str, str]]:
+def _member_path(node) -> tuple[bytes, ...]:
+    """Resolve literal dot access, including optional chaining."""
+    parts = []
+    while node and node.type == "member_expression":
+        key = node.child_by_field_name("property")
+        if not key:
+            return ()
+        parts.append(key.text)
+        node = node.child_by_field_name("object")
+    return (node.text, *reversed(parts)) if node and node.type == "identifier" else ()
+
+
+def _required_item_id(call) -> str | None:
+    """Only a direct, unconditional rejection of the response proves an ID requirement."""
+    awaited = call.parent
+    if awaited.type != "await_expression" or awaited.parent.type != "variable_declarator":
+        return None
+    statement = awaited.parent.parent
+    name = awaited.parent.child_by_field_name("name")
+    if (not name or name.type != "identifier" or statement.type != "lexical_declaration"
+            or statement.child(0).text != b"const"):
+        return None
+    items: set[tuple[bytes, ...]] = {(name.text, b"item")}
+    # Follow immediate local item aliases, never transformed rows or different scopes.
+    node = statement.next_named_sibling
+    while node and node.type in {"comment", "lexical_declaration"}:
+        if node.type == "lexical_declaration" and node.child(0).text == b"const":
+            for binding in node.named_children:
+                alias = binding.child_by_field_name("name")
+                if alias and alias.type == "identifier" and _member_path(binding.child_by_field_name("value")) in items:
+                    items.add((alias.text,))
+        node = node.next_named_sibling
+    if not node or node.type != "if_statement":
+        return None
+    condition = node.child_by_field_name("condition")
+    test = condition.named_child(0) if condition else None
+    failure = node.child_by_field_name("consequence")
+    if failure and failure.type == "statement_block":
+        failure = next((child for child in failure.named_children if child.type != "comment"), None)
+    if (not failure or failure.type != "throw_statement" or not test or test.type != "unary_expression"
+            or test.child_by_field_name("operator").text != b"!"):
+        return None
+    path = _member_path(test.child_by_field_name("argument"))
+    if path[:-1] in items and (path[-1] == b"id" or path[-1].endswith(b"_id")):
+        return path[-1].decode()
+    return None
+
+
+def check_record_calls(
+    files: dict[str, str], modules: ModuleActionIndex, *, guarded: set[tuple[str, str]] | None = None,
+) -> list[dict[str, str]]:
     """Check statically identified moduleAction calls. Runtime owns the atomic check."""
     failures: list[dict[str, str]] = []
-    if not actions:
+    if not modules:
         return failures
+    if guarded is None:
+        guarded = versioned_actions(modules)
     for path, source in sorted(files.items()):
         if not path.startswith("ui/pages/custom/") or "moduleAction" not in source:
             continue
@@ -56,7 +108,20 @@ def check_versioned_calls(files: dict[str, str], actions: set[tuple[str, str]]) 
             if len(args) < 2:
                 continue
             module, action = (arg.text.decode()[1:-1] if arg.type == "string" else literals.get(arg.text) for arg in args[:2])
-            if (module, action) not in actions or _exposes_version(args[2] if len(args) > 2 else None):
+            if not module or not action:
+                continue
+            schema = modules.get(module, {}).get(action, {}).get("output_schema")
+            props = schema.get("properties") if isinstance(schema, dict) else None
+            item = props.get("item") if isinstance(props, dict) else None
+            fields = item.get("properties") if isinstance(item, dict) else None
+            if isinstance(fields, dict) and fields and (key := _required_item_id(call)) and key not in fields:
+                failures.append({
+                    "test": "page_record_response", "path": path,
+                    "error": f"{path}:{call.start_point[0]+1} {module}.{action} does not declare item.{key}.",
+                    "fix_suggestion": "Use the saved record key declared in this action's item response, "
+                                      "or refresh the list instead of rejecting a successful write.",
+                })
+            if (module, action) not in guarded or _exposes_version(args[2] if len(args) > 2 else None):
                 continue
             failures.append({
                 "test": "page_record_version", "path": path,
