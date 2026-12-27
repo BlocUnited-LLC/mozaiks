@@ -921,6 +921,24 @@ the hook omits the workflow examples. Workflow surfaces, source references,
 retained plans and uncertain surface maps keep the catalog. This choice only
 affects prompt guidance. DesignDocs owns the approved scope.
 
+Before the other planner hooks run, `scope_plan_instructions` checks the
+server's build binding, build mode and workflow sequence on every call.
+It selects named sections from AppPlanAgent's registered YAML prompt.
+
+| Planning context | Guidance retained |
+| --- | --- |
+| First build of a new app | General planning rules |
+| First overlay or migration of an existing app | General rules and adoption boundaries, including read-only files |
+| Confirmed revision of a generated app | General rules and revision instructions, including carry-forward decisions |
+| Revision of an adopted app, uncertain mode or conflicting evidence | All three sections |
+
+Discovery can supply a current app version on the first import. The planner
+still requires the matching adoption path and sequence and checks for prior
+work before omitting revision guidance. An unrecognized base prompt passes
+through unchanged. The hook never searches the brief for section headings.
+Approved inputs, custom React pages, app-owned code, pack ownership and
+the output schema remain available under the same contracts.
+
 AppPlanAgent sees each task contract's owner, purpose and complete output
 paths, including optional React, integration and backend files. In
 `factory_app/build_context/AppGenerator/file_contracts.yaml`, a task can

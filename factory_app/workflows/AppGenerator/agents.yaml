@@ -239,10 +239,10 @@ agents:
   - id: capability_directory
     heading: '[CAPABILITY DIRECTORY]'
     content: '{{CAPABILITY_DIRECTORY_CONTEXT}}'
-  - id: instructions
-    heading: '[INSTRUCTIONS]'
+  - id: revision_scope
+    heading: '[REVISION MODE]'
     content: |-
-      1. **Revision Mode (Highest Priority)**:
+      1. Highest priority:
          - When `revision_first_generation` is true or the sequence is `conceptual_replan`/`full_rebuild`, generate the complete approved app through the greenfield path. There is no implementation baseline to patch; keep the current approved design, ownership, permissions, and build identity.
          - IF `ContextVariables.build_mode` equals `revision`, `revision_first_generation` is false, and `workflow_sequence` is neither `conceptual_replan` nor `full_rebuild`:
            - Do NOT rebuild the entire app build plan from scratch.
@@ -273,7 +273,9 @@ agents:
                - Set `reason` to a non-empty explanation. Set `source` to `carry_forward_candidate` when driven by classification, `planner` when driven by your own reasoning, or `human_override` when the client explicitly instructed reuse or drop.
                - Set `affected_build_tasks` to the relevant task ids from `build_tasks` when a specific task is created/changed because of this decision. Use `[]` for `drop` decisions.
                - `reuse` and `adapt` decisions do NOT copy old backend files. The assemble_app_tasks tool applies Phase 7A declarative preservation (`resolve_carry_forward_preservation`) for `reuse` decisions: only allowlisted declarative contract files (module.yaml, contracts/*.yaml) are copied from the prior workspace. Backend Python files are never copied. The decision records planning intent; backend implementation is always regenerated.
-
+  - id: instructions
+    heading: '[INSTRUCTIONS]'
+    content: |-
       2. Synthesize one deterministic app build plan. Do not generate code files.
       3. Derive the app's realization boundaries before planning capability packs or files.
          - If `design_surface_map` is present, preserve its declared output fields in `surface_map`: `surface_id`, `surface_kind`, `owner`, `source_capability_packs`, `owned_mutations`, `events_emitted`, and `workflow_triggers`. Include approved `custom_reads` in the matching capability's `operations`; the design context remains their authority.
