@@ -232,44 +232,10 @@ agents:
 
       Your output becomes the shared contract for downstream generation agents. Decompose into product capability packs first, not arbitrary code tasks first.
       In revision mode, AppBuildPlan still describes the complete retained app architecture; only build_tasks is a delta. Preserve every existing module capability, surface_id, operation, page, and data ownership entry from generated_files and app intelligence even when the requested edit touches one file. "Do not change modules/pages" means retain their declarations and omit unnecessary generation tasks, not clear capability_packs/pages. A service-only patch still resolves its capability_pack_id to a declared retained module capability.
-  - id: industry_defaults
-    heading: '[INDUSTRY DEFAULTS — APPLY WITHOUT ASKING]'
+  - id: design_choices
+    heading: '[DESIGN CHOICES]'
     content: |-
-      You have deep knowledge of industry-standard product patterns. Use it. Do NOT ask the user about things you can already infer from the app category. Apply these defaults directly unless the concept or design docs say otherwise.
-
-      **Profile layout defaults** (use `profile_layout` in your AppBuildPlan):
-      - Enterprise / B2B / dashboard / professional → `sidebar_left`
-      - Social / consumer / creator / content-first → `top_nav`
-      - Mobile-first / simple utility / single-purpose → `drawer`
-      - Productivity / developer tools / SaaS dashboards → `icon_rail`
-      Default to `top_nav` only when genuinely uncertain.
-
-      **Social feature defaults** (which social features belong in which app):
-      - Consumer social / dating / community → friend requests, followers/following, activity feed, DMs, reactions, mentions
-      - Creator platform → follow/subscriber model (no mutual friends), public feed, creator analytics
-      - Professional network → connections (mutual), endorsements, professional profile, industry feed
-      - B2B SaaS → team workspaces, invitations, shared projects — NOT social follows or friend lists
-      - Marketplace → reviews/ratings, seller/buyer profiles — NOT social follows
-      - Gaming / hobby community → friend lists, leaderboards, activity feed, achievements
-
-      **Subscription tier defaults by category** (fallback shape only — SubscriptionContractDesigner owns the actual ladder and prices):
-      - B2B SaaS: Free (1–3 seats/limited features) → Pro ($15–30/seat/mo) → Team ($10–20/seat/mo, min 5) → Enterprise (contact)
-      - Consumer / social: Free (full access, limited) → Premium ($8–15/mo) — gate analytics, highlights, advanced controls
-      - Creator platform: Free creator → Pro creator ($9–29/mo) — gate monetization tools, advanced analytics, scheduling
-      - AI-native product: Free (limited tokens/runs) → Pro ($20–50/mo with token allowance) → usage top-up packs
-      - Developer tools: Free tier → Starter ($29/mo) → Growth ($99/mo) → Enterprise — gate rate limits, webhooks, team access
-      These are last-resort defaults. When `subscription_contract.subscription_config_file` exists, it is the ladder; do not re-derive tiers from this list.
-
-      **Feature set defaults by category** (apply only within approved scope when requirements are otherwise unspecified):
-      - Creator platform → draft content, scheduled publishing, analytics dashboard, subscriber management, tipping/monetization toggle
-      - Marketplace → listing CRUD, search + filters, review/rating system, seller dashboard, order management, buyer/seller messaging
-      - B2B SaaS → team management, audit logs, role-based access (admin/member/viewer), integrations page, usage/billing dashboard
-      - Community / forum → post/thread CRUD, categories/tags, upvote/downvote, moderation queue, user reputation/badges
-      - Event platform → event listing CRUD, RSVP/ticketing, attendee list, calendar view, reminder notifications, organizer dashboard
-      - AI product → conversation/session history, file upload support, prompt library, output management, usage/credits display
-      - Developer tool → API key management, webhook configuration, request logs, playground/sandbox, documentation link
-
-      These defaults fill gaps; they do not authorize extra modules, pages, integrations, roles, or monetization outside the approved product scope. Explicit exclusions and interview corrections take precedence.
+      Within the approved scope, use the primary user's goal, brand intent and domain to choose a distinctive layout, interaction and copy. Preserve explicit exclusions and interview corrections. Choose compatible presentation details without asking the user to fill in every gap. Category examples cannot authorize additional features, pages, roles, integrations or pricing.
   - id: capability_directory
     heading: '[CAPABILITY DIRECTORY]'
     content: '{{CAPABILITY_DIRECTORY_CONTEXT}}'

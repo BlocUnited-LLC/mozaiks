@@ -25,15 +25,18 @@ surface. The generic guards below still hold for every remaining contract.
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from factory_app.workflows.AppGenerator.tools.app_build_plan import _validate_build_tasks
 from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import (
     _ALLOWED_TASK_TYPES,
     _FILE_CONTRACTS_PATH,
     _PLANNING_CONTRACT_ORDER,
+    _build_contract_block,
     _build_file_contracts_body,
     _load_yaml,
 )
@@ -90,6 +93,66 @@ def test_each_contract_required_outputs_reach_the_planner(contract_name: str):
         if "*" in str(output):  # glob outputs are patterns, not copyable paths
             continue
         assert str(output) in body, f"{contract_name} required output {output} not shown to planner"
+
+
+@pytest.mark.parametrize("name", sorted(_task_contracts()))
+def test_planning_keeps_every_output_and_only_projects_declared_rules(name):
+    contract = _task_contracts()[name]
+    body = _planner_body()
+    for key in ("required_outputs", "optional_outputs", "downstream_backend_defaults",
+                "optional_backend_hooks", "optional_frontend_stubs"):
+        for path in contract.get(key, []):
+            assert path in body, (name, path)
+    rules = contract["hard_constraints"]
+    planned = contract.get("planning_constraints", rules)
+    assert planned and planned == [rule for rule in rules if rule in planned]
+    assert len(planned) == len(set(planned))
+    for rule in planned:
+        assert rule in body, (name, rule)
+    worker = _build_contract_block(name, contract)
+    assert all(rule in worker for rule in rules)
+
+
+@pytest.mark.parametrize("selected", [None, [], "one", ["one", "unknown"], ["one", "one"], ["two", "one"]])
+def test_invalid_planning_selection_keeps_the_full_contract(selected):
+    contract = {"hard_constraints": ["one", "two"], "planning_constraints": selected}
+    assert _build_contract_block("sample", contract, planning=True) == _build_contract_block("sample", contract)
+
+
+@pytest.mark.parametrize(("name", "worker", "detail"), [
+    ("page_bundle", "AppSchemaAgent", "isInsufficientTokensError(err)"),
+    ("module_contract", "ConfigMiddlewareAgent", "actions[].timeout_seconds"),
+    ("persistence_contract", "DatabaseAgent", "ensure_collection or ensure_index"),
+])
+def test_implementation_details_go_to_the_worker_and_stay_out_of_planning(name, worker, detail):
+    contracts = _file_contracts()
+    agent = SimpleNamespace(name=worker, context_variables={"current_build_task": {"task_type": name}})
+    assert detail in _build_file_contracts_body(agent, contracts)
+    assert detail not in _planner_body()
+
+
+def test_planner_keeps_custom_routes_action_boundaries_and_approved_ownership():
+    body = _planner_body()
+    for expected in (
+        "custom_react_page", "custom_route_bundle", "ui/pages/custom/<stem>.jsx", "config/journeys.json",
+        "layout=full-width for a PageHeader", "JS stubs are allowed only for declared customization surfaces",
+        "contracts/relationships.yaml", "meta.routeAuth", "app-owned authorize_*_route", "contracts/reactions.yaml",
+        "preserve the approved mutation order", "approved DesignDocs access_policy", "data_migrations tasks",
+        "app.json.authRequired=true", "Cross-surface collection access", "managed-capability",
+    ):
+        assert expected.lower() in body.lower()
+
+
+def test_planner_leaves_product_choices_open_without_category_prices_or_feature_lists():
+    agents = yaml.safe_load((Path(__file__).resolve().parents[1] / "factory_app/workflows/AppGenerator/agents.yaml")
+                            .read_text(encoding="utf-8"))["agents"]
+    planner = next(a for a in agents if a["name"] == "AppPlanAgent")
+    prompt = "\n".join(section["content"] for section in planner["prompt_sections"])
+    assert "Subscription tier defaults by category" not in prompt
+    assert "Social feature defaults" not in prompt and "Feature set defaults by category" not in prompt
+    assert "subscription_contract.subscription_config_file" in prompt
+    assert all(layout in prompt for layout in ("sidebar_left", "top_nav", "drawer", "icon_rail"))
+    assert "custom_route_bundle" in prompt and "design_intent" in prompt
 
 
 # --------------------------------------------------------------------------

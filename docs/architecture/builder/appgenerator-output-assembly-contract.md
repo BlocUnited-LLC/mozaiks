@@ -921,6 +921,21 @@ the hook omits the workflow examples. Workflow surfaces, source references,
 retained plans and uncertain surface maps keep the catalog. This choice only
 affects prompt guidance. DesignDocs owns the approved scope.
 
+AppPlanAgent sees each task contract's owner, purpose and complete output
+paths, including optional React, integration and backend files. In
+`factory_app/build_context/AppGenerator/file_contracts.yaml`, a task can
+select the rules needed for planning with `planning_constraints`. Use YAML
+aliases to reference its own `hard_constraints` in order. Include rules that
+change scope, ownership, permissions, dependencies or acceptance. For example,
+the planner needs to know when a custom route is required. The page worker
+also needs the implementation details for handling a failed action.
+
+Workers receive the complete rules. A contract without a usable selection
+keeps all its rules in the planner prompt too. The approved design and
+interview corrections guide presentation choices. Subscription terms come
+from the approved contract. Category examples cannot authorize new features
+or prices.
+
 AppPlanAgent chooses each task's type, scope, dependencies and instructions.
 The strict planner output omits `initial_agent`. Plan review derives the worker
 from the canonical task-type mapping in `app_build_plan.py` before dispatch.

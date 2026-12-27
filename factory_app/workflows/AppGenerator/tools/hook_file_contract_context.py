@@ -165,7 +165,7 @@ def _reviewed_module_inputs(module_id: str, data_contract: Any, actions: list[st
     return requests, records
 
 
-def _build_contract_block(contract_name: str, contract: dict[str, Any]) -> str:
+def _build_contract_block(contract_name: str, contract: dict[str, Any], *, planning: bool = False) -> str:
     lines = [f"{contract_name}:"]
     owner_agent = str(contract.get("owner_agent") or "").strip()
     summary = str(contract.get("summary") or "").strip()
@@ -176,10 +176,18 @@ def _build_contract_block(contract_name: str, contract: dict[str, Any]) -> str:
 
     for key in (
         "required_outputs", "optional_outputs", "downstream_backend_defaults",
-        "optional_backend_hooks", "optional_frontend_stubs", "hard_constraints",
+        "optional_backend_hooks", "optional_frontend_stubs",
     ):
         items = [str(item) for item in contract.get(key) or [] if str(item).strip()]
         lines.extend(_format_list_block(f"  {key}:", items))
+
+    rules = contract.get("hard_constraints") or []
+    if planning:
+        # A missing or invalid projection must leave the full contract visible.
+        selected = contract.get("planning_constraints")
+        if isinstance(selected, list) and selected and selected == [rule for rule in rules if rule in selected]:
+            rules = selected
+    lines.extend(_format_list_block("  hard_constraints:", [str(rule) for rule in rules if str(rule).strip()]))
     return "\n".join(lines)
 
 
@@ -457,7 +465,7 @@ def _build_file_contracts_body(
         for contract_name in _PLANNING_CONTRACT_ORDER:
             contract = task_contracts.get(contract_name)  # type: ignore[union-attr]
             if isinstance(contract, dict):
-                lines.append(_build_contract_block(contract_name, contract))
+                lines.append(_build_contract_block(contract_name, contract, planning=True))
         return "\n\n".join(lines)
 
     target_contract_names = _AGENT_DEFAULT_CONTRACTS.get(agent_name, [])
