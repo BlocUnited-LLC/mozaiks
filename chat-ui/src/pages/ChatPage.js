@@ -2523,11 +2523,14 @@ const ChatPage = () => {
 
   // A journey advances on the server. Its new socket replays the run on
   // connect, so resuming the route again would race the next automatic step.
+  const pendingJourneyRouteRef = useRef(null);
   const adoptJourneyChat = useCallback((chatId, workflow) => {
     queryResumeHandledRef.current = `${chatId}:${workflow}`;
     setConnectionStatus('disconnected');
     rememberWorkflowChatSession(chatId, workflow);
-    replaceWorkflowRoute(chatId, workflow);
+    pendingJourneyRouteRef.current = replaceWorkflowRoute(chatId, workflow)
+      ? { origin: location, chatId, workflow, appId: currentAppId, userId: currentUserId }
+      : null;
 
     // Leave the previous chat's saved history intact. Its in-memory review
     // and pending input must never be persisted under the next chat's ID.
@@ -2549,7 +2552,7 @@ const ChatPage = () => {
     artifactRestoredOnceRef.current = false;
     artifactCacheValidRef.current = false;
     dispatchSurfaceAction?.({ type: 'ARTIFACT_CLEARED' });
-  }, [dispatchSurfaceAction, replaceWorkflowRoute, rememberWorkflowChatSession,
+  }, [currentAppId, currentUserId, location, dispatchSurfaceAction, replaceWorkflowRoute, rememberWorkflowChatSession,
     setMessagesWithLogging, setWorkflowMessages]);
 
   // Simplified incoming handler (namespaced chat.* only)
@@ -4637,6 +4640,15 @@ const ChatPage = () => {
       return;
     }
     
+    // A server handoff can update chat state before Router commits its new
+    // location. Only that handoff must wait. Manual resumes can need this
+    // socket to discover their canonical route.
+    const pending = pendingJourneyRouteRef.current;
+    if (pending?.origin === location && pending.chatId === currentChatId
+      && pending.workflow === currentWorkflowName && pending.appId === currentAppId
+      && pending.userId === currentUserId) return;
+    pendingJourneyRouteRef.current = null;
+
     const routeParams = new URLSearchParams(socketSearch);
     const routeChatId = routeParams.get('chat_id');
     const routeWorkflowName = workflowConfig.resolveKnownWorkflowName(routeParams.get('workflow'));

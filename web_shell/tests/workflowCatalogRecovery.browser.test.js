@@ -14,7 +14,7 @@ async function chatBundle(configureApi, duringCommit = false) {
     stdin: { resolveDir: shell, loader: 'jsx', contents: `
       import React from 'react';
       import { createRoot } from 'react-dom/client';
-      import { BrowserRouter } from 'react-router-dom';
+      import { BrowserRouter, useLocation } from 'react-router-dom';
       import ChatPage from ${src('pages/ChatPage.js')};
       import ApprovalCard from ${src('core/ui/ApprovalCard.js')};
       import ShellUIToolRenderer from ${src('core/ui/ShellUIToolRenderer.js')};
@@ -36,6 +36,15 @@ async function chatBundle(configureApi, duringCommit = false) {
         deliver?.();
       }
       ${configureApi ? `(${configureApi})(api, ${duringCommit ? 'fn => { pendingReview = fn; }' : 'null'});` : ''}
+      function PlansRouteGate() {
+        const {search} = useLocation();
+        const gate = window.plansGate;
+        if (gate && new URLSearchParams(search).get('chat_id') === 'plans') {
+          gate.rendered.resolve();
+          throw gate.commit.promise;
+        }
+        return null;
+      }
       registerComponent('SubscriptionContractDesigner:SubscriptionContractReview', SubscriptionContractReview);
       createRoot(document.querySelector('main')).render(
         <BrowserRouter><NavigationProvider config={{appId:'sample', chat_startup_mode:'workflow', entry_point:'Study'}}>
@@ -43,7 +52,7 @@ async function chatBundle(configureApi, duringCommit = false) {
             uiToolRenderer={(event, onResponse) => event.component_type === 'SubscriptionContractReview'
               ? <ShellUIToolRenderer event={event} onResponse={onResponse}/>
               : <ApprovalCard payload={event.payload} onResponse={onResponse}/>}>
-            ${duringCommit ? '<React.Profiler id="chat" onRender={deliverReview}><ChatPage/></React.Profiler>' : '<ChatPage/>'}
+            ${duringCommit ? '<React.Profiler id="chat" onRender={deliverReview}><ChatPage/><PlansRouteGate/></React.Profiler>' : '<ChatPage/>'}
           </ChatUIProvider>
         </NavigationProvider></BrowserRouter>);
     ` },
@@ -445,9 +454,33 @@ test('late chat metadata cannot replace a live review with its inactive copy', t
 test('a live review received between the empty chat commit and its effects stays actionable', t =>
   reviewAfterSwitch(t, 'during-commit'));
 
-async function reviewAfterSwitch(t, burstOrder) {
+test('the last plans socket waits for the journey route to commit after validation', t =>
+  reviewAfterSwitch(t, 'during-commit', true));
+
+async function reviewAfterSwitch(t, burstOrder, delayReturn = false) {
   const lateMeta = burstOrder === 'tool-first';
   const script = await chatBundle(burstOrder && ((api, atCommit) => {
+    // Let the target render but hold its commit until the chat lookup has returned.
+    window.holdPlansRoute = () => {
+      const gate = window.plansGate = {
+        rendered: Promise.withResolvers(), commit: Promise.withResolvers(), lookups: 0,
+      };
+      const get = api.get;
+      api.get = async (path, ...args) => {
+        const response = get.call(api, path, ...args);
+        if (path !== '/api/chats/exists/sample/SubscriptionContractDesigner/plans') return response;
+        gate.lookups++;
+        const result = await response;
+        await gate.rendered.promise;
+        gate.validated = result.exists;
+        return result;
+      };
+      gate.release = () => {
+        api.get = get;
+        window.plansGate = null;
+        gate.commit.resolve();
+      };
+    };
     // Deliver open, metadata and the first tool in wire order before React
     // commits the connected effect. Subsequent switches use normal delivery.
     const connect = api.createWebSocketConnection.bind(api);
@@ -518,10 +551,18 @@ async function reviewAfterSwitch(t, burstOrder) {
     }
     if (chat === 'interview' && sockets.length > 1) ask();
   });
-  const switchTo = async chat => {
+  const switchTo = async (chat, hold = false) => {
     const count = sockets.length;
+    if (hold) await page.evaluate(() => window.holdPlansRoute());
     emit('chat.context_switched', {from_chat_id:new URL(page.url()).searchParams.get('chat_id'),
       to_chat_id:chat, workflow_name:workflows[chat], app_id:'sample', journey_id:'build'});
+    if (hold) {
+      await expect.poll(() => page.evaluate(() => window.plansGate.validated)).toBe(true);
+      assert.equal(sockets.length, 5);
+      // Only the stale-chat guard may validate before commit, never the socket effect.
+      assert.equal(await page.evaluate(() => window.plansGate.lookups), 1);
+      await page.evaluate(() => window.plansGate.release());
+    }
     await expect.poll(() => sockets.length).toBe(count + 1);
     await expect.poll(() => new URL(page.url()).searchParams.get('chat_id')).toBe(chat);
   };
@@ -583,7 +624,7 @@ async function reviewAfterSwitch(t, burstOrder) {
   await page.getByRole('textbox').last().fill('Only my shift reminders.');
   await page.getByRole('button',{name:'Send message'}).last().click();
   await expect.poll(() => turns).toEqual([['interview','Only my shift reminders.']]);
-  await switchTo('plans');
+  await switchTo('plans', delayReturn);
   restore({...current,response_available:false});
   await expect(page.getByRole('region',{name:'Inactive saved review'})).toBeVisible();
   assert.ok(await confirm.evaluate(button => !!button.closest('[inert]')));
@@ -591,6 +632,10 @@ async function reviewAfterSwitch(t, burstOrder) {
     assert.deepEqual(await page.evaluate(() => window.commitReviewIds), ['prior']);
   }
   assert.deepEqual(responses.map(a => [a.event_id,a.response_data.action]), [['current','confirm']]);
+  assert.equal(sockets.length, 6);
+  assert.deepEqual(sockets.map(socket => new URL(socket.url()).pathname.split('/').at(-2)),
+    ['interview', 'plans', 'interview', 'plans', 'interview', 'plans']);
+  assert.deepEqual(turns, [['interview','Only my shift reminders.']]);
   assert.deepEqual(starts,[]);
   assert.deepEqual(errors,[]);
 }

@@ -70,8 +70,11 @@ services:
   mongo:
     image: mongo:7
     container_name: mozaiksai-mongo
+    # Local development only. Host clients use loopback. The app uses mongo:27017.
+    # On Linux, use Docker Engine 28.0 or later to keep this unauthenticated
+    # database port out of reach of other machines on the same network.
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - MozaiksAI_mongo_data:/data/db
     restart: unless-stopped
