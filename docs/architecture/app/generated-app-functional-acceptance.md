@@ -318,6 +318,32 @@ in ADR 0020. Fixture roles belong to synthetic observer principals, not real
 identity-provider assignments. Cross-user business review, browser sign-in,
 rendered journeys, and scoped refinement still require separate acceptance.
 
+**Versioned custom writes.** The observer also calls each user-facing custom
+action whose required record key and `expected_updated_at` bind a managed
+collection. This includes decisions and edits without role or entitlement
+gates. Discovery follows the action schema and collection ownership. It does
+not depend on verbs such as `approve` or `revise`.
+
+Each probe uses a fresh record from a declared setup or the collection's
+create action. The ID and timestamp must identify the same stored row. A
+generated edit supplies a changed business field even if the schema lists
+that field as optional. For a transition that requires a particular state,
+supply a fixture with the actor and prerequisites for a real change.
+
+An HTTP error, unchanged business data, a timestamp that fails to advance,
+or a declared returned row inconsistent with storage blocks acceptance.
+Check the declared record ID and version independently, even when the
+response returns only one. For both managed date and datetime fields, the
+returned version must pass the next write's precondition parser and match
+the stored UTC instant exactly. Rounding a response to MongoDB precision
+could mask a stale write.
+
+A valid no-op on an already reviewed row cannot prove that the action works.
+Use a different setup for that probe and preserve idempotent business rules.
+A deletion must return the declared boolean `deleted` set to `true` and
+remove the original record. A validator image that lacks the mutation
+outcomes cannot approve this generated bundle.
+
 **Entitlements.** For every action with an `entitlement_gate`, a user on the
 default plan without the capability must receive 402. A user with an active
 assignment granting it must not be refused. The assignment is written through
@@ -487,9 +513,10 @@ all-skipped validation stays `skipped`. These outcomes preserve a reviewable
 draft without declaring it validated or eligible for promotion.
 
 **Not covered.** Module reactions, workflow triggers, pages and startup services
-are not exercised. Custom actions are called only when they carry an entitlement
-gate. Actions on the `internal` and `admin_internal` surfaces are out of scope:
-signed-in users cannot call them over HTTP. `public` and `public_readonly`
+are not exercised. Custom actions outside the versioned write, role and
+entitlement checks need separate coverage. Actions on the `internal` and
+`admin_internal` surfaces are out of scope.
+Signed-in users cannot call them over HTTP. `public` and `public_readonly`
 actions are called like any other, as a signed-in user.
 
 **Known follow-ups.** Pack-owned permissions outside `config/auth.yaml`

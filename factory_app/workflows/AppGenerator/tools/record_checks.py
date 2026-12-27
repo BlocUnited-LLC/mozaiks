@@ -51,7 +51,17 @@ class RecordChecks:
     catalog: AppJourneyCatalog
     private: tuple[PrivatePage, ...] = ()
 
-    def checks(self, baseline: RecordChecks | None = None) -> Mapping[str, Callable[[JourneyProbe], Awaitable[bool]]]:
+    def benchmark_journey(self, selector: str) -> str | None:
+        """Resolve from every compiled operation, including failed or unavailable checks."""
+        matches = [
+            key for page in self.pages for key, operation, _, _ in _operations(page)
+            if operation != "list" and selector in (key, f"@unique-{operation}")
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    def checks(
+        self, baseline: RecordChecks | None = None, *, action_counts: dict[str, int] | None = None,
+    ) -> Mapping[str, Callable[[JourneyProbe], Awaitable[bool]]]:
         if self.private:
             from .private_browser import PrivateCheck
 
@@ -69,7 +79,9 @@ class RecordChecks:
                     and all(value in page.options.get(key, {}) for key, value in old.defaults.items())):
                 page = replace(page, defaults=old.defaults)
             for key, operation, name, _ in _operations(page):
-                checks[key] = partial(exercise, candidate if operation == "create" else page, operation, name)
+                measure = partial(action_counts.__setitem__, key) if action_counts is not None else None
+                checks[key] = partial(exercise, candidate if operation == "create" else page, operation, name,
+                                      measure=measure)
         return checks
 
 

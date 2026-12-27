@@ -53,6 +53,7 @@ export function useRecordSelection(rows, recordKeyField, collection) {
   const scope = !loading && appId && collection && recordKeyField
     ? JSON.stringify([appId, userId, location.pathname, collection, recordKeyField]) : null;
   const [choice, setChoice] = useState(null);
+  const initialList = useRef(null);
   const current = choice?.scope === scope ? choice : null;
   if (choice && !current) setChoice(null);
 
@@ -68,6 +69,13 @@ export function useRecordSelection(rows, recordKeyField, collection) {
   }
 
   const select = useCallback(next => {
+    // A page effect can default to rows[0] in the same commit that starts
+    // restoration. A click in a later event, even on that row, is explicit.
+    const list = initialList.current;
+    if (next && list?.acceptDefault && list.scope === scope && next === list.first) {
+      list.defaultFirst = true;
+      return;
+    }
     setChoice(last => {
       const row = last?.scope === scope ? last.row : null;
       const selected = typeof next === 'function' ? next(row) : next;
@@ -79,7 +87,22 @@ export function useRecordSelection(rows, recordKeyField, collection) {
   }, [scope]);
 
   useEffect(() => {
-    if (!scope || current || !rows?.length) return;
+    if (!scope || current || !rows?.length) {
+      initialList.current = null;
+      return;
+    }
+    const previous = initialList.current;
+    const first = rows[0];
+    const firstId = savedKey(first, recordKeyField);
+    // The list may be read again without changing the page's first-ID
+    // dependency. Carry only the intent, never a row from an earlier read.
+    const list = {
+      scope, first, acceptDefault: true,
+      defaultFirst: previous?.scope === scope && previous.defaultFirst &&
+        firstId !== null && firstId === savedKey(previous.first, recordKeyField),
+    };
+    initialList.current = list;
+    queueMicrotask(() => { list.acceptDefault = false; });
     let active = true;
     async function restore() {
       const key = 'mozaiks:selection:' + await digest(scope);
@@ -90,12 +113,16 @@ export function useRecordSelection(rows, recordKeyField, collection) {
         return id !== null && await digest(JSON.stringify([scope, id])) === saved ? row : null;
       }));
       const found = matches.filter(Boolean);
-      if (active && found.length === 1) {
-        // A manual selection or explicit clear wins over an in-flight lookup.
-        setChoice(last => last?.scope === scope ? last : { scope, row: found[0], restored: true });
-      }
+      return found.length === 1 ? found[0] : null;
     }
-    restore().catch(() => {}); // Storage and Web Crypto are optional.
+    restore().catch(() => null).then(restored => {
+      if (!active) return;
+      initialList.current = null;
+      const row = restored || (list.defaultFirst && first);
+      if (!row) return;
+      // A manual selection or explicit clear wins over an in-flight lookup.
+      setChoice(last => last?.scope === scope ? last : { scope, row, restored: Boolean(restored) });
+    });
     return () => { active = false; };
   }, [scope, current, rows, recordKeyField]);
 

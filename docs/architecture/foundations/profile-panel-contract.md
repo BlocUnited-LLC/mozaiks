@@ -11,10 +11,31 @@ App and workspace administration belongs in Studio or Admin Portal. A signed-in
 customer can reach their own plan, payments, and usage through a private profile
 entry when the app offers billing. The billing module owns those actions and
 scopes them to the signed-in customer. The Factory's MozaiksPay pack contributes
-an owner-only **Billing & usage** page at `/me?tab=tokens` with an authenticated payment portal action and a link
-to the generated app's plan details at `/billing`. Apps without the pack do not
-show these controls.
-Public profiles cannot hydrate owner-only pages.
+an owner-only **Plan & billing** page at `/me?tab=billing`, rendered by the core
+`SubscriptionProfileTab` component and hydrated by
+`billing_portal.get_my_subscription`. That action takes no input and reads only
+the authenticated customer's entitlement assignment and `subscriptions.yaml`.
+The page shows the plan name, status, renewal or end date and included usage
+with a meter when usage is known. The subscriber’s recorded name and allowances
+take priority, even after an offer retires. A price appears only when recorded
+for that subscriber. Repricing a public offer cannot change the displayed rate.
+Pricing uses the assignment’s configured active statuses and expiry to mark the
+current plan. It explains pending activation or a payment issue and disables
+repeat purchase of the affected plan.
+The three actions are **Change plan** (the app’s pricing page), **Manage payments** and
+**Cancel plan** (both through the payment portal). Each action answers with a
+focused, visible result, including "Could not open payments. Nothing
+changed." with Retry. A customer on the default plan sees "You're on Free" and
+**See plans**. An unknown renewal reads "Paid through", never "Renews".
+
+A host with its own billing service supplies the same component's data and
+actions through its billing adapter (`installSubscriptionUpgrade`):
+`loadSubscription({ data, signal })`, `changePlanHref(subscription)` and
+`openPayments({ intent, returnUrl, signal })`. Apps without billing do not show
+the plan section; the platform's built-in Tokens page still lists token
+wallets with the same component.
+Public profiles cannot hydrate owner-only pages. Discovery skips retired
+`TokenStatusTab` declarations before either tabs or pages can run their actions.
 
 The shared profile UI renders the host's authenticated profile and declared
 sections. A failed profile or section request displays a retryable error; it

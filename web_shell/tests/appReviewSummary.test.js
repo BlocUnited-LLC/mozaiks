@@ -242,6 +242,10 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
       can_accept:id!=='parent' && status==='passed', can_promote:id==='parent' && status==='passed'},
   });
   for (const id of ['parent','child','later','slow']) bodies.set(id,saved(id));
+  bodies.get('parent').workbench.validation_result = { generated_ui_browser: { journeys: {
+    build_id: 'parent-build', benchmark: { source: 'factory', metric: 'actions', journey_id: 'books-create',
+      build_id: 'parent-build', max_value: 3, correct: true, value: 4, target: 'missed' },
+  } } };
   bodies.set('failed',saved('failed','failed'));
   const server = http.createServer((req,res) => {
     if (req.url==='/fixture.js') {res.setHeader('Content-Type','text/javascript');res.end(bundle.outputFiles[0].text);return;}
@@ -297,6 +301,7 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
   const result=(id,status='validated')=>({execution_mode:'coding_worker',coding_worker:{status,metadata:id?{build_record_id:id}:{},
     validation_result:{validation_status:status==='validated'?'passed':'failed'},applied_files:{'app.json':'untrusted inline files'}}});
   await expect(page.getByRole('button',{name:'Start draft preview',exact:true})).toBeVisible();
+  await expect(page.getByText('4 actions · Limit 3 · Target missed')).toBeVisible();
   assert.deepEqual(recoveryRequests,['/api/sandbox?build_registry_id=registry-a']);
   assert.equal(requests[0].url,'/api/studio/build/artifacts/parent/bundle?build_registry_id=registry-a');
   await page.getByRole('button',{name:'Start draft preview',exact:true}).click();
@@ -304,6 +309,7 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
   await iframe.getByRole('button',{name:'Add item',exact:true}).click();
   const frameNode=await page.locator('iframe').elementHandle();
   await patch({refinement_pending:true});
+  await expect(page.getByText('4 actions · Limit 3 · Target missed')).toHaveCount(0);
   await expect(page.getByText('Making your changes. You can keep trying this preview.')).toBeVisible();
   await expect(page.getByRole('button',{name:'Download accepted app',exact:true})).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'Updating your draft',exact:true})).toBeVisible();
@@ -311,6 +317,7 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
   await expect(page.getByRole('button',{name:'Activate this version',exact:true})).toBeDisabled();
   await patch({refinement_pending:false,refinement_result:result('child')});
   await expect(page.getByRole('button',{name:'Update preview',exact:true})).toBeVisible();
+  await expect(page.getByText('4 actions · Limit 3 · Target missed')).toHaveCount(0);
   await expect(iframe.getByRole('button',{name:'Added',exact:true})).toBeVisible();
   assert.equal(await frameNode.evaluate(node=>node===document.querySelector('iframe')),true,'Payload update must preserve the running iframe');
   assert.equal(requests.filter(r=>r.url.startsWith('/api/artifacts/')).length,1,'A child result must not allocate automatically');
@@ -421,6 +428,22 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
   await patch({target_app_id:'app-b',build_registry_id:'registry-b',artifact_version_id:'other',refinement_result:null});
   await expect(page.locator('iframe')).toHaveCount(0);
   assert.deepEqual(errors,[]);
+});
+
+test('Value Engine benchmark stays advisory and distinguishes unmeasured and unmatched trials', () => {
+  const trial = {source:'factory', build_id:'next', journey_id:'books-create', metric:'actions',
+    max_value:3, correct:true, value:4, target:'missed', comparison:{verdict:'regressed', delta:2}};
+  const html = render({benchmark:trial});
+  assert.match(html, /4 actions · Limit 3 · Target missed/);
+  assert.match(html, /2 more actions than the previous build/);
+  assert.match(html, /<button disabled=""/);
+  assert.doesNotMatch(render({benchmark:trial, refinement_pending:true}), /Value Engine benchmark/);
+  assert.doesNotMatch(render({benchmark:{...trial, source:'owner'}}), /Value Engine benchmark/);
+  assert.match(render({benchmark:{...trial, value:null, correct:null}}), /No verified action count/);
+  assert.match(render({benchmark:{...trial, comparison:{verdict:'inconclusive'}}}), /No matching trial/);
+  const wrong = render({benchmark:{...trial, correct:false}});
+  assert.match(wrong, /record check failed/);
+  assert.doesNotMatch(wrong, /more actions/);
 });
 
 test('missing review evidence is visible as Missing, never Skipped', () => {

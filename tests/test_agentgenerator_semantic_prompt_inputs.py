@@ -32,7 +32,7 @@ def workflow_inputs():
             section["content"] for section in agent["prompt_sections"]
             if section["id"] in {"objective", "context", "instructions"}
         )
-        for agent in agents["agents"]
+        for agent in agents["agents"] if not agent.get("reply_tool")
     }
     return prompts, context
 

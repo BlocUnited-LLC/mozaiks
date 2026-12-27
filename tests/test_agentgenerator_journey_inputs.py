@@ -49,7 +49,6 @@ def _case():
     payload, entries, context = _inputs()
     binding = {"name": "research", "workflow": "ResearchWorkflow", "source": {"kind": "context", "context_key": "result"}}
     context["workflows_spec"][1]["inputs"] = [binding]
-    payload["PackMetadata"]["workflow_graph"]["workflows"][1]["inputs"] = [binding]
     producer, consumer = map(_context, entries)
     producer["definitions"]["result"] = {
         "type": "object", "persisted": True, "model_visible": True, "source": {"type": "state"},

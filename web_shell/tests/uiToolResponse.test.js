@@ -19,7 +19,7 @@ test('review decisions require a confirmed response and carry only decision data
   assert.deepEqual(JSON.parse(request[1].body), { event_id: 'review-1', response_data: { action: 'approve' } });
 });
 
-for (const status of [401, 403, 404, 500, 200]) {
+for (const status of [401, 403, 404, 500, 503, 200]) {
   test(`unaccepted review (${status}) cannot report success`, async () => {
     await assert.rejects(submitToolCallResponse('review-1', { action: 'approve' }, {
       fetchImpl: async () => Response.json({ detail: 'not accepted' }, { status }),
@@ -37,15 +37,18 @@ test('disconnection and malformed acknowledgement preserve review failure', asyn
 });
 
 
-test('an inactive review explains explicit resume rather than promising replay will rearm it', async () => {
-  await assert.rejects(submitToolCallResponse('old-review', {}, {
-    fetchImpl: async () => Response.json({detail:'not found'}, {status:404}),
-  }), error => {
-    assert.match(error.message, /send a message in this chat to resume/);
-    assert.doesNotMatch(error.message, /Reopen/);
-    return true;
+for (const status of [404, 503]) {
+  test(`an ambiguous ${status} keeps the outcome open and explains how to resume`, async () => {
+    await assert.rejects(submitToolCallResponse('old-review', {}, {
+      fetchImpl: async () => Response.json({detail: 'internal detail'}, {status}),
+    }), error => {
+      assert.match(error.message, /^The server did not confirm your decision\. Check this chat for the outcome\./);
+      assert.match(error.message, /If this review is no longer active and work remains, send a message in this chat to resume/);
+      assert.doesNotMatch(error.message, /Reopen|your decision was not applied|^This review is no longer active|internal detail/i);
+      return true;
+    });
   });
-});
+}
 
 test('inactive cards cannot submit, live cards can, and rejected decisions stay incomplete', async t => {
   const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

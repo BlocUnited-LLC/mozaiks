@@ -496,13 +496,16 @@ async def emit_tool_progress_event(
     completed: int | None = None,
     total: int | None = None,
     correlation_id: str | None = None,
+    live_only: bool = False,
 ) -> None:
     """Report a declared workflow stage to the shared chat status bar.
 
     Pass the runtime-injected context from a tool or lifecycle hook. Labels
     and units come from ``ui_config.yaml``; never pass model-generated status
     prose or guessed percentages. Omit both counts for indeterminate work.
-    A completed stage does not mark the workflow run complete.
+    A completed stage does not mark the workflow run complete. Use
+    live_only for time-bounded hints that must skip disconnected chats
+    and leave queued messages to their normal retry.
     """
     from mozaiksai.core.utils.context_vars import context_get
 
@@ -536,6 +539,10 @@ async def emit_tool_progress_event(
     connection = transport.connections.get(chat_id)
     if connection is not None and any(connection.get(key) != scope[key] for key in ("app_id", "workflow_name")):
         raise ValueError("Workflow progress does not match the connected chat scope")
+    # Sending normally flushes the entire queue. A caller cancelling an optional
+    # hint must never interrupt delivery of a prior result.
+    if live_only and (not connection or not connection.get("websocket") or transport._message_queues.get(chat_id)):
+        return
 
     wf_logger = get_workflow_logger(workflow_name, chat_id=chat_id)
     normalized = {

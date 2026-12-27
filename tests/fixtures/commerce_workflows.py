@@ -302,6 +302,9 @@ def commerce_workflow_fixture(variant: str = "standard") -> dict[str, Any]:
                                       "steps": [{"workflows": ["PaidOrderReview"], "transition": None},
                                                 {"workflows": ["Fulfillment"], "transition": None}]}]}
     metadata = copy.deepcopy(graph)
+    del metadata["pack_name"], metadata["version"]
+    for workflow in metadata["workflows"]:
+        del workflow["startup_mode"], workflow["inputs"]
     metadata["artifact_dependency_graph"] = json.dumps(metadata["artifact_dependency_graph"])
     results = {entry["workflow_name"].lower(): {**copy.deepcopy(entry),
                 "_task_id": entry["workflow_name"].lower(), "_worker_agent": "WorkflowBundleBuilderAgent"}

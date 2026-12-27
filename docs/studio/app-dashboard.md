@@ -17,16 +17,22 @@ ownership boundaries.
 
 **Route:** `/apps/:appId/overview`
 
-The header shows the selected app’s name, description and lifecycle. A recorded
-build phase links to Project. Choose **Branding** to inspect the saved design
-or **Metrics** to refresh the figures and open Revenue, Audience or Usage.
-Unavailable metrics stay distinct from a measured zero.
+The header shows the app’s name, description and lifecycle. On phones, **More**
+expands a description that does not fit on one line. A recorded build phase
+links to Project. **Branding** opens the saved design.
+
+On a registered app, select a figure to open Revenue, Audience or Usage.
+The highlights show measured values only, including zero. Active users covers
+the last 30 days. Tokens and estimated cost cover up to 500 recent usage events.
+An unpriced model leaves cost out of the highlights. **Metrics** shows the full
+summary, including unavailable readings, and lets you refresh it.
 
 Hosts can import `AppOverviewFrame` from `@mozaiks/factory-app-ui` to reuse the
 header. Pass the display name, optional description, reference and inline
 logo and banner. The owner route supplies the status, actions, tools and
 optional highlights after verifying access. The frame makes no requests.
-Missing or unreadable artwork falls back to initials and a patterned cover.
+Missing or unreadable artwork falls back to a monogram and a landscape drawn
+locally from the app name and theme. Saved artwork takes precedence.
 
 ## Portals
 

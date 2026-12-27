@@ -81,6 +81,36 @@ async def test_progress_helper_emits_actual_counts_and_declared_label(progress_t
 
 
 @pytest.mark.asyncio
+async def test_live_progress_leaves_queued_results_for_normal_delivery(progress_transport, monkeypatch):
+    transport = SimpleTransport()
+    monkeypatch.setattr(SimpleTransport, "get_instance", AsyncMock(return_value=transport))
+    chat = _scope()["chat_id"]
+
+    async def notify():
+        await ui_tools.emit_tool_progress_event(
+            "read_documents", stage_id="reading", context_variables=_scope(), live_only=True,
+        )
+
+    await notify()
+    assert not transport._pre_connection_buffers.get(chat)
+    async def slow_send(message):
+        await asyncio.Event().wait()
+
+    socket = SimpleNamespace(send_json=AsyncMock(side_effect=slow_send))
+    transport.connections[chat] = {**_scope(), "websocket": socket}
+    earlier = {"type": "chat.text", "data": {"content": "earlier result"}, "schema_version": "mozaiks.ui.event.v1"}
+    await transport._queue_message_with_backpressure(chat, earlier)
+    async with asyncio.timeout(1):
+        await notify()
+    socket.send_json.assert_not_awaited()
+    assert transport._message_queues[chat] == [earlier]
+    socket.send_json.side_effect = None
+    await transport._flush_message_queue(chat)
+    await notify()
+    assert [call.args[0]["type"] for call in socket.send_json.await_args_list] == ["chat.text", "chat.tool_progress"]
+
+
+@pytest.mark.asyncio
 async def test_progress_can_be_indeterminate_or_finish_a_stage_without_finishing_run(progress_transport):
     await ui_tools.emit_tool_progress_event("read_documents", stage_id="reading", context_variables=_scope())
     event = progress_transport.send_event_to_ui.call_args.args[0]

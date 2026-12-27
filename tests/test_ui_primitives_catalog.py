@@ -42,7 +42,9 @@ def test_component_and_page_primitive_catalogs_match_runtime_exports() -> None:
         sorted(
             set(expected_page)
                 | {
+                    "ActionOutcome",
                     "ArtifactLoadingState",
+                    "CheckoutPanel",
                     "CollectionToolbar",
                     "AnalyticsSummaryStrip",
                     "ChatInput",

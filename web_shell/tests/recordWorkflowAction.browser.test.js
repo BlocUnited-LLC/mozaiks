@@ -47,6 +47,9 @@ async function renderBundle() {
         window.selectRecord = select;
         window.replaceRows = setRows;
         React.useEffect(() => {
+          if (window.defaultFirst && !selection && rows[0]) select(rows[0]);
+        },[rows[0]?.entry_id,selection?.entry_id]);
+        React.useEffect(() => {
           let active = true;
           fetch('/rows').then(r => r.json()).then(data => { if (active) setRows(data); });
           return () => { active = false; };
@@ -64,6 +67,7 @@ async function renderBundle() {
         },[selection,select]);
         if (reloading) return <span>Reloading list</span>;
         return <>
+          {window.defaultFirst && rows[0] && <button onClick={() => select(rows[0])}>Choose first</button>}
           <span data-testid="selection">{selection?.title}</span>
           <RecordWorkflowAction workflow="Summarize" label="Summarize record"
             fields={['title','count','closed']} record={selection} recordKeyField="entry_id"/>
@@ -235,6 +239,7 @@ test('a completed answer is read after refresh without a new chat or a second st
   await page.route('**/rows', route => route.fulfill({json:rows}));
   // The page hides its details while reloading the same rows after selection.
   const echo = await page.addInitScript(() => {
+    window.defaultFirst = true;
     window.listRows = () => {
       delete window.listRows;
       return fetch('/rows').then(r => r.json());
@@ -285,6 +290,59 @@ test('a completed answer is read after refresh without a new chat or a second st
   assert.equal(sockets.length,1);
   assert.equal(reads.length,3);
   assert.deepEqual(errors,[]);
+});
+
+test('a first-row default waits for restoration but never overrides a click or clear', async t => {
+  const {page,select,starts} = await startRecordFixture(t);
+  const first = {entry_id:'1',title:'First',count:1,closed:false};
+  const second = {...first,entry_id:'2',title:'Second'};
+  const selected = page.getByTestId('selection');
+  const stored = () => page.evaluate(() => Object.entries(sessionStorage)
+    .find(([key]) => key.startsWith('mozaiks:selection:'))?.[1]);
+  await select(second);
+  await expect.poll(stored).toBeTruthy();
+  const previous = await stored();
+  await page.route('**/rows',route => route.fulfill({json:[first,second]}));
+  const pause = await page.addInitScript(() => {
+    window.defaultFirst = true;
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const wait = new Promise(resolve => { window.finishLookup = resolve; });
+    window.lookups = 0;
+    crypto.subtle.digest = async (...args) => {
+      window.lookups++;
+      await wait;
+      return digest(...args);
+    };
+  });
+  const reload = async () => {
+    await page.reload();
+    await page.waitForFunction(() => window.lookups > 0);
+    await expect(selected).toBeEmpty();
+  };
+  await reload();
+  await page.getByRole('button',{name:'Choose first'}).click();
+  await expect(selected).toHaveText(first.title);
+  await page.evaluate(() => window.finishLookup());
+  await expect.poll(stored).not.toBe(previous);
+  await expect(selected).toHaveText(first.title);
+  await reload();
+  await select(null);
+  await page.evaluate(() => window.finishLookup());
+  await expect.poll(stored).toBeUndefined();
+  await expect(selected).toBeEmpty();
+  await reload();
+  await page.evaluate(row => window.replaceRows([row]),{...first,title:'Fresh'});
+  await page.waitForFunction(() => window.lookups > 1);
+  await page.evaluate(() => window.finishLookup());
+  await expect(selected).toHaveText('Fresh');
+  await pause.dispose();
+  await page.addInitScript(() => {
+    window.defaultFirst = true;
+    Storage.prototype.getItem = () => { throw new Error('unavailable'); };
+  });
+  await page.reload();
+  await expect(selected).toHaveText(first.title);
+  assert.equal(starts.length,0);
 });
 
 test('selection restoration ignores missing, ambiguous and unauthorized rows and respects a clear', async t => {

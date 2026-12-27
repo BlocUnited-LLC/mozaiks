@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import base64
-import io
 import re
-import warnings
 import zipfile
 from collections.abc import Callable
 from typing import Any
 
 from fastapi import HTTPException
-from PIL import Image, ImageOps
 
 from mozaiksai.core.artifacts import (
     ArtifactLifecycleStatus,
@@ -19,6 +16,7 @@ from mozaiksai.core.artifacts import (
     BuildRecordStore,
 )
 from mozaiksai.core.artifacts.summary_artifacts import verified_summary_payload
+from mozaiksai.core.media.raster import RasterUnavailable, normalize_raster, raster_available
 
 
 async def captured_brand(record: dict[str, Any], store: BuildRecordStore) -> dict[str, Any] | None:
@@ -62,25 +60,20 @@ def _thumbnail(data: bytes, image_format: str) -> str | None:
     if not data or len(data) > _MAX_IMAGE_BYTES:
         return None
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(data), formats=[image_format]) as image:
-                if image.width * image.height > 8_000_000:
-                    return None
-                image.thumbnail((640, 360))
-                preview = ImageOps.exif_transpose(image).convert("RGBA")
-                preview.info.clear()
-                buffer = io.BytesIO()
-                preview.save(buffer, "PNG")
-    except (OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+        preview = normalize_raster(
+            data, expected_format=image_format, output_format="PNG", max_pixels=8_000_000, bounds=(640, 360),
+        )
+    except (ValueError, RasterUnavailable):
         return None
-    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+    return "data:image/png;base64," + base64.b64encode(preview.data).decode("ascii")
 
 
 def preview_images(
     config: dict[str, Any], read_assets: Callable[[set[str]], dict[str, bytes]] | None = None,
 ) -> dict[str, str]:
     """Use only declared assets in this verified bundle or embedded raster data."""
+    if not raster_available():
+        return {}
     assets = config["assets"] if isinstance(config.get("assets"), dict) else {}
     theme = config["theme"] if isinstance(config.get("theme"), dict) else {}
     branding = theme["branding"] if isinstance(theme.get("branding"), dict) else {}

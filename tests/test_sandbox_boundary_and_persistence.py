@@ -179,26 +179,50 @@ async def test_sealed_preview_mounts_the_configured_per_app_vite_cache():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rm_rc", [0, 1])
+async def test_docker_termination_waits_for_confirmed_absence_after_rm(rm_rc):
+    adapter = DockerSandboxAdapter()
+    present = (0, "container-id\n", "")
+    probe = ["docker", "ps", "--all", "--quiet", "--no-trunc", "--filter", "id=container-id"]
+    results = [
+        (0, "", ""), present, present, present,
+        (rm_rc, "", "removal in progress" if rm_rc else ""),
+        present, present, (0, "", ""),
+    ]
+    with patch.object(adapter, "_run", side_effect=results) as run, patch("asyncio.sleep", new_callable=AsyncMock):
+        assert await adapter.terminate_session(session_id="container-id")
+    assert [call.args[0] for call in run.await_args_list] == [
+        ["docker", "stop", "container-id"], probe, probe, probe,
+        ["docker", "rm", "-f", "container-id"], probe, probe, probe,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_docker_termination_shares_one_post_removal_probe_budget():
+    adapter = DockerSandboxAdapter()
+    present = (0, "container-id\n", "")
+    with (
+        patch.object(adapter, "_run", return_value=present) as run,
+        patch("asyncio.sleep", new_callable=AsyncMock),
+        patch("mozaiksai.core.adapters.docker_sandbox.monotonic", side_effect=[0, 0, 12, 12.1, 15]),
+    ):
+        assert await adapter.terminate_session(session_id="container-id") is False
+    assert [call.args[0][1] for call in run.await_args_list] == ["stop", "ps", "ps", "ps", "rm", "ps", "ps"]
+    assert run.await_args.kwargs["timeout"] == pytest.approx(2.9)
+
+
+@pytest.mark.asyncio
 async def test_docker_termination_requires_confirmed_absence():
     adapter = DockerSandboxAdapter()
-    responses = [(0, "container-id\n", ""), (0, "container-id\n", ""),
-                 (0, "container-id\n", ""), (0, "container-id\n", ""),
-                 (0, "container-id\n", ""), (0, "container-id\n", "")]
-
-    async def fake_run(args, timeout: float = 60.0):
-        return responses.pop(0)
-
-    with patch.object(adapter, "_run", side_effect=fake_run):
+    present = (0, "container-id\n", "")
+    with patch.object(adapter, "_run", return_value=present) as run, patch("asyncio.sleep", new_callable=AsyncMock):
         assert await adapter.terminate_session(session_id="container-id") is False
+    assert [call.args[0][1] for call in run.await_args_list] == ["stop", "ps", "ps", "ps", "rm"] + ["ps"] * 6
 
-    responses = [(0, "container-id\n", ""), (0, "container-id\n", ""), (0, "", "")]
-    with patch.object(adapter, "_run", side_effect=fake_run):
+    with patch.object(adapter, "_run", side_effect=[present, present, (0, "", "")]):
         assert await adapter.terminate_session(session_id="container-id") is True
 
-    responses = [(0, "container-id\n", ""), (0, "container-id\n", ""),
-                 (0, "container-id\n", ""), (0, "container-id\n", ""),
-                 (0, "container-id\n", ""), (0, "", "")]
-    with patch.object(adapter, "_run", side_effect=fake_run):
+    with patch.object(adapter, "_run", side_effect=[present] * 5 + [(0, "", "")]):
         assert await adapter.terminate_session(session_id="container-id") is True
 
 

@@ -253,7 +253,7 @@ class _VersionSource(NamedTuple):
 
 
 _Response = tuple[Mapping[str, Any], _VersionSource | None]
-_Mutation = tuple[_VersionSource, str]
+_Mutation = tuple[_VersionSource, tuple[str, ...]]
 
 
 def _validate_params(
@@ -278,7 +278,7 @@ def _validate_params(
                 raise ValueError("smoke fixture response must reference an earlier setup step; forward references and cycles are forbidden")
             response, source = responses[param.step_id]
             timestamp_key = None
-            if source and mutation and param.field == mutation[1]:
+            if source and mutation and param.field in mutation[1]:
                 if source != mutation[0]:
                     raise ValueError("smoke fixture timestamp must reference the same collection")
                 timestamp_key = source.key
@@ -491,18 +491,20 @@ def _validate_version_source(
     mutation = (keys or {}).get((owner, action["id"]))
     if mutation is None:
         return
-    source, version = mutation
+    source, versions = mutation
     key = source.key
     fields = {p.field: p for p in params}
-    identity, stamp = fields.get(key), fields.get(version)
-    if identity and stamp and identity.source == stamp.source:
-        if (identity.source == "record" and identity.record_field == key and stamp.record_field == "updated_at"):
-            return
-        path = identity.response_path
-        if (identity.source == "response" and identity.step_id == stamp.step_id and path and path[-1] == key
-                and stamp.response_path == [*path[:-1], "updated_at"]):
-            return
-    raise ValueError(f"{owner}/{action['id']}: bind {version} to the same record as {key}")
+    identity = fields.get(key)
+    for version in versions:
+        stamp = fields.get(version)
+        if identity and stamp and identity.source == stamp.source:
+            if identity.source == "record" and identity.record_field == key and stamp.record_field == "updated_at":
+                continue
+            path = identity.response_path
+            if (identity.source == "response" and identity.step_id == stamp.step_id and path and path[-1] == key
+                    and stamp.response_path == [*path[:-1], "updated_at"]):
+                continue
+        raise ValueError(f"{owner}/{action['id']}: bind {version} to the same record as {key}")
 
 
 def _validate_fixture(
@@ -673,17 +675,17 @@ def load_module_smoke_fixtures(files: Mapping[str, str | bytes]) -> dict[tuple[s
             required = action.get("input_schema", {}).get("required") or ()
             if key not in required:
                 continue
-            if EXPECTED_UPDATED_AT in required:
-                stamp = EXPECTED_UPDATED_AT
-            elif "updated_at" in required and key == generated_lookup_id(collection):
-                # A custom decision may take the storage timestamp directly.
-                stamp = "updated_at"
-            else:
+            # A service can require the reviewed date in addition to the
+            # precondition consumed by the runtime before handler dispatch.
+            versions: tuple[str, ...] = (EXPECTED_UPDATED_AT,) if EXPECTED_UPDATED_AT in required else ()
+            if "updated_at" in required and (versions or key == generated_lookup_id(collection)):
+                versions += ("updated_at",)
+            if not versions:
                 continue
             identity = module, action["id"]
-            if identity in mutation_keys and mutation_keys[identity] != (source, stamp):
+            if identity in mutation_keys and mutation_keys[identity] != (source, versions):
                 raise ValueError(f"{module}/{action['id']}: ambiguous record version target")
-            mutation_keys[identity] = (source, stamp)
+            mutation_keys[identity] = (source, versions)
     result = {}
     for path in sorted(paths):
         content = files[path]

@@ -62,8 +62,28 @@ def _alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    stat = Path(f"/proc/{pid}/stat")
-    return not stat.exists() or stat.read_text().rpartition(")")[2].split()[0] != "Z"
+    if sys.platform != "linux":
+        return True
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        # The process may have exited since the signal probe.
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    return stat.rpartition(")")[2].split()[0] != "Z"
+
+
+@LINUX
+def test_alive_rechecks_pid_when_stat_disappears(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(Path, "read_text", Mock(side_effect=FileNotFoundError))
+    monkeypatch.setattr(os, "kill", Mock(side_effect=[None, ProcessLookupError, None, None]))
+    assert not _alive(os.getpid())
+    assert _alive(os.getpid())
 
 
 def _pids(prefix: Path, *, depth: int = 2) -> list[int]:

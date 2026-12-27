@@ -1,6 +1,5 @@
 import base64
 import hashlib
-import io
 import json
 import zipfile
 from pathlib import Path
@@ -8,11 +7,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from PIL import Image
 
 from mozaiksai.core.artifacts import BuildRecord
 from mozaiksai.hosts.studio_branding import preview_images
 from tests import test_studio_app_ownership, test_studio_owner_billing
+from tests.raster_fixtures import decode_image, solid_image
 
 dashboard_portal = test_studio_app_ownership.dashboard_portal
 saved_billing_build = test_studio_owner_billing.saved_billing_build
@@ -20,27 +19,24 @@ BRANDING = "/api/studio/apps/hosted-notes/branding"
 
 
 def _logo():
-    buffer = io.BytesIO()
-    Image.new("RGBA", (18, 12), (42, 168, 90, 128)).save(buffer, "PNG")
-    return buffer.getvalue()
+    return solid_image(18, 12, (42, 168, 90, 128))
 
 
 def _check_preview(response):
     assert set(response["preview_images"]) == {"logo"}
     prefix, data = response["preview_images"]["logo"].split(",", 1)
     assert prefix == "data:image/png;base64"
-    with Image.open(io.BytesIO(base64.b64decode(data, validate=True))) as image:
-        assert image.format == "PNG"
-        assert image.getpixel((1, 1)) == (42, 168, 90, 128)
+    image = decode_image(base64.b64decode(data, validate=True), "PNG")
+    assert (image.width, image.height) == (18, 12)
+    assert tuple(image.getpoint(1, 1)) == (42, 168, 90, 128)
 
 
 def test_image_lookup_only_reads_named_brand_files_and_bounds_the_result():
-    source = io.BytesIO()
-    Image.new("RGB", (1600, 800), "green").save(source, "WEBP")
+    source = solid_image(1600, 800, (0, 128, 0), suffix=".webp")
 
     def read_assets(paths):
         assert paths == {"brand/assets/cover.webp"}
-        return {"brand/assets/cover.webp": source.getvalue()}
+        return {"brand/assets/cover.webp": source}
 
     images = preview_images({"assets": {
         "logo": "/assets/../secret.png", "wordmark": "https://example.com/wordmark.png",
@@ -48,9 +44,8 @@ def test_image_lookup_only_reads_named_brand_files_and_bounds_the_result():
         "chatbackgroundImage": "//example.com/chat.png",
     }}, read_assets)
     assert set(images) == {"banner"}
-    with Image.open(io.BytesIO(base64.b64decode(images["banner"].split(",")[1]))) as image:
-        assert image.format == "PNG"
-        assert image.size == (640, 320)
+    image = decode_image(base64.b64decode(images["banner"].split(",")[1], validate=True), "PNG")
+    assert (image.width, image.height) == (640, 320)
 
 
 def test_branding_uses_verified_bundle_with_declared_assets_and_preserves_edits(saved_billing_build):

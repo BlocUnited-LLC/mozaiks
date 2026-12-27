@@ -53,7 +53,8 @@ OTHER_SCOPE = ExecutionAccessScopeRef(tenant_id="tenant", workspace_id="elsewher
 OTHER_TENANT = ExecutionAccessScopeRef(tenant_id="rival", workspace_id="workspace")
 
 EXPECTED_MODULE_COUNT = 11
-EXPECTED_ACTION_COUNT = 75
+# 76 since #1325 added billing_portal.get_my_subscription (the profile Plan & billing page).
+EXPECTED_ACTION_COUNT = 76
 
 
 def _discover_split_modules() -> list[tuple[str, str]]:

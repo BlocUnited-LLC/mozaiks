@@ -12,6 +12,38 @@ This project follows a practical pre-1.0 changelog format:
 
 ## Unreleased
 
+### Added
+
+- Every plan button now answers where the person is looking. `PricingCatalog`
+  renders the result its action returns (a panel, a message, an error with
+  Retry, a navigation or a checkout dialog) directly under the clicked card,
+  scrolled into view and focused, and takes optional `entry_line`, `strip`,
+  `faq` and `compare` copy. New `ActionOutcome` and `CheckoutPanel` primitives
+  and billing adapter methods (`startCheckout`, `mountCheckout`,
+  `loadSubscription`, `changePlanHref`, `openPayments`) let a host plug in its
+  own checkout without forking. The MozaiksPay pack's `/pricing` now starts
+  checkout from each plan and marks the signed-in customer's plan; its broken
+  "Manage Billing" button on `/pricing` is gone. A failed action on any schema
+  page now shows a focused alert instead of an unfocused line below the
+  section, and any control (a card, `ActionButton`, `Form` or button) that
+  targets checkout or the payments portal goes through the billing adapter.
+  Pricing groups in `subscriptions.yaml` and page config take the same
+  optional `entry_line`, `strip`, `faq` and `compare` copy, and a new
+  `show_plans: false` marks a tab with no plan cards; an empty `plan_ids`
+  still means every plan. Hosts with a fixed header set `--mozaiks-scroll-offset`.
+  [Every plan action answers visibly](docs/architecture/mozaiksai/subscription-pricing-catalog.md#every-plan-action-answers-visibly).
+- Customers see their subscription on their profile: the MozaiksPay pack's
+  **Plan & billing** page at `/me?tab=billing` (replacing **Billing & usage** at
+  `/me?tab=tokens`, which has no redirect) shows the plan, price, status,
+  renewal or end date and included usage, with Change plan, Manage payments and
+  Cancel plan, using the subscriber's own recorded plan name and allowances
+  even after that offer is retired. `SubscriptionProfileTab` replaces
+  `TokenStatusTab`.
+  [Profile contract](docs/architecture/foundations/profile-panel-contract.md).
+- `web_shell/live-traversal/plan-journey.js` checks any subscription app:
+  `assertEveryControlAnswers`, `runPlanJourney` and `planStateFixtures`. Builds
+  that select the MozaiksPay pack record whether every control on the
+  generated `/pricing` and `/billing` answers.
 
 ### Changed
 
@@ -171,6 +203,10 @@ This project follows a practical pre-1.0 changelog format:
   booking conflict from the code, because it too saw only the generic text.
 
 ### Fixed
+
+- Reviewed integration-client edits that preserve the Python syntax tree can
+  now pass staged refinement validation without contacting a provider.
+  Changes to connector behavior or setup still require separate review.
 
 - Module actions no longer re-read the app's data contract
   (`app/data/contract.json`) and secret policy (`app/security/secrets.yaml`) on
@@ -1826,6 +1862,16 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Security
 
+- The `e2b` extra now requires `e2b` 2.68.1 or later. Every `e2b` release the
+  extra previously allowed (2.44.0 through 2.68.0) requires `wcmatch` below
+  13.0.0, so `mozaiks[e2b]` could install
+  `wcmatch` 12.0.4, which is affected by GHSA-5fhc-4v76-7q52
+  (CVE-2026-141598, medium: slow matching of untrusted paths against patterns
+  with several `**`). `e2b` 2.68.1 no longer depends on `wcmatch`. Upgrading
+  with `pip install -U "mozaiks[e2b]"` now replaces an older `e2b`; remove a
+  leftover `wcmatch` with `pip uninstall wcmatch` if nothing else needs it.
+  The development install now includes the E2B SDK, so the CI dependency
+  audit checks it too.
 - The admin API's stats, runs, sessions and usage reads now honour an
   admin's app binding. An admin whose sign-in token carries an app claim
   (`AUTH_APP_ID_CLAIM` or `KEYCLOAK_APP_ID_CLAIM`) reads only that app: an

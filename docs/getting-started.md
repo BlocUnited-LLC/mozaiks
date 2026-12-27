@@ -37,16 +37,22 @@ Start Docker Desktop before running the command below. Skip this step if you
 already have a reachable MongoDB server. Setting `MONGO_URI` in step 3 only
 selects the database; it does not start one.
 
+!!! note "Local development only"
+    This MongoDB container runs without authentication. Use it on a trusted
+    computer and keep the port bound to `127.0.0.1`. On Linux, use
+    [Docker Engine 28.0 or later](https://docs.docker.com/engine/network/port-publishing/).
+    On older versions, other machines on the same network may still reach the port.
+
 === "Windows"
 
     ```powershell
-    docker run -d --name mozaiks-mongo -p 27017:27017 mongo:7
+    docker run -d --name mozaiks-mongo -p 127.0.0.1:27017:27017 mongo:7
     ```
 
 === "macOS / Linux"
 
     ```bash
-    docker run -d --name mozaiks-mongo -p 27017:27017 mongo:7
+    docker run -d --name mozaiks-mongo -p 127.0.0.1:27017:27017 mongo:7
     ```
 
 !!! note "Don't want Docker?"
@@ -58,14 +64,14 @@ selects the database; it does not start one.
 === "Windows"
 
     ```powershell
-    $env:MONGO_URI="mongodb://localhost:27017/mozaiks"
+    $env:MONGO_URI="mongodb://127.0.0.1:27017/mozaiks"
     $env:GEMINI_API_KEY="your-gemini-api-key"
     ```
 
 === "macOS / Linux"
 
     ```bash
-    export MONGO_URI="mongodb://localhost:27017/mozaiks"
+    export MONGO_URI="mongodb://127.0.0.1:27017/mozaiks"
     export GEMINI_API_KEY="your-gemini-api-key"
     ```
 

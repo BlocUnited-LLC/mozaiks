@@ -29,7 +29,7 @@ test('ThemeCapture background choices work at desktop and phone sizes', async t 
       window.mount = (payload = {}) => {
         window.responses = [];
         flushSync(() => root.render(<ThemeBackgroundPicker key={++event}
-          payload={{app_id:'studio',user_id:'owner',chat_id:'theme-chat',background_color:'#152436',can_generate:true,...payload}}
+          payload={{app_id:'studio',user_id:'owner',chat_id:'theme-chat',background_color:'#152436',raster_available:true,can_generate:true,...payload}}
           onResponse={async response => {
             if (window.rejectResponse) throw new Error('Temporary failure');
             window.responses.push(response);
@@ -126,6 +126,23 @@ test('ThemeCapture background choices work at desktop and phone sizes', async t 
       await expectFits();
       await submit().click();
       await expectResponse({ mode: 'solid' });
+      assert.equal(uploads.length, 0);
+
+      await mount({raster_available:false,generated_image:{url:'/api/media/assets/studio/generated-art/content'}});
+      await expect(choice('Solid color')).toBeChecked();
+      await expect(page.getByRole('radio')).toHaveCount(1);
+      await expect(page.getByText('Image uploads and artwork generation are unavailable.')).toBeVisible();
+      await expectFits();
+      await submit().click();
+      await expectResponse({ mode: 'solid' });
+      assert.equal(imageRequests.length, 0);
+
+      await mount({raster_available:false,can_keep:true,has_logo:true});
+      await expect(choice('Keep current')).toBeChecked();
+      await choice('Logo watermark').check();
+      await expect(page.locator('input[type=file]')).toHaveCount(0);
+      await submit().click();
+      await expectResponse({ mode: 'logo' });
       assert.equal(uploads.length, 0);
 
       await mount({can_keep:true,has_logo:true});

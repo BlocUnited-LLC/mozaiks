@@ -71,13 +71,23 @@ from logs.logging_config import get_workflow_logger
 from mozaiksai.core.artifacts.content_store import ContentNotFoundError
 from mozaiksai.core.runtime.app.auth_contract import AppAuthContractError
 from mozaiksai.core.runtime.app.module_loader import is_handler_method_name, module_diagnostic_path
-from mozaiksai.core.runtime.persistence.collection_writes import EXPECTED_UPDATED_AT
+from mozaiksai.core.runtime.persistence.collection_writes import (
+    EXPECTED_UPDATED_AT,
+    versioned_record_target,
+)
+from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.app_validation_strategy import (
     resolve_app_validation_strategy,
 )
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     pack_owned_output_paths,
+)
+from mozaiksai.core.workflow.generator_support.module_authored_code import (
+    RECORD_PRECONDITION_HINT,
+    action_input_keys,
+    reads_record_precondition,
+    service_entrypoints,
 )
 from mozaiksai.core.workflow.generator_support.module_entitlement_gates import (
     resolve_subscription_contract,
@@ -468,17 +478,6 @@ def _resolve_handler_methods(
     return inherited
 
 
-def _all_method_nodes(tree: ast.Module) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
-    methods: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
-    for node in tree.body:
-        if not isinstance(node, ast.ClassDef):
-            continue
-        for child in node.body:
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                methods.setdefault(child.name, child)
-    return methods
-
-
 def _input_schema_required_fields(action: dict[str, Any]) -> set[str]:
     input_schema = action.get("input_schema")
     if not isinstance(input_schema, dict):
@@ -511,6 +510,7 @@ def _validate_handler_signature(
     handler_path: str,
     class_name: str,
     action_id: str,
+    guarded: bool,
 ) -> list[dict[str, Any]]:
     failed: list[dict[str, Any]] = []
     positional = list(method_node.args.posonlyargs) + list(method_node.args.args)
@@ -556,7 +556,7 @@ def _validate_handler_signature(
     accepted = {arg.arg for arg in action_args[1:]}
     accepted.update(arg.arg for arg in method_node.args.kwonlyargs)
     required = _input_schema_required_fields(action)
-    if EXPECTED_UPDATED_AT in required and EXPECTED_UPDATED_AT in accepted:
+    if guarded and reads_record_precondition(method_node, action_input_keys(method_node, _input_schema_declared_fields(action))):
         failed.append({
             "test": "module_handler_record_version", "path": handler_path,
             "error": f"{action_id}: runtime consumes {EXPECTED_UPDATED_AT} before dispatch.",
@@ -564,7 +564,7 @@ def _validate_handler_signature(
         })
     if method_node.args.kwarg is not None:
         return failed
-    missing_required = sorted(required - accepted - {EXPECTED_UPDATED_AT})
+    missing_required = sorted(required - accepted - ({EXPECTED_UPDATED_AT} if guarded else set()))
     if missing_required:
         failed.append(
             {
@@ -585,51 +585,6 @@ def _validate_handler_signature(
     return failed
 
 
-def _method_reads_synthetic_payload(method_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    for child in ast.walk(method_node):
-        if isinstance(child, ast.Subscript):
-            if isinstance(child.value, ast.Name) and child.value.id == "params":
-                if isinstance(child.slice, ast.Constant) and child.slice.value == "payload":
-                    return True
-        if not isinstance(child, ast.Call):
-            continue
-        func = child.func
-        if (
-            isinstance(func, ast.Attribute)
-            and func.attr == "get"
-            and isinstance(func.value, ast.Name)
-            and func.value.id == "params"
-            and child.args
-            and isinstance(child.args[0], ast.Constant)
-            and child.args[0].value == "payload"
-        ):
-            return True
-    return False
-
-
-def _method_params_keys(method_node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    keys: set[str] = set()
-    for child in ast.walk(method_node):
-        if isinstance(child, ast.Subscript):
-            if isinstance(child.value, ast.Name) and child.value.id == "params":
-                if isinstance(child.slice, ast.Constant) and isinstance(child.slice.value, str):
-                    keys.add(child.slice.value)
-        if not isinstance(child, ast.Call):
-            continue
-        func = child.func
-        if (
-            isinstance(func, ast.Attribute)
-            and func.attr == "get"
-            and isinstance(func.value, ast.Name)
-            and func.value.id == "params"
-            and child.args
-            and isinstance(child.args[0], ast.Constant)
-            and isinstance(child.args[0].value, str)
-        ):
-            keys.add(child.args[0].value)
-    return keys
-
-
 def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, Any]:
     """Validate assembled module contracts against generated backend code.
 
@@ -643,6 +598,20 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
     module_reports: list[dict[str, Any]] = []
     guarded_actions: set[tuple[str, str]] = set()
     parsed_backend: dict[str, ast.Module] = {}
+
+    # A partial manifest check can use the declared request alone. On a complete
+    # bundle, a namesake business input on an unrelated module stays available.
+    collections: dict[str, list[dict[str, Any]]] = {}
+    if "data/contract.json" in files:
+        try:
+            contract = json.loads(files["data/contract.json"])
+            if not isinstance(contract, dict):
+                raise ValueError("Expected an object")
+            for owner, kind, row in iter_data_contract_collections(contract):
+                if kind == "module":
+                    collections.setdefault(owner, []).append(row)
+        except ValueError as exc:
+            failed_tests.append({"test": "module_data_contract", "path": "data/contract.json", "error": str(exc)})
 
     for path, content in _iter_backend_python(files):
         tree, failure = _parse_python(path, content)
@@ -740,6 +709,9 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
             module_reports.append(module_report)
             continue
 
+        service_path = f"modules/{module_id}/backend/service.py"
+        service_tree = parsed_backend.get(service_path)
+        services = service_entrypoints(service_tree) if service_tree is not None else {}
         for index, action in enumerate(actions):
             if not isinstance(action, dict):
                 failed_tests.append(
@@ -752,7 +724,12 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
                 )
                 continue
             action_id = str(action.get("id") or "").strip() or f"actions[{index}]"
-            if EXPECTED_UPDATED_AT in _input_schema_required_fields(action):
+            required_fields = _input_schema_required_fields(action)
+            guarded = EXPECTED_UPDATED_AT in required_fields and (
+                "data/contract.json" not in files
+                or versioned_record_target(collections.get(module_id, []), required_fields) is not None
+            )
+            if guarded:
                 guarded_actions.add((module_id, action_id))
             handler_method = str(action.get("handler_method") or "").strip()
             if not handler_method:
@@ -803,55 +780,42 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
                     handler_path=handler_path,
                     class_name=class_name,
                     action_id=action_id,
+                    guarded=guarded,
                 )
             )
 
-            service_tree = parsed_backend.get(f"modules/{module_id}/backend/service.py")
-            if service_tree is not None:
-                service_method = _all_method_nodes(service_tree).get(handler_method)
-                required_fields = _input_schema_required_fields(action)
-                if (
-                    service_method is not None
-                    and required_fields
-                    and "payload" not in required_fields
-                    and _method_reads_synthetic_payload(service_method)
-                ):
-                    failed_tests.append(
-                        {
-                            "test": "module_service_synthetic_payload_wrapper",
-                            "path": f"modules/{module_id}/backend/service.py",
-                            "error": (
-                                f"Service method {handler_method!r} reads params['payload'] "
-                                f"or params.get('payload'), but action {action_id!r} declares "
-                                f"required input field(s) {sorted(required_fields)} and no payload field."
-                            ),
-                            "fix_suggestion": (
-                                "Consume the declared input fields directly from **params, "
-                                "or change module.yaml input_schema to explicitly declare payload."
-                            ),
-                        }
-                    )
-                declared_fields = _input_schema_declared_fields(action)
-                if EXPECTED_UPDATED_AT in required_fields:
-                    declared_fields.discard(EXPECTED_UPDATED_AT)
-                if service_method is not None and declared_fields:
-                    undeclared_keys = sorted(_method_params_keys(service_method) - declared_fields)
-                    if undeclared_keys:
-                        failed_tests.append(
-                            {
-                                "test": "module_service_undeclared_params_key",
-                                "path": f"modules/{module_id}/backend/service.py",
-                                "error": (
-                                    f"Service method {handler_method!r} reads undeclared "
-                                    f"params key(s) {undeclared_keys} for action {action_id!r}. "
-                                    f"Declared input field(s): {sorted(declared_fields)}."
-                                ),
-                                "fix_suggestion": (
-                                    "Read only fields declared by module.yaml input_schema, "
-                                    "or update the action schema to declare the keys the service expects."
-                                ),
-                            }
-                        )
+            service_method = services.get(handler_method)
+            if service_method is None:
+                continue
+            declared_fields = _input_schema_declared_fields(action)
+            keys = action_input_keys(service_method, declared_fields, handler=method_node)
+            if guarded and reads_record_precondition(service_method, keys):
+                failed_tests.append({
+                    "test": "module_service_record_version", "path": service_path,
+                    "error": f"{service_path}:{service_method.lineno}: {handler_method} consumes the "
+                             f"runtime-owned {EXPECTED_UPDATED_AT} for action {action_id!r}.",
+                    "fix_suggestion": RECORD_PRECONDITION_HINT,
+                })
+            if required_fields and "payload" not in declared_fields and "payload" in keys:
+                failed_tests.append({
+                    "test": "module_service_synthetic_payload_wrapper",
+                    "path": service_path,
+                    "error": f"Service method {handler_method!r} reads a payload wrapper but action "
+                             f"{action_id!r} declares {sorted(required_fields)} and no payload field.",
+                    "fix_suggestion": "Consume the declared input fields directly from **params.",
+                })
+                keys.discard("payload")
+            undeclared_keys = sorted(keys - declared_fields)
+            if declared_fields and undeclared_keys:
+                failed_tests.append({
+                    "test": "module_service_undeclared_params_key",
+                    "path": service_path,
+                    "error": f"Service method {handler_method!r} reads undeclared params key(s) "
+                             f"{undeclared_keys} for action {action_id!r}. Declared input field(s): "
+                             f"{sorted(declared_fields)}.",
+                    "fix_suggestion": "Read only fields declared by module.yaml input_schema, "
+                                      "or update the action schema to declare the keys the service expects.",
+                })
 
         module_reports.append(module_report)
 

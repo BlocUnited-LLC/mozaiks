@@ -50,6 +50,7 @@ from mozaiksai.core.workflow.generator_support.module_revision import scoped_ser
 from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import fixture_record_identity
 from mozaiksai.core.workflow.generator_support.module_write_actions import (
     module_write_implementation_ownership,
+    versioned_service_inputs,
 )
 from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     approved_page_action_ids,
@@ -498,6 +499,17 @@ def _build_file_contracts_body(
         baseline_files = detach(_context_get(context, "generated_files", {})) or {}
         revision_paths = scoped_service_revision_paths(context, baseline_files)
         owned_revision_paths = revision_paths.intersection(task.get("owned_paths") or ())
+        if module_id and module:
+            collections = [
+                row for owner, kind, row in iter_data_contract_collections(detach(_context_get(context, "data_contract")))
+                if owner == module_id and kind == "module"
+            ]
+            service_inputs = versioned_service_inputs(module.get("actions") or [], collections)
+            lines.extend(_format_list_block(
+                "Backend params after runtime consumes expected_updated_at. Only these keys may reach each "
+                "handler and service. Preserve optionality. Never parse the wire precondition in backend code:",
+                [f"{name}: {', '.join(fields)}" for name, fields in service_inputs.items()],
+            ))
         if module_id and module and owned_revision_paths:
             lines.append(
                 "Scoped revision of an accepted module. Author the complete files for the owned paths below. "

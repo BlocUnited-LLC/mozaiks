@@ -9,9 +9,6 @@
  *
  * Agents NEVER import raw base components. All composition goes through
  * primitives. Page schemas reference primitives by type name (e.g. "DataTable").
- *
- * Layer 3 (page renderer):
- *   TODO — PrimitiveRegistry and PageRenderer will be added here.
  */
 
 export { DataTable }       from './DataTable.jsx';
@@ -39,6 +36,8 @@ export { CollectionToolbar } from './CollectionToolbar.jsx';
 export { FileList }        from './FileList.jsx';
 export { PageHeader }      from './PageHeader.jsx';
 export { PricingCatalog }  from './PricingCatalog.jsx';
+export { ActionOutcome }   from './ActionOutcome.jsx';
+export { CheckoutPanel }   from './CheckoutPanel.jsx';
 export { ResourceList }    from './ResourceList.jsx';
 export { ResourceTable }   from './ResourceTable.jsx';
 export { SummaryStrip }    from './SummaryStrip.jsx';

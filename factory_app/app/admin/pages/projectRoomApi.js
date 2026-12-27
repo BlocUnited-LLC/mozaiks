@@ -153,6 +153,7 @@ export async function fetchConceptEvidence({ appId, targetAppId, buildRegistryId
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         id: entry.id, observation: entry.observation, assessment: entry.assessment, review_id: reviewId, chat_id: chatId,
+        measurement: entry.measurement,
         build_registry_id: buildRegistryId, target_app_id: targetAppId,
       }),
     } : {}),

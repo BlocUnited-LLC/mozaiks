@@ -224,6 +224,12 @@ Both CLI archive consumers use the retained awaited `extract({file, cwd})` API.
 Changes to this override require a fresh install and audit, both archive-consumer
 checks, and the Node 22 Android build checks.
 
+The same CLI scope pins `plist` to `5.2.2` for Capacitor and its `native-run`
+dependency to address [GHSA-rwwr-mcmf-whxp](https://github.com/advisories/GHSA-rwwr-mcmf-whxp).
+Both tools load the ES module through CommonJS. When updating the pin, run
+`npm ci` and `npm audit`, verify XML reads and writes on Node 22.12.0, then
+run the Android build checks.
+
 ## Authentication and supported inputs
 
 Browser source remains intact. The build creates a temporary app view with the

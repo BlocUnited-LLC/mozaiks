@@ -6,14 +6,10 @@ import base64
 import hashlib
 import json
 import re
-import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
-from io import BytesIO
 from pathlib import Path
 from typing import Any
-
-from PIL import Image, ImageOps, UnidentifiedImageError
 
 from factory_app.workflows._shared.platform.build_target import require_build_binding
 from factory_app.workflows._shared.revision_app_source import (
@@ -25,6 +21,7 @@ from mozaiksai.core.artifacts.models import BuildRecord, BuildRecordStatus
 from mozaiksai.core.artifacts.summary_artifacts import verified_summary_payload
 from mozaiksai.core.chat_attachments.attachments import _upload_root_from_env
 from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceManager
+from mozaiksai.core.media.raster import RasterUnavailable, normalize_raster, raster_available
 from mozaiksai.core.media.store import MediaContentNotFoundError, get_media_asset_store
 from mozaiksai.core.media.types import MediaSource
 from mozaiksai.core.multitenant import build_app_scope_filter
@@ -32,7 +29,6 @@ from mozaiksai.core.runtime.app.theme_contract import APP_THEME_PATH
 from mozaiksai.core.workflow.context.frozen import detach
 
 _MAX_SOURCE_BYTES = 5 * 1024 * 1024
-_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP"}
 _IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
 _BACKGROUND_NAME = re.compile(r"chat-background-([a-f0-9]{64})\.(?:webp|svg)")
 _ATTACHMENT_ID = re.compile(r"att_[a-f0-9]{32}")
@@ -64,20 +60,9 @@ def _normalize_image(data: bytes) -> bytes:
     if not data or len(data) > _MAX_SOURCE_BYTES:
         raise ValueError("Choose an image no larger than 5 MB")
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(BytesIO(data)) as image:
-                if image.format not in _IMAGE_FORMATS:
-                    raise ValueError("Choose a JPEG, PNG, or WebP image")
-                if image.width * image.height > 16_000_000:
-                    raise ValueError("Choose an image with at most 16 million pixels")
-                normalized = ImageOps.exif_transpose(image).convert("RGBA")
-                normalized.thumbnail((2048, 2048))
-                output = BytesIO()
-                normalized.save(output, format="WEBP", quality=85)
-                return output.getvalue()
-    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
-        raise ValueError("Choose a valid JPEG, PNG, or WebP image") from exc
+        return normalize_raster(data, output_format="WEBP", max_pixels=16_000_000, bounds=(2048, 2048)).data
+    except RasterUnavailable as exc:
+        raise ValueError("Image processing is unavailable") from exc
 
 
 async def _read_chat_image(attachment_id: Any, run: tuple[str, str, str, str]) -> bytes:
@@ -177,6 +162,9 @@ async def resolve_background_asset(
     mode = selection.get("mode")
     if mode in {"solid", "keep"}:
         return None
+    needs_image = mode in {"upload", "generated"} or (mode == "logo" and selection.get("attachment_id"))
+    if needs_image and not raster_available():
+        raise ValueError("Image processing is unavailable")
     if mode == "logo":
         return await _logo_background(selection, context, run)
     if mode == "upload":
