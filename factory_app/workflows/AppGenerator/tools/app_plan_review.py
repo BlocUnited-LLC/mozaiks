@@ -873,7 +873,8 @@ def _repair_coverage(
             "execution_target": "AppGenerator",
             "description": "Materialize the approved app manifest and page inventory.",
             "initial_message": (
-                "Include all approved pages in app.json. Author only the pages in owned_paths. "
+                "List all approved declarative page names in manifest.pages and custom route IDs in "
+                "manifest.custom_routes. Author only the pages in owned_paths. "
                 "Preserve each page's approved purpose and design intent. Bind actions using the dependency module contracts."
             ),
             "owned_paths": list(required_paths),

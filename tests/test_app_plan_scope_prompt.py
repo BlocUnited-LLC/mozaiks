@@ -148,6 +148,20 @@ async def test_confirmed_generated_app_revision_keeps_revision_rules(planner, se
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("revision", [False, True])
+async def test_discovery_summary_conflicting_with_default_app_type_keeps_all_guidance(planner, revision):
+    bridge, render = planner
+    if revision:
+        bridge.set("build_mode", "revision")
+        bridge.set("run_build_binding", {**bridge.get("run_build_binding"), "phase": "refinement"})
+        bridge.set("workflow_sequence", "app_revision")
+        bridge.set("current_app_context_version_id", "discovered-source")
+    bridge.set("app_context_summary", {"available": True, "mode": "brownfield"})
+    message = await render()
+    assert REVISION in message and ADOPTION in message
+
+
+@pytest.mark.asyncio
 async def test_ambiguous_adoption_or_an_existing_plan_never_loses_revision_guidance(planner):
     bridge, render = planner
     bridge.set("app_type", "brownfield_app")

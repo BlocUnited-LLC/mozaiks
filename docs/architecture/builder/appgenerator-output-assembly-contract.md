@@ -934,7 +934,9 @@ It selects named sections from AppPlanAgent's registered YAML prompt.
 
 Discovery can supply a current app version on the first import. The planner
 still requires the matching adoption path and sequence and checks for prior
-work before omitting revision guidance. An unrecognized base prompt passes
+work before omitting revision guidance. A brownfield discovery summary
+takes precedence over the default new-app classification when deciding
+whether to keep adoption guidance. An unrecognized base prompt passes
 through unchanged. The hook never searches the brief for section headings.
 Approved inputs, custom React pages, app-owned code, pack ownership and
 the output schema remain available under the same contracts.

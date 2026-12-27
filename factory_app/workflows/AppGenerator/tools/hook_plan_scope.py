@@ -21,7 +21,11 @@ def _inactive_sections(context: Any) -> set[str]:
     mode = context.get("build_mode")
     sequence = context.get("workflow_sequence")
     app_type = context.get("app_type")
-    existing = any(context.get(key) for key in (
+    summary = context.get("app_context_summary") or {}
+    if not isinstance(summary, dict):
+        return set()
+    # Discovery can establish provenance before the adoption path is selected.
+    existing = summary.get("mode") == "brownfield" or any(context.get(key) for key in (
         "brownfield_build_path", "brownfield_registration", "ownership_boundary", "adoption_plan",
     ))
     if binding.phase == "refinement":
