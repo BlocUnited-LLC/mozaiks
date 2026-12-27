@@ -10,7 +10,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -173,6 +175,28 @@ def test_the_proof_command_fails_when_packages_load_from_outside_the_venv(tmp_pa
 
 
 # --------------------------------------------------------------------------- the detached host
+
+
+def test_windows_detached_host_keeps_both_launch_attempts_and_cleanup_windowless(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Exercise the Windows job fallback on every platform without spawning a console.
+    win = SimpleNamespace(
+        CREATE_NO_WINDOW=0x08000000, CREATE_NEW_PROCESS_GROUP=0x200, CREATE_BREAKAWAY_FROM_JOB=0x01000000,
+        DETACHED_PROCESS=0x8, DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT,
+        Popen=Mock(side_effect=[PermissionError("job forbids breakaway"), SimpleNamespace(pid=123)]),
+        run=Mock(),
+    )
+    monkeypatch.setattr(env_script, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(env_script, "subprocess", win)
+    pid = env_script.spawn_detached(["python"], environment={}, cwd=tmp_path, log_path=tmp_path / "host.log")
+    assert pid == 123
+    quiet = win.CREATE_NEW_PROCESS_GROUP | win.CREATE_NO_WINDOW
+    assert [call.kwargs["creationflags"] for call in win.Popen.call_args_list] == [
+        quiet | win.CREATE_BREAKAWAY_FROM_JOB, quiet,
+    ]
+    env_script.terminate(pid)
+    assert win.run.call_args.kwargs["creationflags"] == win.CREATE_NO_WINDOW
 
 
 def test_a_detached_host_outlives_its_start_call_and_stops_by_pid(tmp_path: Path) -> None:
