@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
+import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -894,3 +897,261 @@ async def test_module_actions_use_context_owner_and_do_not_emit_on_denial(regist
     created = await module.create_app_record(context, name="Independent app")
     assert created["app"]["app_id"] != "studio-host"
     assert created["app"]["owner_user_id"] == "bob"
+
+
+@pytest_asyncio.fixture
+async def inline_retry(registry_host, monkeypatch, tmp_path):
+    from mozaiksai.core.artifacts.models import canonical_bundle_archive_path
+    from mozaiksai.core.validation import generated_app
+    from mozaiksai.hosts import studio
+
+    host = registry_host
+    record = await _create(host)
+    registry_id = record["build_registry_id"]
+    store = BuildRecordStore()
+    monkeypatch.setattr(store, "_coll", AsyncMock(side_effect=lambda name: host.collection.database[name]))
+    monkeypatch.setattr(studio, "get_artifact_store", lambda: store)
+    monkeypatch.setenv("MOZAIKS_WORKSPACES_PATH", str(tmp_path / "workspaces"))
+    monkeypatch.setattr(studio, "_start_studio_app_intelligence_index_job", AsyncMock(return_value={"status": "queued"}))
+    binding = await host.service.begin_refinement_run(
+        owner_user_id="alice", app_id=record["chat_app_id"], build_registry_id=registry_id, workflow_name="AppGenerator",
+    )
+
+    async def save(name, parent=None):
+        path = tmp_path / f"{name}.zip"
+        with zipfile.ZipFile(path, "w") as bundle:
+            bundle.writestr(f"{name}/app.json", json.dumps({"appId": record["app_id"], "name": name}))
+        metadata = {"artifact_path": str(path), "bundle_name": name}
+        if parent:
+            metadata.update(binding.model_dump(), bundle_mode="staged_refinement_bundle")
+        return await store.create_build_record(
+            app_id=record["app_id"], build_family="app_bundle", build_key="app_bundle", source_workflow="AppGenerator",
+            parent_build_record_id=parent.id if parent else None,
+            lifecycle_status=BuildRecordStatus.DRAFT if parent else BuildRecordStatus.CURRENT,
+            validation_status=BuildRecordValidationStatus.FAILED if parent else BuildRecordValidationStatus.PASSED,
+            app_validation_status="failed" if parent else "passed",
+            files_manifest=[{"path": canonical_bundle_archive_path(name), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                             "size_bytes": path.stat().st_size, "content_type": "application/zip"}],
+            commit_metadata={"author_user_id": "alice", "source_workflow": "AppGenerator", "metadata": metadata},
+        )
+
+    draft = await save("Candidate", await save("Original"))
+    await studio._complete_inline_refinement(
+        binding=binding, user_id="alice", result=SimpleNamespace(status="failed", metadata={"build_record_id": draft.id}),
+    )
+    validator = AsyncMock(return_value={
+        "validation_status": "passed", "app_bundle_acceptance_result": {"passed": True},
+        "app_validation_result": {"validation_status": "passed", "validation_strategy": "docker"},
+    })
+    monkeypatch.setattr(generated_app, "validate_generated_app_candidate", validator)
+
+    async def request(action, user="alice"):
+        return await host.http.request(
+            "GET" if action == "review" else "POST", f"/api/studio/build/artifacts/{draft.id}/{action}",
+            params={"build_registry_id": registry_id}, headers=host.headers(user),
+        )
+
+    async def registry():
+        return await host.collection.find_one({"_id": registry_id})
+
+    assert (await registry())["lifecycle_state"] == "needs_revision"
+    return SimpleNamespace(request=request, registry=registry, draft=draft, validator=validator,
+                           versions=host.collection.database["ArtifactVersions"], binding=binding, host=host)
+
+
+async def test_inline_retry_restores_review_before_explicit_accept_and_activate(inline_retry):
+    case = inline_retry
+    assert (await case.request("review", "bob")).status_code == 404
+    assert (await case.request("revalidate", "bob")).status_code == 404
+    assert (await case.request("accept")).status_code == 409
+    assert (await case.request("revalidate")).status_code == 200
+    reviewed = await case.registry()
+    assert (await case.request("revalidate")).status_code == 200
+    case.validator.assert_awaited_once()
+    assert (await case.registry()) == reviewed
+    assert (await case.request("promote")).status_code == 409
+    assert (await case.request("accept")).status_code == 200
+    assert (await case.request("review")).json()["review"]["can_promote"] is True
+    assert (await case.request("accept")).status_code == 409
+    assert (await case.request("promote")).status_code == 200
+    assert reviewed["lifecycle_state"] == reviewed["current_build_run"]["status"] == "review"
+    assert (await case.registry())["lifecycle_state"] == "active"
+
+
+@pytest.mark.parametrize("resume", ["revalidate", "accept"])
+async def test_inline_retry_resumes_after_registry_conflict_without_running_validation_twice(inline_retry, resume):
+    case = inline_retry
+    before = await case.registry()
+
+    async def advance_revision(**kwargs):
+        # Even the same build and artifact may have a newer registry revision.
+        await case.host.collection.update_one({"_id": before["_id"]}, {
+            "$set": {"updated_at": before["updated_at"] + timedelta(seconds=1)},
+        })
+        return case.validator.return_value
+
+    case.validator.side_effect = advance_revision
+    assert (await case.request("revalidate")).status_code == 409
+    assert (await case.registry())["lifecycle_state"] == "needs_revision"
+    reviewed = (await case.request("review")).json()["review"]
+    assert reviewed["can_accept"] and not reviewed["can_revalidate"]
+    assert (await case.request(resume)).status_code == 200
+    if resume == "revalidate":
+        assert (await case.request("accept")).status_code == 200
+    assert (await case.registry())["lifecycle_state"] == "review"
+    assert (await case.request("promote")).status_code == 200
+    case.validator.assert_awaited_once()
+
+
+@pytest.mark.parametrize("field,value", [
+    ("current_build_run.build_id", "new-build"), ("current_build_run.artifact_version_id", "other-artifact"),
+    ("current_build_run.phase", "genesis"), ("current_build_run.status", "building"),
+    ("active_chat_id", "other-chat"), ("current_build_run.active_chat_id", "other-chat"),
+    ("active_workflow_id", "AppReview"), ("current_build_run.active_workflow_id", "AppReview"),
+    ("lifecycle_state", "active"),
+])
+async def test_inline_retry_preserves_a_superseding_assignment(inline_retry, field, value):
+    case = inline_retry
+    registry = case.host.collection
+
+    async def move(**kwargs):
+        await registry.update_one({"_id": case.binding.build_registry_id}, {"$set": {field: value}})
+        return case.validator.return_value
+
+    before = await case.registry()
+    case.validator.side_effect = move
+    assert (await case.request("revalidate")).status_code == 409
+    moved = await case.registry()
+    assert moved != before
+    assert (await case.request("revalidate")).status_code == 409
+    assert (await case.request("accept")).status_code == 409
+    assert await case.registry() == moved
+    assert (await case.versions.find_one({"_id": case.draft.id}))["lifecycle_status"] == "draft"
+    case.validator.assert_awaited_once()
+
+
+@pytest.mark.parametrize("failure", ["failed", "inconsistent", "missing", "foreign_author", "archive", "superseded"])
+async def test_inline_retry_requires_durable_verified_pass(inline_retry, monkeypatch, failure):
+    case = inline_retry
+    before = await case.registry()
+    if failure == "failed":
+        case.validator.return_value = {
+            "validation_status": "failed", "app_bundle_acceptance_result": {"passed": False},
+            "app_validation_result": {"validation_status": "failed"},
+        }
+    elif failure == "inconsistent":
+        case.validator.return_value["app_bundle_acceptance_result"]["passed"] = False
+    elif failure == "foreign_author":
+        await case.versions.update_one({"_id": case.draft.id}, {"$set": {"commit_metadata.author_user_id": "bob"}})
+    else:
+        # Exercise a durable pass with an interrupted or stale registry projection.
+        save = BuildRecordStore.record_draft_revalidation
+
+        async def interrupted(store, **kwargs):
+            assert await save(store, **kwargs)
+            if failure == "archive":
+                Path(case.draft.commit_metadata.metadata["artifact_path"]).write_bytes(b"changed")
+            else:
+                change = {"$unset": {"commit_metadata.metadata.validation_result": ""}} if failure == "missing" else {
+                    "$set": {"lifecycle_status": "archived"},
+                }
+                await case.versions.update_one({"_id": case.draft.id}, change)
+            return True
+
+        monkeypatch.setattr(BuildRecordStore, "record_draft_revalidation", interrupted)
+    response = await case.request("revalidate")
+    if failure == "failed":
+        assert response.status_code == 200 and response.json()["validation_status"] == "failed"
+    else:
+        assert response.status_code == (503 if failure == "inconsistent" else 409)
+    assert await case.registry() == before
+    assert (await case.request("accept")).status_code == 409
+    assert await case.registry() == before
+
+
+@pytest.mark.parametrize("damage", [None, "user_id", "app_id", "workflow_name", "run_build_binding.build_id",
+                                    "artifact_version_id", "trigger_meta.source_artifact_version_id", "status"])
+async def test_inline_retry_preserves_only_the_owned_review_successor(inline_retry, monkeypatch, damage):
+    from mozaiksai.core.data.models import WorkflowStatus
+    from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+
+    case = inline_retry
+    before = await case.registry()
+    sessions = case.host.collection.database["ChatSessions"]
+    monkeypatch.setattr(_PERSISTENCE_MANAGER, "_coll", AsyncMock(return_value=sessions))
+    chat = "review-successor"
+    await sessions.insert_one({
+        "_id": chat, "user_id": "alice", "app_id": before["chat_app_id"], "workflow_name": "AppReview",
+        "run_build_binding": case.binding.model_dump(), "status": WorkflowStatus.IN_PROGRESS,
+        "trigger_meta": {"source_artifact_version_id": case.draft.parent_build_record_id},
+        "artifact_version_id": case.draft.id, "lifecycle_state": "needs_revision",
+    })
+    # A failed inline turn can open AppReview before the owner chooses Revalidate.
+    selected = await case.host.service.update_build_status(
+        owner_user_id="alice", build_registry_id=case.binding.build_registry_id, status="needs_revision",
+        expected_build_id=case.binding.build_id, expected_artifact_version_id=case.draft.id,
+        expected_lifecycle_state="needs_revision", expected_active_chat_id=None,
+        active_chat_id=chat, active_workflow_id="AppReview",
+    )
+    assert selected["success"]
+    if damage:
+        await sessions.update_one({"_id": chat}, {"$set": {damage: "unrelated"}})
+    session = await sessions.find_one({"_id": chat})
+    assigned = await case.registry()
+    response = await case.request("revalidate")
+    if damage:
+        assert response.status_code == 409
+        assert (await case.request("accept")).status_code == 409
+        assert await case.registry() == assigned
+    else:
+        assert response.status_code == 200
+        reviewed = await case.registry()
+        assert reviewed["lifecycle_state"] == "review"
+        for row in (reviewed, reviewed["current_build_run"]):
+            assert row["active_chat_id"] == chat and row["active_workflow_id"] == "AppReview"
+        assert (await case.request("accept")).status_code == 200
+        assert (await case.request("promote")).status_code == 200
+    assert await sessions.find_one({"_id": chat}) == session
+    case.validator.assert_awaited_once()
+
+
+async def test_inline_retry_leaves_ordinary_acceptance_of_an_earlier_review_alone(inline_retry):
+    from mozaiksai.hosts import studio
+
+    case = inline_retry
+    assert (await case.request("revalidate")).status_code == 200
+    reviewed = await case.registry()
+    # A subsequent edit can fail without ever producing another draft.
+    later = await case.host.service.begin_refinement_run(
+        owner_user_id="alice", app_id=reviewed["chat_app_id"],
+        build_registry_id=case.binding.build_registry_id, workflow_name="AppGenerator",
+    )
+    await studio._complete_inline_refinement(
+        binding=later, user_id="alice", result=SimpleNamespace(status="failed", metadata={}),
+    )
+    failed = await case.registry()
+    assert failed["lifecycle_state"] == "needs_revision"
+    assert not failed["current_build_run"].get("artifact_version_id")
+    assert (await case.request("accept")).status_code == 200
+    assert await case.registry() == failed
+    assert (await case.request("promote")).status_code == 409
+    case.validator.assert_awaited_once()
+
+
+async def test_inline_retry_refuses_rejection_during_lineage_verification(inline_retry, monkeypatch):
+    from mozaiksai.hosts import studio
+
+    case = inline_retry
+    before = await case.registry()
+    check = studio._require_current_build_in_lineage
+
+    async def reject_after_pass(*args, **kwargs):
+        await check(*args, **kwargs)
+        await case.versions.update_one(
+            {"_id": case.draft.id, "validation_status": "passed"}, {"$set": {"lifecycle_status": "archived"}},
+        )
+
+    monkeypatch.setattr(studio, "_require_current_build_in_lineage", reject_after_pass)
+    assert (await case.request("revalidate")).status_code == 409
+    assert (await case.versions.find_one({"_id": case.draft.id}))["lifecycle_status"] == "archived"
+    assert await case.registry() == before

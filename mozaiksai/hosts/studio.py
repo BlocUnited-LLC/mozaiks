@@ -3924,6 +3924,95 @@ def _is_revalidatable_refinement_draft(version) -> bool:
     )
 
 
+async def _inline_review_snapshot(
+    draft: BuildRecord, *, build_registry_id: str | None, owner: str, principal: UserPrincipal,
+    host_app_id: str | None = None, accepting: bool = False,
+) -> dict[str, Any] | None:
+    """Capture the failed inline assignment before validation, without changing ordinary review."""
+    if (not _is_revalidatable_refinement_draft(draft) or draft.source_chat_id is not None
+            or _version_metadata(draft).get("phase") != "refinement"):
+        return None
+    conflict = HTTPException(status_code=409, detail="This draft no longer matches the inline build. Refresh the review.")
+    if not build_registry_id:
+        raise conflict
+    record = (await _get_app_registry_service().get_app_record(
+        build_registry_id=build_registry_id, owner_user_id=owner,
+    )).get("app") or {}
+    if record.get("lifecycle_state") == "review":
+        return None
+    host, _ = _resolve_studio_scope(principal, app_id=host_app_id)
+    binding = _artifact_build_binding(draft, build_registry_id=build_registry_id, target_app_id=draft.app_id)
+    run = record.get("current_build_run")
+    # Ordinary acceptance can select a prior draft from the same lineage. Never repair another run.
+    if (accepting and isinstance(run, dict) and run.get("build_id")
+            and run["build_id"] != binding.build_id and run.get("artifact_version_id") != draft.id):
+        return None
+    chat = record.get("active_chat_id")
+    if (
+        not isinstance(run, dict) or record.get("owner_user_id") != owner or draft.commit_metadata.author_user_id != owner
+        or record.get("chat_app_id") != host or record.get("app_id") != draft.app_id
+        or record.get("build_registry_id") != build_registry_id or run.get("build_id") != binding.build_id
+        or run.get("phase") != binding.phase or run.get("artifact_version_id") != draft.id
+        or record.get("lifecycle_state") != "needs_revision" or run.get("status") != "needs_revision"
+        or draft.commit_metadata.source_chat_id is not None or not draft.source_workflow
+        or draft.source_workflow != draft.commit_metadata.source_workflow
+        or run.get("active_chat_id") != chat or (chat is not None and (not isinstance(chat, str) or not chat.strip()))
+        or any(row.get("active_workflow_id") != ("AppReview" if chat else draft.source_workflow) for row in (record, run))
+    ):
+        raise conflict
+    return record
+
+
+async def _restore_inline_review(draft: BuildRecord, *, snapshot: dict[str, Any], store: Any) -> None:
+    """Reconcile a durable pass under the acceptance guard, preserving any owned review successor."""
+    conflict = HTTPException(status_code=409, detail="Draft or review changed. Refresh the review.")
+    await _verified_app_bundle(draft)
+    await _require_current_build_in_lineage(draft, app_id=draft.app_id, artifact_store=store)
+    chat = snapshot.get("active_chat_id")
+    if chat:
+        from mozaiksai.core.multitenant import build_app_scope_filter
+        from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+
+        sessions = await _PERSISTENCE_MANAGER._coll()
+        review = await sessions.find_one({
+            "_id": chat, "user_id": snapshot["owner_user_id"], **build_app_scope_filter(snapshot["chat_app_id"]),
+            "workflow_name": "AppReview", "status": WorkflowStatus.IN_PROGRESS, "artifact_version_id": draft.id,
+            "trigger_meta.source_artifact_version_id": draft.parent_build_record_id,
+        }, {"run_build_binding": 1})
+        binding = _artifact_build_binding(draft, build_registry_id=snapshot["build_registry_id"], target_app_id=draft.app_id)
+        if not review or review.get("run_build_binding") != binding.model_dump():
+            raise conflict
+
+    # Only record_draft_revalidation's evidence fields may have changed since the verified read.
+    saved = await store.get_build_record(app_id=draft.app_id, build_record_id=draft.id)
+    evidence_fields = {
+        "validation_status": True, "app_validation_status": True, "app_validation_strategy": True, "updated_at": True,
+        "commit_metadata": {"metadata": {"validation_status", "validation_result", "app_bundle_acceptance",
+                                         "validation_evidence", "app_validation_result"}},
+    }
+    if (not saved or saved.validation_status != ArtifactValidationStatus.PASSED or saved.app_validation_status != "passed"
+            or saved.model_dump(exclude=evidence_fields) != draft.model_dump(exclude=evidence_fields)
+            or (draft.validation_status == ArtifactValidationStatus.PASSED and saved != draft)):
+        raise conflict
+    metadata = _version_metadata(saved)
+    evidence = metadata.get("validation_result")
+    acceptance = metadata.get("app_bundle_acceptance")
+    build = metadata.get("app_validation_result")
+    if (metadata.get("validation_status") != "passed"
+            or not isinstance(evidence, dict) or evidence.get("validation_status") != "passed"
+            or not isinstance(acceptance, dict) or acceptance.get("passed") is not True
+            or not isinstance(build, dict) or build.get("validation_status") != "passed"
+            or evidence.get("app_bundle_acceptance_result") != acceptance or evidence.get("app_validation_result") != build):
+        raise conflict
+    result = await _get_app_registry_service().update_build_status(
+        owner_user_id=snapshot["owner_user_id"], build_registry_id=snapshot["build_registry_id"], status="review",
+        expected_build_id=snapshot["current_build_run"]["build_id"], expected_artifact_version_id=saved.id,
+        expected_lifecycle_state="needs_revision", expected_active_chat_id=chat, expected_state=snapshot,
+    )
+    if not result["success"]:
+        raise HTTPException(status_code=409, detail="The selected build changed. Refresh the review.")
+
+
 @app.post("/api/studio/build/artifacts/{artifact_version_id}/revalidate")
 async def revalidate_refinement_draft(
     artifact_version_id: str,
@@ -3949,7 +4038,13 @@ async def revalidate_refinement_draft(
         or draft.commit_metadata.author_user_id != owner
     ):
         raise HTTPException(status_code=409, detail="This build is not eligible for draft revalidation")
+    snapshot = await _inline_review_snapshot(
+        draft, build_registry_id=build_registry_id, owner=owner, principal=principal,
+    )
     if draft.validation_status == ArtifactValidationStatus.PASSED:
+        if snapshot:
+            async with _workspace_acceptance_guard(app_id, draft):
+                await _restore_inline_review(draft, snapshot=snapshot, store=store)
         return {
             "validation_status": "passed",
             **await get_build_artifact_review(
@@ -3984,6 +4079,8 @@ async def revalidate_refinement_draft(
         await _require_current_build_in_lineage(draft, app_id=app_id, artifact_store=store)
         if not await store.record_draft_revalidation(record=draft, validation=result):
             raise HTTPException(status_code=409, detail="Draft changed during validation. Refresh the review.")
+        if snapshot and result["validation_status"] == "passed":
+            await _restore_inline_review(draft, snapshot=snapshot, store=store)
     return {
         "validation_status": result["validation_status"],
         **await get_build_artifact_review(
@@ -4001,7 +4098,8 @@ async def accept_build_artifact_version(
     principal: UserPrincipal = Depends(require_studio_user),
 ):
     validate_path_id(artifact_version_id, "artifact_version_id")
-    app_id, owner_user_id = await _resolve_studio_artifact_scope(principal, app_id=app_id, build_registry_id=build_registry_id)
+    host_app_id = app_id
+    app_id, owner_user_id = await _resolve_studio_artifact_scope(principal, app_id=host_app_id, build_registry_id=build_registry_id)
     artifact_store = get_artifact_store()
     version = await artifact_store.get_build_record(app_id=app_id, build_record_id=artifact_version_id)
     if not version:
@@ -4056,6 +4154,13 @@ async def accept_build_artifact_version(
                 or run.get("active_chat_id") != current_version.source_chat_id
             ):
                 raise HTTPException(status_code=409, detail="Selected artifact is not the current build under review")
+        # After a registry interruption the refreshed, validated draft offers Accept instead of Retry.
+        snapshot = await _inline_review_snapshot(
+            version, build_registry_id=build_registry_id, owner=owner_user_id,
+            principal=principal, host_app_id=host_app_id, accepting=True,
+        )
+        if snapshot:
+            await _restore_inline_review(version, snapshot=snapshot, store=artifact_store)
         if refinement_review_record is not None:
             try:
                 accepted_result = await accept_staged_refinement_build_record(
