@@ -196,11 +196,11 @@ async function checkEveryControl(page, net, {
       }
       const settled = controls.length > 0 && reads >= 2 && now - stableSince >= STABLE_MS;
       if (now >= deadline) {
-        // Settled controls that were never read at a quiet moment were held back by requests.
+        // A stable, quiet sample can arrive too late even when no request is pending.
         // "no control found" only when no read showed one: a control that comes and goes is changing.
         const reason = !everShown ? 'no control found'
-          : inflight.size || settled ? 'requests still in flight'
-            : taken < 2 ? 'its budget ran out' : 'still changing';
+          : inflight.size ? 'requests still in flight'
+            : settled || taken < 2 ? 'its budget ran out' : 'still changing';
         return { ready: false, controls, reason };
       }
       if (settled) {

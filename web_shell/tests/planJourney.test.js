@@ -533,6 +533,22 @@ test('a page with a request that never answers fails instead of being read part-
     /the page did not settle within 2000 ms \(requests still in flight\)/);
 });
 
+test('a quiet sample arriving at the deadline exhausts the readiness budget', async (t) => {
+  const page = await withPage(t, 'dead');
+  // Keep the loaded page idle. The two identical samples finish at 1 s and 2 s.
+  let samples = 0;
+  t.mock.method(performance, 'now', () => samples * 1000);
+  const evaluate = page.evaluate.bind(page);
+  page.evaluate = async (fn, arg) => {
+    const result = await evaluate(fn, arg);
+    if (arg?.[0] === 'sample') samples += 1;
+    return result;
+  };
+  await assert.rejects(assertEveryControlAnswers(page, { root: 'main', reset: async () => {}, ready: 2000 }),
+    /the page did not settle within 2000 ms \(its budget ran out\)/);
+  assert.equal(samples, 2);
+});
+
 test('a clock, an animation, a short poll and an open stream do not hold a page back', async (t) => {
   const page = await withPage(t, 'busyButReady');
   const report = await assertEveryControlAnswers(page, { root: 'main' });
