@@ -98,6 +98,41 @@ def _placeholder_pricing() -> dict:
 # ------------------------------------------------------------------ (a) plan review
 
 
+@pytest.mark.parametrize("scope", ["mixed", "template_only", "no_selection"])
+def test_planner_projects_only_page_paths_left_to_the_app(scope):
+    from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import (
+        inject_cookie_cutter_contracts_context,
+    )
+    from tests.test_hook_file_contract_context import _FakeAgent
+
+    _, context = _plan_and_context(collapsed=False, monetized=scope != "no_selection")
+    pages = detach(context.get("experience_spec"))["pages"]
+    if scope == "template_only":
+        pages = pages[2:]
+    elif scope == "no_selection":
+        pages.append({"name": "Pricing", "route": "/pricing", "ui_surface": "declarative_page"})
+    else:
+        pages.append({"name": "Canvas", "route": "/canvas", "ui_surface": "custom_react_page"})
+    values = {key: detach(context.get(key)) for key in context.snapshot()}
+    values["experience_spec"] = {"pages": pages}
+    selected = [] if scope == "no_selection" else ["mozaikspay"]
+    agent = _FakeAgent("AppPlanAgent", reviewed_pack_fixture(values, selected))
+    inject_cookie_cutter_contracts_context(agent, [])
+    prompt = agent.system_message
+    assert "page_bundle:" in prompt
+    assert agent.context_variables["experience_spec"]["pages"] == pages
+    if scope == "no_selection":
+        assert "`Pricing` (`/pricing`) -> `ui/pages/pricing.yaml`" in prompt
+    else:
+        assert all(path not in prompt for path in PACK_PAGES)
+        assert "pages[]" in prompt and "pack templates" in prompt
+    if scope == "mixed":
+        assert "`ui/pages/dashboard.yaml`" in prompt and "`ui/pages/custom/canvas.jsx`" in prompt
+        assert "`ui/route_manifest.json` and `ui/index.js`" in prompt
+    elif scope == "template_only":
+        assert "app.json" in prompt and "case-sensitive app page paths" not in prompt
+
+
 def test_plan_review_schedules_no_model_work_for_the_selected_packs_outputs(caplog):
     """The live plan named no facade task; repair synthesized three and page_bundle owned the pack pages."""
     _load_models()

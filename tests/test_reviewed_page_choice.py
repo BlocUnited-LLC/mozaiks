@@ -16,6 +16,7 @@ from factory_app.workflows.AppGenerator.tools.reviewed_page_choice import (
 )
 from factory_app.workflows.AppGenerator.tools.reviewed_result_page_task import (
     VerifiedResultPageSource,
+    reviewed_result_page_task_output,
 )
 from mozaiksai.core.adapters.ag2_task_batch_runner import (
     AG2TaskBatchRunner,
@@ -25,6 +26,7 @@ from mozaiksai.core.adapters.ag2_task_batch_runner import (
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.workflow import task_batches
 from tests.test_module_contract_raw_companions import _batch
+from tests.test_reviewed_result_page_task import page_case as page_case
 
 PAGE = "ui/pages/reports.yaml"
 MANIFEST = "app.json"
@@ -67,6 +69,12 @@ def page_choice():
     return ctx, task, source, proposed
 
 
+def _reconstruct(offer, version):
+    assert all(len(part) == 1 and part.keys() <= {"both", "accepted", "proposed"} for part in offer["page_chunks"])
+    page = "".join(part.get("both", part.get(version, "")) for part in offer["page_chunks"])
+    return {**offer["shared_files"], offer["page_path"]: page}
+
+
 def test_page_choice_binds_the_actual_accepted_page_and_the_offered_files(page_choice):
     ctx, task, source, proposed = page_choice
     digest, prompt = reviewed_page_choice_prompt(ctx, task, source, proposed)
@@ -80,7 +88,11 @@ def test_page_choice_binds_the_actual_accepted_page_and_the_offered_files(page_c
     assert offer["dependency_graph"]["dependencies"] == [EDGE]
     assert offer["dependency_graph"]["graph_hash"] == ctx["context_graph_pack"]["graph_hash"]
     assert offer["dependency_graph"]["bundle_digest"] == ctx["context_graph_pack"]["bundle_digest"]
-    assert offer["accepted_files"] == source.source_files and offer["proposed_files"] == proposed
+    assert _reconstruct(offer, "accepted") == source.source_files
+    assert _reconstruct(offer, "proposed") == proposed
+    assert offer["shared_files"] == {MANIFEST: proposed[MANIFEST]}
+    assert not {"accepted_files", "proposed_files"} & offer.keys()
+    assert digest == task_batches.task_evidence_digest({k: v for k, v in offer.items() if k != "candidate_sha256"})
     assert offer["compiled_file_sha256"] == {p: hashlib.sha256(text.encode()).hexdigest() for p, text in proposed.items()}
     assert "untrusted work in progress" not in prompt
     assert len(prompt.encode()) <= 32_000
@@ -88,6 +100,49 @@ def test_page_choice_binds_the_actual_accepted_page_and_the_offered_files(page_c
     changed_source = replace(source, source_files={**source.source_files, PAGE: "# Accepted by owner\n" + source.source_files[PAGE]})
     source_digest, _ = reviewed_page_choice_prompt(ctx, task, changed_source, proposed)
     assert source_digest != digest
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("", "# Café now editable\r\n"),
+    ("# 旧版\r\n", ""),
+    ("# Retain me\r\n", "# Retain me\r\n"),
+    ("# Previous subtitle\n", "# Revised subtitle\n"),
+])
+def test_page_chunks_preserve_exact_comments_unicode_and_line_endings_without_manifest(page_choice, old, new):
+    ctx, task, source, _ = page_choice
+    task["owned_paths"] = [PAGE]
+    prefix = "# État 🗂\r\nname: reports\r\n"
+    tail = "sections: []"
+    source = replace(source, source_files={PAGE: prefix + old + tail})
+    proposed = {PAGE: prefix + new + tail}
+    digest, prompt = reviewed_page_choice_prompt(ctx, task, source, proposed)
+    offer = json.loads(prompt)
+    assert offer["shared_files"] == {}
+    assert _reconstruct(offer, "accepted") == source.source_files
+    assert _reconstruct(offer, "proposed") == proposed
+    assert prompt.count("État 🗂") == 1
+    with_newline = {PAGE: proposed[PAGE] + "\r\n"}
+    other_digest, other_prompt = reviewed_page_choice_prompt(ctx, task, source, with_newline)
+    assert other_digest != digest
+    assert _reconstruct(json.loads(other_prompt), "proposed") == with_newline
+
+
+async def test_compiled_collection_editor_projects_less_text_without_losing_evidence(page_case, page_choice):
+    task, base, files, *_ = page_case
+    source = await reviewed_result_page_task_output(task, base, {})
+    proposed = {item["filename"]: item["content"] for item in source.candidate["code_files"]}
+    base.update(refinement_request=REQUEST, refinement_request_meta={"raw_user_request": REQUEST},
+                run_build_binding=page_choice[0]["run_build_binding"])
+    _, prompt = reviewed_page_choice_prompt(base, task, source, proposed)
+    offer = json.loads(prompt)
+    assert _reconstruct(offer, "accepted") == files
+    assert _reconstruct(offer, "proposed") == proposed
+    assert offer["editable_copy_fields"] == [
+        {"section_id": "header", "field": "subtitle", "expected": "Reports stay immutable."},
+    ]
+    expanded = {k: v for k, v in offer.items() if k not in {"shared_files", "page_chunks"}}
+    expanded.update(accepted_files=files, proposed_files=proposed)
+    assert len(prompt.encode()) < len(json.dumps(expanded, separators=(",", ":"), ensure_ascii=False).encode())
 
 
 @pytest.mark.parametrize("fault", ["source", "request", "missing_path", "extra_path", "manifest_bytes", "oversize", "inline_secret"])

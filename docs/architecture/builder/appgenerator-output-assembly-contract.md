@@ -911,6 +911,51 @@ The save tool renders the UI YAML and a single Surface Realization Map in
 the backend document. Keep bespoke design prose and code samples outside
 the map section. An incomplete code fence goes back for correction.
 
+AppPlanAgent keeps the full approved page inventory. The file contract hook
+lists the routes supplied by selected pack templates separately from the exact
+paths an app worker owns. A route such as `/pricing` stays open to app authoring
+when no selected pack supplies its path. The manifest still covers all pages.
+
+For a first plan with only module or UI surfaces and no workflow evidence,
+the hook omits the workflow examples. Workflow surfaces, source references,
+retained plans and uncertain surface maps keep the catalog. This choice only
+affects prompt guidance. DesignDocs owns the approved scope.
+
+Before the other planner hooks run, `scope_plan_instructions` checks the
+server's build binding, build mode and workflow sequence on every call.
+It selects named sections from AppPlanAgent's registered YAML prompt.
+
+| Planning context | Guidance retained |
+| --- | --- |
+| First build of a new app | General planning rules |
+| First overlay or migration of an existing app | General rules and adoption boundaries, including read-only files |
+| Confirmed revision of a generated app | General rules and revision instructions, including carry-forward decisions |
+| Revision of an adopted app, uncertain mode or conflicting evidence | All three sections |
+
+Discovery can supply a current app version on the first import. The planner
+still requires the matching adoption path and sequence and checks for prior
+work before omitting revision guidance. A brownfield discovery summary
+takes precedence over the default new-app classification when deciding
+whether to keep adoption guidance. An unrecognized base prompt passes
+through unchanged. The hook never searches the brief for section headings.
+Approved inputs, custom React pages, app-owned code, pack ownership and
+the output schema remain available under the same contracts.
+
+AppPlanAgent sees each task contract's owner, purpose and complete output
+paths, including optional React, integration and backend files. In
+`factory_app/build_context/AppGenerator/file_contracts.yaml`, a task can
+select the rules needed for planning with `planning_constraints`. Use YAML
+aliases to reference its own `hard_constraints` in order. Include rules that
+change scope, ownership, permissions, dependencies or acceptance. For example,
+the planner needs to know when a custom route is required. The page worker
+also needs the implementation details for handling a failed action.
+
+Workers receive the complete rules. A contract without a usable selection
+keeps all its rules in the planner prompt too. The approved design and
+interview corrections guide presentation choices. Subscription terms come
+from the approved contract. Category examples cannot authorize new features
+or prices.
+
 AppPlanAgent chooses each task's type, scope, dependencies and instructions.
 The strict planner output omits `initial_agent`. Plan review derives the worker
 from the canonical task-type mapping in `app_build_plan.py` before dispatch.
@@ -1389,9 +1434,15 @@ During a feature revision, a reviewed collection page can retain its accepted
 layout and Create action while adding a result column and a selected-record
 editor. Factory checks the accepted artifact, the new public action schemas,
 the approved workflow result and the page task before offering this compilation
-to AppSchemaAgent. The worker receives the owner's request, exact old and
-proposed files, their build identities, related tasks and source-matched graph
-edges. It can select the compiled files, correct existing display text that
+to AppSchemaAgent. The worker receives the owner's request, build identities,
+related tasks and source-matched graph edges. The review prompt includes the
+unchanged manifest once when present. In `page_chunks`, shared leading and
+trailing lines appear once as `both`. Reading those chunks in order with
+`accepted` or `proposed` reconstructs either page exactly. The size and
+redaction checks still inspect both complete inputs. The offer digest binds
+the review to that evidence and the compiled file hashes.
+
+The worker can select the compiled files, correct existing display text that
 the new behavior makes inaccurate, or author the page using its ordinary task.
 The final files still pass the page schema, row-binding and ownership checks.
 Changes to copy require the offered section ID, field and exact original text.

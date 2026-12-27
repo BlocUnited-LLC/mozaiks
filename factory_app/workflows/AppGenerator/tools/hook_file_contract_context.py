@@ -10,6 +10,7 @@ from typing import Any, NamedTuple
 
 from factory_app.workflows._shared.hook_utils import update_agent_section, workflow_context_path
 from factory_app.workflows._shared.revision_app_source import revision_source_artifact_id
+from factory_app.workflows._shared.workflow_integration import workflow_integration_source_pin
 from factory_app.workflows.AppGenerator.tools.app_build_plan import _ALLOWED_TASK_TYPES
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
     bind_retained_feature_login,
@@ -164,7 +165,7 @@ def _reviewed_module_inputs(module_id: str, data_contract: Any, actions: list[st
     return requests, records
 
 
-def _build_contract_block(contract_name: str, contract: dict[str, Any]) -> str:
+def _build_contract_block(contract_name: str, contract: dict[str, Any], *, planning: bool = False) -> str:
     lines = [f"{contract_name}:"]
     owner_agent = str(contract.get("owner_agent") or "").strip()
     summary = str(contract.get("summary") or "").strip()
@@ -175,10 +176,18 @@ def _build_contract_block(contract_name: str, contract: dict[str, Any]) -> str:
 
     for key in (
         "required_outputs", "optional_outputs", "downstream_backend_defaults",
-        "optional_backend_hooks", "optional_frontend_stubs", "hard_constraints",
+        "optional_backend_hooks", "optional_frontend_stubs",
     ):
         items = [str(item) for item in contract.get(key) or [] if str(item).strip()]
         lines.extend(_format_list_block(f"  {key}:", items))
+
+    rules = contract.get("hard_constraints") or []
+    if planning:
+        # A missing or invalid projection must leave the full contract visible.
+        selected = contract.get("planning_constraints")
+        if isinstance(selected, list) and selected and selected == [rule for rule in rules if rule in selected]:
+            rules = selected
+    lines.extend(_format_list_block("  hard_constraints:", [str(rule) for rule in rules if str(rule).strip()]))
     return "\n".join(lines)
 
 
@@ -416,18 +425,26 @@ def _build_file_contracts_body(
                     lines.append(f"{path} belongs to business_services when an account data handler change is required. "
                                  "Leave inherited account export and deletion alone for a feature that does not change them.")
         experience = _context_get(context, "experience_spec", {}) or {}
-        pages = experience.get("pages") or []
+        approved = experience.get("pages") or []
+        pack_paths = pack_owned_output_paths(context) if approved else frozenset()
+        pages, template_routes = [], []
+        for page in approved:
+            if planned_page_path(page) in pack_paths:
+                template_routes.append(page["route"])
+            else:
+                pages.append(page)
+        if template_routes:
+            routes = ", ".join(template_routes)
+            lines.append(f"Keep {routes} in pages[]. Selected pack templates supply these routes. Exclude them from owned_paths.")
         if pages:
-            lines.append("Exact case-sensitive page paths from the approved ExperienceSpec; copy these into page_bundle owned_paths, preserving display names separately:")
+            lines.append("Exact case-sensitive app page paths for page_bundle owned_paths:")
             lines.extend(
                 f"- `{page['name']}` (`{page['route']}`) -> `{planned_page_path(page)}`"
                 for page in pages
             )
             write_routes = resolve_reviewed_page_writes(context)
             if write_routes:
-                pack_paths = pack_owned_output_paths(context)
-                own_routes = [page["route"] for page in pages if page["route"] in write_routes
-                              and planned_page_path(page) not in pack_paths]
+                own_routes = [page["route"] for page in pages if page["route"] in write_routes]
                 if own_routes:
                     lines.append(
                         "When scheduling " + ", ".join(own_routes) + ", give each route its own page_bundle "
@@ -448,7 +465,7 @@ def _build_file_contracts_body(
         for contract_name in _PLANNING_CONTRACT_ORDER:
             contract = task_contracts.get(contract_name)  # type: ignore[union-attr]
             if isinstance(contract, dict):
-                lines.append(_build_contract_block(contract_name, contract))
+                lines.append(_build_contract_block(contract_name, contract, planning=True))
         return "\n\n".join(lines)
 
     target_contract_names = _AGENT_DEFAULT_CONTRACTS.get(agent_name, [])
@@ -721,11 +738,37 @@ def _build_module_archetypes_body(
     return "\n\n".join(lines)
 
 
+def _app_only_design(context: Any) -> bool:
+    """Omit advisory workflow examples only on an unambiguous first app plan."""
+    if not callable(getattr(context, "get", None)) or context.get("app_build_plan") or not is_initial_app_build({}, context):
+        return False
+    if workflow_integration_source_pin(context) or any(context.get(key) for key in (
+        "workflow_registry", "workflow_registry_source_artifact_version_id", "workflow_bundle_artifact_version_id",
+        "workflow_integration_metadata", "generated_workflow_integrations", "retained_workflow_page_bindings",
+        "generated_workflow_name", "generated_workflow_capability_id", "generated_workflow_trigger_events",
+        "generated_workflow_startup_mode",
+    )):
+        return False
+    concept = _context_get(context, "concept_blueprint") or {}
+    design = _context_get(context, "design_surface_map")
+    if not isinstance(concept, dict) or concept.get("agentic_capabilities") or not isinstance(design, dict):
+        return False
+    surfaces = design.get("surfaces")
+    return isinstance(surfaces, list) and bool(surfaces) and all(
+        isinstance(surface, dict) and surface.get("surface_id") and surface.get("surface_kind") in ("module", "ui_only")
+        and not surface.get("workflow_triggers") and not surface.get("page_input")
+        for surface in surfaces
+    )
+
+
 def _build_workflow_archetypes_body(agent: Any, workflow_archetypes: dict[str, Any]) -> str:
     """Render workflow archetype guidance for injection into AppPlanAgent."""
     agent_name = getattr(agent, "name", "")
     if agent_name != "AppPlanAgent":
         return ""
+
+    if _app_only_design(getattr(agent, "context_variables", None)):
+        return "The approved design has no workflow surfaces. Preserve app interactions without adding workflows."
 
     archetypes = workflow_archetypes.get("archetypes")
     if not isinstance(archetypes, dict) or not archetypes:

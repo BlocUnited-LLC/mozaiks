@@ -197,7 +197,12 @@ def test_corrected_domain_missing_page_bundle_plan_passes_review():
     plan, context = _domain_inputs()
     assert len(plan["build_tasks"]) == 4
     assert all(task["task_type"] != "page_bundle" for task in plan["build_tasks"])
-    _assert_complete_review(plan, context)
+    cached = _assert_complete_review(plan, context)
+    task = next(task for task in cached["build_tasks"] if task["task_type"] == "page_bundle")
+    assert "manifest.pages" in task["initial_message"] and "manifest.custom_routes" in task["initial_message"]
+    assert "pages in app.json" not in task["initial_message"]
+    assert "only the pages in owned_paths" in task["initial_message"]
+    assert "Selected pack templates provide" in task["initial_message"]
 
 
 @pytest.mark.parametrize("omit_capabilities", [False, True], ids=["wrong_labels", "no_capabilities"])

@@ -118,6 +118,44 @@ class TestInjectCookieCutterContractsContext:
         assert "page_bundle:" in msg
         assert "action_type: workflow" in msg
 
+    def test_app_only_plan_replaces_workflow_catalog_without_stale_guidance(self):
+        surface = {"surface_id": "gallery", "surface_kind": "ui_only"}
+        context = {"build_mode": "initial", "design_surface_map": {"surfaces": [surface]}}
+        agent = _FakeAgent("AppPlanAgent", context)
+        for kind in ("workflow", "ui_only", "module", "workflow"):
+            surface["surface_kind"] = kind
+            self.mod.inject_cookie_cutter_contracts_context(agent, [])
+            message = agent.system_message
+            assert message.count("[WORKFLOW ARCHETYPE CONTEXT]") == 1
+            assert ("archetype: proposal_only" in message) == (kind == "workflow")
+            assert ("no workflow surfaces" in message) == (kind != "workflow")
+            assert "page_bundle:" in message and "module_contract:" in message
+
+    @pytest.mark.parametrize("override", [
+        {"build_mode": "revision"}, {"brownfield_registration": {"id": "old"}},
+        {"design_surface_map": {}}, {"design_surface_map": {"surfaces": []}},
+        {"design_surface_map": {"surfaces": [{"surface_kind": "module"}]}},
+        {"design_surface_map": {"surfaces": [{"surface_id": "x", "surface_kind": "unknown"}]}},
+        {"design_surface_map": {"surfaces": [
+            {"surface_id": "orders", "surface_kind": "module", "workflow_triggers": ["domain.paid"]},
+        ]}},
+        {"concept_blueprint": {"agentic_capabilities": ["Review"]}},
+        {"generated_workflow_integrations": [{"workflow_name": "Review"}]},
+        {"upstream_workflow_bundle_artifact_version_id": "saved"},
+        {"artifact_version_refs": {"workflow_bundle": "saved"}},
+        {"workflow_registry_source_artifact_version_id": "saved"},
+        {"generated_workflow_startup_mode": "BackendOnly"},
+        {"app_build_plan": {"capability_packs": [{"surface_kind": "workflow"}]}},
+    ])
+    def test_keep_workflow_catalog_for_retained_uncertain_or_workflow_inputs(self, override):
+        agent = _FakeAgent("AppPlanAgent", {
+            "build_mode": "initial",
+            "design_surface_map": {"surfaces": [{"surface_id": "items", "surface_kind": "module"}]},
+            **override,
+        })
+        self.mod.inject_cookie_cutter_contracts_context(agent, [])
+        assert "archetype: proposal_only" in agent.system_message
+
     def test_planner_receives_exact_materializer_page_paths(self):
         from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
 

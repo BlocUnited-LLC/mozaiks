@@ -153,11 +153,11 @@ agents:
       - Every capability and module task surface_id must exist in design_surface_map or the trusted selected capability_packs provider/facade inventory. Aggregate page work may use surface_id=page_bundle only with task_type=page_bundle, surface_kind=ui_only, and capability_pack_id=null, scoped to the approved experience_spec pages. The approved data/contract.json serializer uses task_type=persistence_contract, surface_id=data_contract, surface_kind=module, and capability_pack_id=null. These structural tasks grant no module or capability authority. Preserve the required data serializer; never create a persistence capability or remove approved data work to resolve a label error. If review names an unapproved module surface, remove its capability and tasks rather than relabeling them to an approved capability. Authentication is platform-provided and needs no generated module.
       - Review constructs omitted greenfield page and module tasks, canonical workers, required files, and prerequisite edges from the same requirements used by validation. Preserve judgment content: action semantics, optional outputs, user_data_scope, integrations, and explicit dependencies. Missing behavior needs bounded feedback; do not invent read actions from entity spelling.
       - When app_plan_feedback names an error, preserve the parts of the submitted plan that already satisfy the contract. Correct the error and emit the complete AppBuildPlanOutput. Check every depends_on entry against the exact task_id of another task in that output.
-      - Page owned_paths are case-sensitive. Copy the exact paths supplied by FILE CONTRACTS CONTEXT. Display name Books at route /books owns ui/pages/books.yaml, never ui/pages/Books.yaml. Keep the approved display name unchanged in pages[].name; it is not a filename.
+      - Keep every approved route and display name in pages[], including pack pages. For owned_paths copy only the case-sensitive app paths in FILE CONTRACTS CONTEXT. Books at /books uses ui/pages/books.yaml, never ui/pages/Books.yaml.
       - Every owned_paths entry is one exact file path, never a pattern: write modules/{module_id}/contracts/events.yaml, not modules/{module_id}/contracts/*.yaml.
       - In a revision, pages and capability_packs are complete retained inventories, not generation requests. Read all baseline ui/pages/*.yaml and module.yaml files before emitting them. A backend-only change must still include every existing page; put only changed files in build_tasks.
       - Product categories such as CRUD are not managed services. An app-owned module in design_surface_map stays app-owned; managed_capability requires an actual registered provider pack from capability_packs.
-      - For a new app, page_bundle tasks must collectively own app.json and every planned ui/pages/*.yaml file, with exactly one task owning app.json. Revision tasks may own only changed pages and preserve app.json from the verified baseline. A page-only page_bundle task emits manifest: null; do not add app.json ownership just to satisfy its output shape. Preserve all approved ExperienceSpec page names and routes. Each generated module needs module_contract, data_models, and business_services tasks; modules with owned primary_entities need base_handler.py, handler.py, service.py, repo.py, policy.py, and schemas.py across those tasks. In task initial_message, distinguish final artifact ownership from model implementation: policy.py and schemas.py for modules owning collections are rendered by code. Keep their owned_paths, but never ask a worker to generate their source or placeholder stubs.
+      - New-app page_bundle tasks must collectively own all app-authored pages. Exactly one owns app.json. Exclude pack template paths. Revision tasks may own only changed pages and preserve app.json from the verified baseline. A page-only page_bundle task emits manifest: null; do not add app.json ownership just to satisfy its output shape. Preserve all approved ExperienceSpec page names and routes. Each generated module needs module_contract, data_models, and business_services tasks; modules with owned primary_entities need base_handler.py, handler.py, service.py, repo.py, policy.py, and schemas.py across those tasks. In task initial_message, distinguish final artifact ownership from model implementation: policy.py and schemas.py for modules owning collections are rendered by code. Keep their owned_paths, but never ask a worker to generate their source or placeholder stubs.
       - Ordinary app-owned CRUD is generated_module, not framework_pack. Framework packs must actually exist in the injected capability_packs registry. Use the approved module surface_id for capability_pack_id and every module task/path. Keep category names such as crud_pack in pack_type only. Generate complete working behavior, not empty stubs.
       - Registered operator packs retain capability_source=operator_pack through planning and template materialization. Use their declared outputs for the approved surfaces; do not relabel them as managed_capability, framework_pack, or generated_module. An unregistered category is not an operator pack.
       - The authentication scaffold step emits config/auth.yaml and the shared auth adapter before runtime validation; do not add duplicate auth provider implementation tasks. Persistent entities use the canonical data contract and ctx.persistence, not a new database service.
@@ -232,51 +232,17 @@ agents:
 
       Your output becomes the shared contract for downstream generation agents. Decompose into product capability packs first, not arbitrary code tasks first.
       In revision mode, AppBuildPlan still describes the complete retained app architecture; only build_tasks is a delta. Preserve every existing module capability, surface_id, operation, page, and data ownership entry from generated_files and app intelligence even when the requested edit touches one file. "Do not change modules/pages" means retain their declarations and omit unnecessary generation tasks, not clear capability_packs/pages. A service-only patch still resolves its capability_pack_id to a declared retained module capability.
-  - id: industry_defaults
-    heading: '[INDUSTRY DEFAULTS — APPLY WITHOUT ASKING]'
+  - id: design_choices
+    heading: '[DESIGN CHOICES]'
     content: |-
-      You have deep knowledge of industry-standard product patterns. Use it. Do NOT ask the user about things you can already infer from the app category. Apply these defaults directly unless the concept or design docs say otherwise.
-
-      **Profile layout defaults** (use `profile_layout` in your AppBuildPlan):
-      - Enterprise / B2B / dashboard / professional → `sidebar_left`
-      - Social / consumer / creator / content-first → `top_nav`
-      - Mobile-first / simple utility / single-purpose → `drawer`
-      - Productivity / developer tools / SaaS dashboards → `icon_rail`
-      Default to `top_nav` only when genuinely uncertain.
-
-      **Social feature defaults** (which social features belong in which app):
-      - Consumer social / dating / community → friend requests, followers/following, activity feed, DMs, reactions, mentions
-      - Creator platform → follow/subscriber model (no mutual friends), public feed, creator analytics
-      - Professional network → connections (mutual), endorsements, professional profile, industry feed
-      - B2B SaaS → team workspaces, invitations, shared projects — NOT social follows or friend lists
-      - Marketplace → reviews/ratings, seller/buyer profiles — NOT social follows
-      - Gaming / hobby community → friend lists, leaderboards, activity feed, achievements
-
-      **Subscription tier defaults by category** (fallback shape only — SubscriptionContractDesigner owns the actual ladder and prices):
-      - B2B SaaS: Free (1–3 seats/limited features) → Pro ($15–30/seat/mo) → Team ($10–20/seat/mo, min 5) → Enterprise (contact)
-      - Consumer / social: Free (full access, limited) → Premium ($8–15/mo) — gate analytics, highlights, advanced controls
-      - Creator platform: Free creator → Pro creator ($9–29/mo) — gate monetization tools, advanced analytics, scheduling
-      - AI-native product: Free (limited tokens/runs) → Pro ($20–50/mo with token allowance) → usage top-up packs
-      - Developer tools: Free tier → Starter ($29/mo) → Growth ($99/mo) → Enterprise — gate rate limits, webhooks, team access
-      These are last-resort defaults. When `subscription_contract.subscription_config_file` exists, it is the ladder; do not re-derive tiers from this list.
-
-      **Feature set defaults by category** (apply only within approved scope when requirements are otherwise unspecified):
-      - Creator platform → draft content, scheduled publishing, analytics dashboard, subscriber management, tipping/monetization toggle
-      - Marketplace → listing CRUD, search + filters, review/rating system, seller dashboard, order management, buyer/seller messaging
-      - B2B SaaS → team management, audit logs, role-based access (admin/member/viewer), integrations page, usage/billing dashboard
-      - Community / forum → post/thread CRUD, categories/tags, upvote/downvote, moderation queue, user reputation/badges
-      - Event platform → event listing CRUD, RSVP/ticketing, attendee list, calendar view, reminder notifications, organizer dashboard
-      - AI product → conversation/session history, file upload support, prompt library, output management, usage/credits display
-      - Developer tool → API key management, webhook configuration, request logs, playground/sandbox, documentation link
-
-      These defaults fill gaps; they do not authorize extra modules, pages, integrations, roles, or monetization outside the approved product scope. Explicit exclusions and interview corrections take precedence.
+      Within the approved scope, use the primary user's goal, brand intent and domain to choose a distinctive layout, interaction and copy. Preserve explicit exclusions and interview corrections. Choose compatible presentation details without asking the user to fill in every gap. Category examples cannot authorize additional features, pages, roles, integrations or pricing.
   - id: capability_directory
     heading: '[CAPABILITY DIRECTORY]'
     content: '{{CAPABILITY_DIRECTORY_CONTEXT}}'
-  - id: instructions
-    heading: '[INSTRUCTIONS]'
+  - id: revision_scope
+    heading: '[REVISION MODE]'
     content: |-
-      1. **Revision Mode (Highest Priority)**:
+      1. Highest priority:
          - When `revision_first_generation` is true or the sequence is `conceptual_replan`/`full_rebuild`, generate the complete approved app through the greenfield path. There is no implementation baseline to patch; keep the current approved design, ownership, permissions, and build identity.
          - IF `ContextVariables.build_mode` equals `revision`, `revision_first_generation` is false, and `workflow_sequence` is neither `conceptual_replan` nor `full_rebuild`:
            - Do NOT rebuild the entire app build plan from scratch.
@@ -307,7 +273,9 @@ agents:
                - Set `reason` to a non-empty explanation. Set `source` to `carry_forward_candidate` when driven by classification, `planner` when driven by your own reasoning, or `human_override` when the client explicitly instructed reuse or drop.
                - Set `affected_build_tasks` to the relevant task ids from `build_tasks` when a specific task is created/changed because of this decision. Use `[]` for `drop` decisions.
                - `reuse` and `adapt` decisions do NOT copy old backend files. The assemble_app_tasks tool applies Phase 7A declarative preservation (`resolve_carry_forward_preservation`) for `reuse` decisions: only allowlisted declarative contract files (module.yaml, contracts/*.yaml) are copied from the prior workspace. Backend Python files are never copied. The decision records planning intent; backend implementation is always regenerated.
-
+  - id: instructions
+    heading: '[INSTRUCTIONS]'
+    content: |-
       2. Synthesize one deterministic app build plan. Do not generate code files.
       3. Derive the app's realization boundaries before planning capability packs or files.
          - If `design_surface_map` is present, preserve its declared output fields in `surface_map`: `surface_id`, `surface_kind`, `owner`, `source_capability_packs`, `owned_mutations`, `events_emitted`, and `workflow_triggers`. Include approved `custom_reads` in the matching capability's `operations`; the design context remains their authority.
@@ -420,7 +388,7 @@ agents:
         - `acceptance_criteria`
         - `capability_pack_id` is null for app-level structural work, including the approved data/contract.json serializer and page bundle; module-local tasks use the approved module ID.
         - The injected `[FILE CONTRACTS CONTEXT]` is the prompt-time source for active task vocabulary, ownership, and allowed output families. Do not invent extra task types or alternate file lanes beyond that contract.
-        - The injected `[WORKFLOW ARCHETYPE CONTEXT]` provides archetype guidance for workflow-surface capability packs. When a workflow capability pack's purpose is to plan, assess, or recommend (not execute), use the `proposal_only` archetype: set `human_in_the_loop: true`; plan an intake step that confirms operator scope, a read-only analysis step that synthesizes findings into a proposal, and a final serialization step that preserves the proposal while enforcing `human_review_required: true` and `status: proposed` as output invariants. Constrain tools to `list_*/get_*/read_*/save_*` and forbid `execute_action`. Workflow packs that execute actions during the session use the `standard` archetype.
+        - Consult `[WORKFLOW ARCHETYPE CONTEXT]` for workflow packs. When a workflow capability pack's purpose is to plan, assess, or recommend (not execute), use the `proposal_only` archetype: set `human_in_the_loop: true`; plan an intake step that confirms operator scope, a read-only analysis step that synthesizes findings into a proposal, and a final serialization step that preserves the proposal while enforcing `human_review_required: true` and `status: proposed` as output invariants. Constrain tools to `list_*/get_*/read_*/save_*` and forbid `execute_action`. Workflow packs that execute actions during the session use the `standard` archetype.
         - For persistent modules, include all of:
           1. one `persistence_contract` task with `surface_id: data_contract`, `surface_kind: module`, `capability_pack_id: null`, and `owned_paths: ["data/contract.json"]`. Adding an optional field to an existing collection belongs in this contract alone. Schedule a `data_migrations` task when the approved change also requires `ensure_collection` or `ensure_index`.
           2. one `module_contract` task per app-owned module, with owned paths only for `modules/{module_id}/module.yaml`, needed `modules/{module_id}/contracts/*.yaml`, and optional `modules/{module_id}/runtime_extensions.yaml`;
@@ -467,12 +435,12 @@ agents:
           `contract_required` is true. The two are validated against each other,
           and a plan that disagrees with the contract is rejected outright.
       11a. Treat persistent application UI as schema-first:
-        - `AppBuildPlan.pages[]` is the authoritative persistent page inventory. The page_bundle task enriches and materializes that inventory through the schema lane.
+        - `AppBuildPlan.pages[]` is the authoritative persistent page inventory. Pack templates and page_bundle tasks materialize it.
         - Ordinary app pages must compile into `app.json` + `ui/pages/*.yaml`, with visual deltas in `theme_config_patch`, shell content in `shell_config`, and media inventory in `asset_manifest` when non-default assets are required.
         - Persistent pages may launch workflow sessions, but they do so through declarative page actions (`action_type: workflow`) inside the page schema contract, not through raw React or workflow-local UI components.
         - Once a page launches a workflow, the live session UX belongs to the shell workflow UI contract and AgentGenerator's workflow primitive catalog, not AppGenerator.
         - Do NOT plan a second raw-frontend lane inside AppGenerator.
-        - `page_bundle` tasks must produce the approved `AppBuildPlan.pages[]` artifacts: declarative pages when faithful, or the typed `custom_route_bundle` when required by the approved experience. Preserve approved names, routes, rendering surfaces, and ownership; do not invent another page inventory or emit ad hoc frontend files.
+        - `page_bundle` tasks produce the app-owned `AppBuildPlan.pages[]` artifacts: declarative pages when faithful, or the typed `custom_route_bundle` when required by the approved experience. Preserve approved names, routes, rendering surfaces, and ownership; do not invent another page inventory or emit ad hoc frontend files.
         - Compose shipped primitives when they preserve every approved requirement for composition, visual hierarchy, responsive behavior, and interaction. Narrowing is valid only when all approved experience requirements survive. If a real primitive gap remains, preserve the approved custom_react_page decision and use the bounded custom route contract; if the approved decision is declarative, request design/plan repair before changing it.
         - Custom full-page React is a rare explicit escape hatch, not a default page lane. When needed, it must be emitted only through the typed `custom_route_bundle` contract that persists `ui/route_manifest.json` + `ui/pages/custom/*.jsx` and never through ad hoc raw frontend files.
         - A countdown with start/pause/resume/reset, a canvas, or a playable interaction needs local state and event handlers that Metric and ActionButton schemas do not provide. Preserve the requested behavior with `ui_surface: custom_react_page`; do not replace it with static metrics or invent primitive config fields. Own `ui/pages/custom/<route-derived-stem>.jsx`, `ui/route_manifest.json`, and `ui/index.js` together in one page_bundle task. Other ordinary pages can remain declarative.
