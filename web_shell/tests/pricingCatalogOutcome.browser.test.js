@@ -126,6 +126,10 @@ async function fixturePage(browser, { width = 1280, height = 900, head = '', api
   page.on('pageerror', (error) => errors.push(error.message));
   await page.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
+    // Signup is a separate document. Loading the catalog here races the next pricing reset.
+    if (url.pathname === '/signup') {
+      return route.fulfill({ contentType: 'text/html', body: '<main><h1>Sign up</h1></main>' });
+    }
     if (url.pathname === '/fixture.js') return route.fulfill({ contentType: 'text/javascript', body: await bundle });
     if (url.pathname === '/fixture-real.js') return route.fulfill({ contentType: 'text/javascript', body: await realHookBundle });
     if (url.pathname === '/fixture.css') return route.fulfill({ contentType: 'text/css', body: await styles });
@@ -270,13 +274,20 @@ test('every control in the catalog answers, at desktop and phone widths', async 
   const browser = await openBrowser(t);
   for (const width of [1280, 375]) {
     const { page } = await fixturePage(browser, { width, height: 760 });
+    const destinations = [];
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame() && frame.url() !== `${origin}/pricing`) destinations.push(frame.url());
+    });
     const report = await assertEveryControlAnswers(page, { root: '#root', prepare: mountCatalog });
     const answers = Object.fromEntries(report.answered.map((item) => [item.name, item.answer]));
     assert.equal(answers['Choose Launch'], 'panel', width);
     assert.equal(answers['Choose Pro'], 'dialog', width);
     assert.equal(answers['Choose Team'], 'panel', width);
     assert.equal(answers['Choose Scale'], 'alert', width);
-    assert.equal(answers['Start free'], 'navigation', width);
+    // The initial Apps tab is reported as null. Keep both same-label answers in traversal order.
+    const starts = report.answered.filter(({ name }) => name === 'Start free');
+    assert.deepEqual(starts.map(({ tab, answer }) => [tab, answer]), [[null, 'navigation'], ['Extras', 'navigation']], width);
+    assert.deepEqual(destinations, [`${origin}/signup`, `${origin}/signup`], width);
     assert.equal(answers.Extras, 'tab', width);
     assert.equal(answers['View option'], 'status', width);
     assert.deepEqual(report.skipped.map(({ name, why }) => ({ name, why })), [{ name: 'Current plan', why: 'disabled: This is your current plan.' }]);
