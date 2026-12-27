@@ -987,6 +987,7 @@ function savedBuildBundle(versionId = 'ver-17') {
       integration_test_result: { passed: !pending, checks: [], failed_tests: [] },
     },
     review: {
+      artifact_version_id: versionId,
       lifecycle_status: 'draft', validation_status: pending ? 'pending' : 'passed', review_status: pending ? 'pending' : 'validated',
       can_accept: !pending, can_reject: true, can_promote: false, changed_file_count: 1,
       validation_blocker: pending ? 'Required runtime checks have not passed.' : null,
@@ -2735,6 +2736,38 @@ test('app build review route stays responsive across desktop and mobile widths',
   }
 });
 
+test('saved build review reloads only its own review and rejects permissions for another version', async ({ page }) => {
+  const reads = [];
+  const mutations = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && /\/api\/(workflows|artifacts|sandbox|studio\/build)/.test(request.url())) mutations.push(request.url());
+  });
+  await page.route('**/api/studio/build/artifacts/*/review?**', async route => {
+    const url = new URL(route.request().url());
+    reads.push([route.request().method(), url.pathname, url.searchParams.get('build_registry_id')]);
+    if (reads.length === 1) return route.fulfill({status:503, json:{detail:'Review unavailable.'}});
+    if (reads.length === 2) return route.fulfill({json:{review:savedBuildBundle('wrong-version').review}});
+    await route.fulfill({json:{review:{...savedBuildBundle().review, can_accept:false}}});
+  });
+  await page.goto(`/apps/${APP_ID}/activity`);
+  const panel = page.getByRole('region', { name: 'Artifact review' });
+  const reload = panel.getByRole('button', { name: 'Reload review', exact: true });
+  const request = page.getByLabel('App change request');
+  await expect(panel.getByRole('alert')).toHaveText('Review unavailable.');
+  await request.fill('Keep my unsent change');
+  await reload.click();
+  await expect(panel.getByRole('alert')).toHaveText('The requested artifact review was not returned.');
+  await expect(panel.getByText('Review this draft')).toHaveCount(0);
+  await reload.click();
+  await expect(panel.getByRole('button', { name: 'Reject artifact' })).toBeEnabled();
+  await expect(panel.getByRole('button', { name: 'Accept artifact' })).toHaveCount(0);
+  await expect(request).toHaveValue('Keep my unsent change');
+  await expect(reload).toHaveCount(0);
+  expect(reads).toEqual(Array(3).fill(['GET', '/api/studio/build/artifacts/ver-17/review', 'demo_campaign_revision']));
+  expect(mutations).toEqual([]);
+  await expectNoHorizontalOverflow(page);
+});
+
 test('saved sibling reviews show only the selected request and file changes', async ({ page }) => {
   const siblings = {
     'ver-16': { request: 'Rename the <title> to Reading queue.', path: 'title.txt', value: 'Reading queue' },
@@ -2892,7 +2925,7 @@ test('saved build review preserves candidate source through a failed selection a
   const nextRefinementGate = new Promise(resolve => { releaseNextRefinement = resolve; });
   const receipts = [];
   const candidateReview = {
-    ...savedBuildBundle().review, coding_summary: 'Candidate A2 review evidence',
+    ...savedBuildBundle('candidate-a2').review, coding_summary: 'Candidate A2 review evidence',
     can_accept: true, can_promote: false, lifecycle_status: 'draft',
   };
   const parentReview = { ...savedBuildBundle().review, can_accept: false, can_promote: true, lifecycle_status: 'current' };
