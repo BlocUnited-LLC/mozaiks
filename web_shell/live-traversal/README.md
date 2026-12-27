@@ -15,8 +15,18 @@ It drives an **already-running** stack; it starts nothing itself.
 npx playwright test --config=live-traversal/traversal.config.js
 ```
 
-The default remains the generation-only tool-lending journey. Set
-`MOZAIKS_TRAVERSAL_NOTES=1` to run the notes build, preview, and search
+The default remains the generation-only tool-lending journey. Its conversation
+(the idea, the ordered answers and the cycling anchors) is read from
+`scripts/journeys/tool-lending-library.json`. To run another reference prompt,
+set `MOZAIKS_TRAVERSAL_SCENARIO` to the absolute path of a scenario file, for
+example one of the other files in `scripts/journeys/` (see its
+[README](../../scripts/journeys/README.md)). `live-traversal/scenario.js` loads
+the file strictly: an unknown or missing key, a wrong `schema_version` or an
+empty list fails before the run starts. The `SCENARIO` diagnostic records which
+file a run used. `MOZAIKS_TRAVERSAL_SCENARIO` cannot be combined with the notes
+journey.
+
+Set `MOZAIKS_TRAVERSAL_NOTES=1` to run the notes build, preview, and search
 refinement journey instead, and set `MOZAIKS_TRAVERSAL_OUTPUT` to an absolute,
 not-yet-existing directory under the run's owned evidence directory. This keeps
 prior receipts intact. For a bounded run, pass an explicit Playwright
@@ -86,6 +96,8 @@ runs on 2026-12-04 reached `VALIDATED ARTIFACT` on the default model.
 - `PROVENANCE` — OSS SHA and branch, and the installed package path and version
   the probe's interpreter actually imports, so a result can be tied to the code
   that produced it
+- `SCENARIO` — the repo-relative path of the scenario file the run used, or the
+  inline notes journey
 - `CHAT` — every chat id this run drove; bundles and artifacts are attributed to these only
 - `GATE` — a gate it clicked, by `data-testid` handle or by label
 - `GATE_INERT` / `GATE_FORGIVEN` — a gate that changed nothing twice is skipped,

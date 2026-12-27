@@ -1,0 +1,24 @@
+{
+  "schema_version": "mozaiks.traversal_scenario.v1",
+  "idea": "A maintenance request tracker for a 40-unit apartment building. Tenants report a problem in their unit with a category (plumbing, electrical, heating, appliance, other), a description and an urgency; the building manager reviews new requests, schedules a visit date and assigns one of the building's technicians; the technician marks the request done with a short note; tenants follow the status of their own requests from open to scheduled to done.",
+  "answers": [
+    "Tenants sign in with email and only see their own requests. The building manager is one person. There are two technicians.",
+    "Start with tenants submitting requests and the manager scheduling and assigning them; a request moves open, then scheduled, then done.",
+    "Technicians see the requests assigned to them and can mark one done with a note; the manager can see every request and filter by status.",
+    "Free to use, no payments. No AI workflows: ordinary modules and pages cover it.",
+    "Light mode, calm slate blue #3B5B92 primary with a soft teal accent, clean sans serif, compact tables.",
+    "That matches the maintenance request tracker I described. Please proceed.",
+    "Yes: requests with category and urgency, manager scheduling and assignment, technician completion notes, tenant status tracking. Nothing beyond that for version one.",
+    "Correct, that is the whole scope. Please produce the concept blueprint for it.",
+    "Confirmed: a maintenance request tracker, no payments, no chat. Go ahead.",
+    "Yes, that is the app. Proceed to the next stage."
+  ],
+  "anchors": [
+    "Yes: a maintenance request tracker with requests, scheduling and assignment, completion notes and status tracking. Nothing more for version one.",
+    "Correct as described. Light mode, slate blue #3B5B92 with a soft teal accent, clean sans serif. Please continue.",
+    "Confirmed: no payments, no chat, no AI workflows. Ordinary modules and pages. Proceed.",
+    "That is the app. Go ahead with the next stage."
+  ],
+  "expected_money_flows": [],
+  "test_only": false
+}
