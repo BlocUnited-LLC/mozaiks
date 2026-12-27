@@ -1581,12 +1581,12 @@ async def _run_one_task(
             elif last_error:
                 display = rejected_output
                 if scope and display:
-                    # Undo only restored null defaults in the example shown on
+                    # Undo only restored defaults in the example shown on
                     # retry. Never erase a conflicting value or change evidence.
                     candidate = json.loads(display)
                     if isinstance(candidate, dict):
                         for key in registry[agent_name].model_fields.keys() - scope.response_model.model_fields.keys():
-                            if candidate.get(key) is None:
+                            if candidate.get(key) == ([] if key == scope.omitted_list else None):
                                 candidate.pop(key, None)
                         display = json.dumps(candidate, separators=(",", ":"))
                 if display is not None and workflow_name == "AppGenerator" and task.get("task_type") == "business_services":

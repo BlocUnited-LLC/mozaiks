@@ -484,6 +484,13 @@ def _build_file_contracts_body(
     for contract_name in target_contract_names:
         contract = task_contracts.get(contract_name)  # type: ignore[union-attr]
         if isinstance(contract, dict):
+            scope = getattr(agent, "worker_scope", None)
+            if contract_name == "page_bundle" and getattr(scope, "omitted_list", None) == "pages":
+                task = _context_get(agent.context_variables, "current_build_task", {})
+                required = [p for p in contract.get("required_outputs", []) if p != "ui/pages/*.yaml"]
+                required.extend(p for p in task["owned_paths"] if p.startswith("ui/"))
+                optional = [p for p in contract.get("optional_outputs", []) if p not in required and p != "ui/pages/custom/*.jsx"]
+                contract = {**contract, "required_outputs": required, "optional_outputs": optional}
             lines.append("")
             lines.append(_build_contract_block(contract_name, contract))
 

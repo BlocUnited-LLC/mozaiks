@@ -63,14 +63,190 @@ def _agent(sections):
     )
 
 
-def _page_assignment():
-    task = _task(PAGE, "page_bundle", ["ui/pages/customers.yaml"])
-    page = {"name": "Customers", "route": "/customers", "ui_surface": "declarative_page"}
+def _page_assignment(*, custom=False, extra=()):
+    paths = ["ui/route_manifest.json", "ui/index.js", "ui/pages/custom/deal_room.jsx"] if custom else ["ui/pages/customers.yaml"]
+    task = _task(PAGE, "page_bundle", [*paths, *extra])
+    page = (
+        {"name": "Deal room", "route": "/deal-room", "ui_surface": "custom_react_page"} if custom
+        else {"name": "Customers", "route": "/customers", "ui_surface": "declarative_page"}
+    )
     return task, {
+        "app_plan_ready": True,
         "task_run_mode": True, "build_mode": "initial", "current_build_task_id": task["task_id"],
         "current_build_task_type": task["task_type"], "current_task": deepcopy(task), "current_build_task": deepcopy(task),
         "app_build_plan": {"build_tasks": [deepcopy(task["current_build_task"])], "pages": [page]},
     }
+
+
+def _custom_output(canonical):
+    from tests.test_appgenerator_save_app_schema import _custom_route_bundle
+
+    bundle = _custom_route_bundle()
+    bundle["page_files"][0]["path"] = "ui/pages/custom/deal_room.jsx"
+    return canonical.model_validate({
+        "agent_message": "Generated the deal room.", "pages": [], "custom_route_bundle": bundle,
+    }).model_dump(mode="json")
+
+
+def test_reviewed_custom_plan_dispatch_uses_compact_schema(registry, sections, monkeypatch, tmp_path):
+    from tests.test_app_plan_review import _context, _plan, detach, review_app_build_plan
+    from tests.test_factory_pack_selection import _enable_managed
+
+    _enable_managed(tmp_path, monkeypatch)
+    plan = _plan()
+    plan["pages"][0]["ui_surface"] = "custom_react_page"
+    context = _context("custom_react_page")
+    assert review_app_build_plan(AppBuildPlan=plan, context_variables=context)["outcome"] == "ready"
+    base = detach(context.snapshot())
+    items = base["app_task_batch_items"]
+    task, = [row for row in items if row["task_type"] == "page_bundle"]
+    assert {"app.json", "ui/pages/custom/reports.jsx"} <= set(task["owned_paths"])
+    batch = task_batches.load_task_batches_config("AppGenerator", workflows_root=ROOT).batches[0]
+    ctx = task_batches._build_task_context(
+        task=task, batch=batch, all_task_items=items, base_context=base,
+        completed_task_outputs={}, current_batch_outputs={}, chat_id=None, app_id=None, user_id=None,
+    )
+    scope = app_worker_scope(_agent(sections[PAGE]), PAGE, registry[PAGE], task, ctx)
+    assert scope is not None and scope.omitted_list == "pages"
+
+
+def test_custom_scope_removes_only_declarative_output_and_preserves_design(registry, sections):
+    from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import (
+        _build_file_contracts_body,
+    )
+
+    task, ctx = _page_assignment(custom=True, extra=(
+        "app.json", "brand/theme_config.json", "config/journeys.json", "config/shell.json", "config/asset_manifest.json",
+    ))
+    canonical = registry[PAGE]
+    agent = _agent([*sections[PAGE], {"id": "studio_style", "content": "Keep the asymmetric timeline."}])
+    original = deepcopy(agent._mozaiks_prompt_sections)
+    scope = app_worker_scope(agent, PAGE, canonical, task, ctx)
+    assert scope is not None and scope.omitted_list == "pages"
+    assert "Keep the asymmetric timeline." in scope.system_message
+    assert "Omit the top-level pages" in scope.system_message and "moduleAction" in scope.system_message
+    assert "Generated the app manifest and Activity page" not in scope.system_message
+    assert agent._mozaiks_prompt_sections == original
+    contract = yaml.safe_load((ROOT.parent / "build_context/AppGenerator/file_contracts.yaml").read_text(encoding="utf-8"))
+    agent.name, agent.context_variables, agent.worker_scope = PAGE, ctx, scope
+    instructions = _build_file_contracts_body(agent, contract)
+    assert "ui/pages/custom/deal_room.jsx" in instructions and "ui/pages/*.yaml" not in instructions
+    agent.worker_scope = None
+    assert "ui/pages/*.yaml" in _build_file_contracts_body(agent, contract)
+
+    model = scope.response_model
+    assert app_worker_scope(agent, PAGE, canonical, task, ctx).response_model is model
+    native = get_provider_response_model(model)
+    prompted = response_schema_to_ag2(model, {"structured_output_mode": "prompted"})
+    for schema in (TypeAdapter(native).json_schema(), json.loads(prompted.system_prompt.split("```json\n")[1].split("\n```")[0])):
+        assert set(schema["properties"]) == set(canonical.model_fields) - {"pages"}
+        assert schema["additionalProperties"] is False
+        assert "AppPageSchema" not in schema["$defs"]
+        assert "pages" in schema["$defs"]["AppManifest"]["properties"]
+    for key, field in model.model_fields.items():
+        assert field.annotation == canonical.model_fields[key].annotation
+    compact = _custom_output(canonical)
+    compact.pop("pages")
+    with pytest.raises(ValidationError, match="pages"):
+        canonical.model_validate(compact)
+    for cls in (native, model):
+        cls.model_validate(compact)
+        for conflict in ([], None, [{"route": "/extra"}]):
+            with pytest.raises(ValidationError, match="pages"):
+                cls.model_validate({**compact, "pages": conflict})
+
+
+def test_custom_projection_requires_exact_plan_ownership(registry, sections, monkeypatch):
+    from factory_app.workflows.AppGenerator.tools import task_worker_scope
+
+    task, ctx = _page_assignment(custom=True)
+    agent = _agent(sections[PAGE])
+    plan = ctx["app_build_plan"]
+    page, = plan["pages"]
+    for override in (
+        {"app_plan_ready": False}, {"app_plan_ready": None},
+        {"build_mode": "revision"}, {"bundle_repair_target": PAGE}, {"revision_scope": "feature"},
+        {"current_build_task": {**task, "owned_paths": []}},
+        {"app_build_plan": {**plan, "pages": [page, {**page, "route": "/second"}]}},
+        {"app_build_plan": {**plan, "pages": [page, {**page, "route": "/other/deal-room"}]}},
+        {"app_build_plan": {**plan, "pages": [{**page, "ui_surface": "declarative_page"}]}},
+        {"app_build_plan": {**plan, "build_tasks": [task, {"task_id": "other", "owned_paths": ["ui/index.js"]}]}},
+    ):
+        assert app_worker_scope(agent, PAGE, registry[PAGE], task, {**ctx, **override}) is None
+    for extra in ("ui/pages/customers.yaml", "ui/index.js", "ui/pages/custom/extra.jsx", "unknown"):
+        other, context = _page_assignment(custom=True, extra=[extra])
+        assert app_worker_scope(agent, PAGE, registry[PAGE], other, context) is None
+    other, context = _page_assignment(custom=True, extra=["ui/pages/custom/extra.jsx"])
+    context["app_build_plan"]["pages"].append({**page, "name": "Extra", "route": "/extra"})
+    assert app_worker_scope(agent, PAGE, registry[PAGE], other, context).omitted_list == "pages"
+    supplied = _agent([{"id": "app_schema__example", "content": json.dumps({
+        **_custom_output(registry[PAGE]), "pages": [{"route": "/other"}],
+    })}])
+    assert app_worker_scope(supplied, PAGE, registry[PAGE], task, ctx) is None
+    for missing in task["owned_paths"]:
+        other, context = _page_assignment(custom=True)
+        for row in (other, other["current_build_task"], context["app_build_plan"]["build_tasks"][0]):
+            row["owned_paths"] = [path for path in row["owned_paths"] if path != missing]
+        context.update(current_task=other, current_build_task=other)
+        assert app_worker_scope(agent, PAGE, registry[PAGE], other, context) is None
+    monkeypatch.setattr(task_worker_scope, "pack_owned_output_paths", lambda _: {"ui/pages/custom/deal_room.jsx"})
+    assert app_worker_scope(agent, PAGE, registry[PAGE], task, ctx) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owns_manifest", [False, True])
+async def test_custom_projection_corrects_and_reopens_canonical_evidence_without_rewriting_jsx(registry, sections, owns_manifest):
+    from tests.test_appschema_scoped_manifest import _manifest
+
+    task, ctx = _page_assignment(custom=True, extra=["app.json"] if owns_manifest else [])
+    original = _custom_output(registry[PAGE])
+    items = [task]
+    if owns_manifest:
+        original["manifest"] = {**_manifest(), "custom_routes": ["deal-room"]}
+        sibling = batch_item_for_plan_task({
+            **task["current_build_task"], "task_id": "directory", "owned_paths": ["ui/pages/customers.yaml"],
+        })
+        items.append(sibling)
+        ctx["app_build_plan"]["pages"].append({"name": "customers", "route": "/customers", "ui_surface": "declarative_page"})
+        ctx["app_build_plan"]["build_tasks"].append(sibling["current_build_task"])
+    compact = {key: value for key, value in original.items() if key != "pages"}
+    agent = _agent(sections[PAGE])
+    agent.ask = AsyncMock(return_value=SimpleNamespace(body=json.dumps(original)))
+    twin = agent._mozaiks_correction_agent = SimpleNamespace(ask=AsyncMock(return_value=SimpleNamespace(body=json.dumps(compact))))
+    batch = task_batches.load_task_batches_config("AppGenerator", workflows_root=ROOT).batches[0]
+    args = dict(
+        workflow_name="AppGenerator", batch=batch, task=task, all_task_items=items,
+        base_context={"app_build_plan": ctx["app_build_plan"], "build_mode": "initial", "app_plan_ready": True,
+                      "build_timestamp": "2026-12-20T00:00:00Z"},
+        completed_task_outputs={}, current_batch_outputs={}, agents={PAGE: agent}, chat_id="scope", app_id="scope",
+        user_id="owner", semaphore=asyncio.Semaphore(1), fresh_agents_per_task=False,
+        agents_factory=None, context_authority_policy=None,
+    )
+    admitted = await task_batches._run_one_task(**args)
+    assert agent.ask.await_count == twin.ask.await_count == 1
+    assert agent.ask.await_args.kwargs["response_schema"] is twin.ask.await_args.kwargs["response_schema"]
+    assert admitted["_ag2_task_lifecycle"]["events"][-1]["result"] == original
+    expected = extract_code_file_map_from_payload(original, build_timestamp=args["base_context"]["build_timestamp"])
+    assert {f["filename"]: f["content"] for f in admitted["code_files"]} == expected
+    if owns_manifest:
+        assert admitted["manifest"]["pages"] == ["customers"]
+        assert "app.json" in expected and "ui/pages/customers.yaml" not in expected
+    assert expected["ui/pages/custom/deal_room.jsx"] == compact["custom_route_bundle"]["page_files"][0]["content"]
+
+    second = deepcopy(compact)
+    second["custom_route_bundle"]["page_files"][0]["content"] = expected["ui/pages/custom/deal_room.jsx"].replace(
+        "<h1", "<aside>Investment history</aside><h1",
+    )
+    agent.ask.return_value = SimpleNamespace(body=second)
+    rejected = {"attempts": 1, "error": "Check the assigned paths.", "rejected_output": deepcopy(original)}
+    recovered = await task_batches._run_one_task(**args, prior_failure=rejected, recovery_episode=True)
+    shown = agent.ask.await_args.args[0].split("[REJECTED TASK OUTPUT]")[-1].splitlines()[-1]
+    assert json.loads(shown) == compact
+    assert rejected["rejected_output"] == original and "pages" not in second
+    files = {f["filename"]: f["content"] for f in recovered["code_files"]}
+    assert files.keys() == expected.keys()
+    assert {key for key in files if files[key] != expected[key]} == {"ui/pages/custom/deal_room.jsx"}
+    assert files["ui/pages/custom/deal_room.jsx"] == second["custom_route_bundle"]["page_files"][0]["content"]
 
 
 def test_page_projection_keeps_primitives_and_app_owned_branding(registry, sections):
