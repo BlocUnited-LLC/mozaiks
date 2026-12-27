@@ -548,19 +548,6 @@ const ModernChatInterface = ({
     }
   };
 
-  const hasVisibleMessages = Array.isArray(messages) && messages.some((chat) => {
-    if (!chat || chat.metadata?.hideInTranscript) {
-      return false;
-    }
-    const isEmptyContent = !(chat.content && String(chat.content).trim().length);
-    const hasStructured = !!(chat.structuredOutput && typeof chat.structuredOutput === 'object');
-    const hasToolCall = !!chat.toolCall;
-    const hasAttachment = !!chat.attachment;
-    const hasTrace = Array.isArray(chat.trace) && chat.trace.length > 0;
-    const isSystem = chat.isTokenMessage || chat.isWarningMessage;
-    return !isEmptyContent || chat.isThinking || hasStructured || hasToolCall || hasAttachment || hasTrace || isSystem;
-  });
-
   // Historical tool output does not imply current activity. Interactive UI
   // requests and terminal events clear loading through the shared subscriber.
   const showTypingIndicator = !failedWorkflowRetry && loading;

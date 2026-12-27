@@ -283,8 +283,6 @@ function resolveBrandAsset(basePath, value) {
   return `${basePath}/${value}`;
 }
 
-const HEADER_ICON_FILE_RE = /\.(svg|png|jpe?g|gif|webp|ico)$/i;
-
 const LEGACY_FONT_PRESETS = {
   system: {
     family: 'system-ui',
@@ -478,13 +476,6 @@ function resolveThemeSurfaceTokens({ themeConfig = {}, primitives = {}, ui = {} 
     primitives: resolvedPrimitives,
     ui: resolvedUi,
   };
-}
-
-function resolveHeaderIconValue(basePath, value) {
-  if (!value || typeof value !== 'string') return value ?? null;
-  if (value.startsWith('/') || value.startsWith('http')) return value;
-  if (HEADER_ICON_FILE_RE.test(value)) return resolveBrandAsset(basePath, value);
-  return value;
 }
 
 function hslTripletToRgb(triplet) {
@@ -1195,49 +1186,10 @@ function buildFontStack(font, fallbackStack) {
   return [family, fallbacks].filter(Boolean).join(', ');
 }
 
-function summarizeFontConfig(font) {
-  if (!font) return null;
-  return {
-    family: font.family || null,
-    source: font.localFont ? 'local' : font.googleFont ? 'google' : 'system',
-    src: font.src || font.googleFont || null,
-    fallbacks: font.fallbacks || null,
-  };
-}
-
-function isFontAvailable(font) {
-  if (typeof document === 'undefined' || !document.fonts?.check || !font?.family) {
-    return null;
-  }
-
-  const rawFamily = String(font.family).trim().replace(/^['"]|['"]$/g, '');
-  if (!rawFamily) {
-    return null;
-  }
-
-  try {
-    return document.fonts.check(`16px "${rawFamily}"`) || document.fonts.check(`16px ${rawFamily}`);
-  } catch (_) {
-    return null;
-  }
-}
-
 function logThemeRuntimeDiagnostics(root, fonts, theme) {
   if (typeof window === 'undefined' || !root) {
     return;
   }
-
-  const readElementFont = (selector) => {
-    try {
-      const element = document.querySelector(selector);
-      if (!element) {
-        return null;
-      }
-      return window.getComputedStyle(element).fontFamily;
-    } catch (_) {
-      return null;
-    }
-  };
 
   const emitDiagnostics = (phase) => {
     try {

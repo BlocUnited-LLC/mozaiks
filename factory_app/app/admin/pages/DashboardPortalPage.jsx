@@ -83,14 +83,6 @@ function appStatusLabel(status) {
   return normalized === 'draft' ? 'Draft' : normalized.replace(/_/g, ' ')
 }
 
-function appStatusTone(status) {
-  const normalized = normalizeAppStatus(status)
-  if (['active', 'hosted'].includes(normalized)) return 'success'
-  if (['failed', 'needs_revision'].includes(normalized)) return 'destructive'
-  if (['review', 'configuring', 'deploying'].includes(normalized)) return 'warning'
-  return 'default'
-}
-
 function useDashboardPortal(scope, appId, pathname) {
   const [state, setState] = useState({
     loading: true,

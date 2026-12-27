@@ -6408,7 +6408,6 @@ const ChatPage = () => {
 
   const isChatPageSurface = isPrimaryChatRoute && !isInWidgetMode && !isViewMode;
   const showAskHistorySidebar = isChatPageSurface && !isMobileView && conversationMode === 'ask';
-  const showWorkflowHistorySidebar = false;
   const showMobileAskHistoryMenu = isChatPageSurface && isMobileView && conversationMode === 'ask';
   const showMobileWorkflowHistoryMenu = false;
   const showMobileHistoryMenu = showMobileAskHistoryMenu || showMobileWorkflowHistoryMenu;
