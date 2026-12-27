@@ -9,12 +9,12 @@ import { reactAlias } from './artifactPreviewFixture.js';
 const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = file => JSON.stringify(path.resolve(shell, '../chat-ui/src', file));
 
-async function chatBundle(configureApi) {
+async function chatBundle(configureApi, duringCommit = false) {
   const bundle = await build({
     stdin: { resolveDir: shell, loader: 'jsx', contents: `
       import React from 'react';
       import { createRoot } from 'react-dom/client';
-      import { BrowserRouter } from 'react-router-dom';
+      import { BrowserRouter, useLocation } from 'react-router-dom';
       import ChatPage from ${src('pages/ChatPage.js')};
       import ApprovalCard from ${src('core/ui/ApprovalCard.js')};
       import ShellUIToolRenderer from ${src('core/ui/ShellUIToolRenderer.js')};
@@ -29,7 +29,22 @@ async function chatBundle(configureApi) {
       window.refreshCatalog = () => catalog.fetchWorkflowConfigs();
       window.catalogDiscoverySettled = () => !catalog.fetchInProgress;
       const api = new WebSocketApiAdapter({baseUrl:location.origin, wsUrl:'ws://catalog.test', auth});
-      ${configureApi ? `(${configureApi})(api);` : ''}
+      let pendingReview;
+      function deliverReview() {
+        const deliver = pendingReview;
+        pendingReview = undefined;
+        deliver?.();
+      }
+      ${configureApi ? `(${configureApi})(api, ${duringCommit ? 'fn => { pendingReview = fn; }' : 'null'});` : ''}
+      function PlansRouteGate() {
+        const {search} = useLocation();
+        const gate = window.plansGate;
+        if (gate && new URLSearchParams(search).get('chat_id') === 'plans') {
+          gate.rendered.resolve();
+          throw gate.commit.promise;
+        }
+        return null;
+      }
       registerComponent('SubscriptionContractDesigner:SubscriptionContractReview', SubscriptionContractReview);
       createRoot(document.querySelector('main')).render(
         <BrowserRouter><NavigationProvider config={{appId:'sample', chat_startup_mode:'workflow', entry_point:'Study'}}>
@@ -37,7 +52,7 @@ async function chatBundle(configureApi) {
             uiToolRenderer={(event, onResponse) => event.component_type === 'SubscriptionContractReview'
               ? <ShellUIToolRenderer event={event} onResponse={onResponse}/>
               : <ApprovalCard payload={event.payload} onResponse={onResponse}/>}>
-            <ChatPage/>
+            ${duringCommit ? '<React.Profiler id="chat" onRender={deliverReview}><ChatPage/><PlansRouteGate/></React.Profiler>' : '<ChatPage/>'}
           </ChatUIProvider>
         </NavigationProvider></BrowserRouter>);
     ` },
@@ -54,6 +69,137 @@ async function chatBundle(configureApi) {
   });
   return bundle.outputFiles.find(file => file.path.endsWith('.js')).text;
 }
+
+test('a fresh Ask link keeps its workflow chat through late discovery and validation retry', async t => {
+  const script = await chatBundle();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const [failAt, name] of ['verified link', 'initial lookup failed', 'socket lookup failed'].entries()) {
+    await t.test(name, async t => {
+      const page = await browser.newPage();
+      let release;
+      const catalog = new Promise(resolve => { release = resolve; });
+      t.after(async () => { release(); await page.close(); });
+      const starts = [], sockets = [], entered = [], unexpected = [], lookups = [];
+      let recovered = false;
+      const switches = [];
+      let replay;
+      const boundary = reason => JSON.stringify({type:'chat.resume_boundary', data:{
+        chat_id:'saved-study', resume_context:{reason}, ag2_resume:{start_index:0,events:[{
+          role:'assistant', metadata:{tool_call:{
+            tool_name:'review', component_type:'ApprovalCard', tool_call_id:'pending-study', workflow_name:'Study',
+            display:'inline', awaiting_response:true, tool_call_completed:false, tool_call_status:'pending',
+            response_available:false, payload:{review_id:'study-v1',title:'Review the study'},
+          }},
+        }]},
+      }});
+      page.on('pageerror', error => unexpected.push(error.name));
+      await page.route('**/*', async route => {
+        const request = route.request();
+        const {pathname} = new URL(request.url());
+        if (request.isNavigationRequest()) {
+          return route.fulfill({contentType:'text/html', body:'<!doctype html><main></main>'});
+        }
+        if (pathname === '/api/workflows') {
+          await catalog;
+          return route.fulfill({json:{workflows:[{name:'Study', startup_mode:'AgentDriven'}]}});
+        }
+        if (pathname === '/api/session/state') {
+          return route.fulfill({json:{session_state:{current_chat_id:'saved-study',current_workflow_id:'Study'}}});
+        }
+        if (pathname === '/api/tool-call/respond') unexpected.push(pathname);
+        if (pathname === '/api/general_chats/transcript/sample/ask1') {
+          return route.fulfill({json:{chat_id:'ask1',messages:[]}});
+        }
+        if (pathname.startsWith('/api/chats/exists/')) {
+          lookups.push(pathname);
+          if (failAt && lookups.length >= failAt) {
+            if (!await page.evaluate(() => window.reconnectClicked === true)) return route.fulfill({status:503});
+            recovered = true;
+          }
+          return route.fulfill({json:{exists:pathname === '/api/chats/exists/sample/Study/saved-study'}});
+        }
+        if (request.method() === 'POST' && pathname.endsWith('/start')) starts.push(pathname);
+        return route.fulfill({json:{}});
+      });
+      await page.routeWebSocket('**/ws/**', socket => {
+        const url = new URL(socket.url());
+        sockets.push([url.pathname, url.searchParams.get('transport_purpose')]);
+        socket.onMessage(raw => {
+          const frame = JSON.parse(raw);
+          if (frame.type === 'chat.enter_general_mode') {
+            entered.push(frame.chat_id);
+            if (!failAt) socket.send(boundary('on_connect'));
+            socket.send(JSON.stringify({type:'chat.mode_changed', data:{mode:'general', general_chat_id:'ask1'}}));
+          }
+          if (!failAt && frame.type === 'chat.switch_workflow') {
+            switches.push([frame.chat_id, frame.replay_on_switch]);
+            socket.send(JSON.stringify({type:'chat.context_switched', data:{
+              app_id:'sample', from_chat_id:'saved-study', to_chat_id:frame.chat_id, workflow_name:'Study',
+            }}));
+            if (frame.replay_on_switch === true) replay = () => socket.send(boundary('client_resume'));
+            return;
+          }
+          if (['chat.switch_workflow', 'user.input.submit'].includes(frame.type)) unexpected.push(frame.type);
+        });
+        socket.send(JSON.stringify({type:'chat_meta', data:{
+          app_id:'sample', user_id:'owner', chat_id:'saved-study', workflow_name:'Study', chat_exists:true,
+        }}));
+      });
+      const link = 'http://catalog.test/chat/sample/Study?mode=ask&chat_id=saved-study';
+      await page.goto(link);
+      await page.addScriptTag({type:'module', content:script});
+      const toggle = page.locator('button[aria-label="Switch to Workflow"]:visible').first();
+      const composer = page.locator('form textarea:visible');
+      const send = page.getByRole('button', {name:'Send message', exact:true});
+      await expect(toggle).toBeDisabled();
+      assert.equal(page.url(), link);
+      const failed = failAt && page.waitForResponse(r => r.url().includes('/api/chats/exists/') && r.status() === 503);
+      release();
+      if (failAt) {
+        await (await failed).finished();
+        await expect(toggle).toBeDisabled();
+        await composer.fill('Unsent question');
+        await expect(send).toBeDisabled();
+        await composer.press('Enter');
+        await expect(composer).toHaveValue('Unsent question');
+        assert.deepEqual([starts, sockets, unexpected], [[], [], []]);
+        const reconnect = page.getByRole('button', {name:'Reconnect', exact:true});
+        await reconnect.evaluate(button => button.addEventListener('click', () => {
+          window.reconnectClicked = true;
+        }, {capture:true, once:true}));
+        await reconnect.click();
+      }
+      await expect.poll(() => unexpected[0] || starts[0] || entered).toEqual(['saved-study']);
+      await expect(toggle).toBeEnabled();
+      assert.equal(recovered, Boolean(failAt));
+      // Wait for the client to bind the General session before composing in that scope.
+      await expect.poll(() => page.evaluate(() => localStorage.getItem('mozaiks.active_general_chat_id'))).toBe('ask1');
+      await composer.fill('Ask about this study');
+      await expect(send).toBeEnabled();
+      assert.equal(page.url(), link);
+      assert.equal(lookups[0], '/api/chats/exists/sample/Study/saved-study');
+      assert.deepEqual(sockets, [['/ws/Study/sample/saved-study/owner', null]]);
+      assert.deepEqual([starts, unexpected, switches], [[], [], []]);
+      if (failAt) return;
+
+      const saved = page.getByRole('log').getByRole('region', {name:'Inactive saved review', exact:true});
+      await expect(page.getByTestId('approval-action-approve')).toHaveCount(0);
+      await toggle.click();
+      await expect.poll(() => switches).toEqual([['saved-study', true]]);
+      // The ACK alone cannot restore the card. Hold replay until URL synchronization.
+      await expect.poll(() => new URL(page.url()).searchParams.get('mode')).toBe('workflow');
+      await expect(saved).toHaveCount(0);
+      replay();
+      await expect(saved).toHaveCount(1);
+      await expect(saved.locator('div[inert] h2')).toHaveText('Review the study');
+      await expect(page.locator('[data-testid="approval-action-approve"]:not([inert] *)')).toHaveCount(0);
+      assert.equal(new URL(page.url()).searchParams.get('chat_id'), 'saved-study');
+      assert.deepEqual(sockets, [['/ws/Study/sample/saved-study/owner', null]]);
+      assert.deepEqual([starts, unexpected, switches], [[], [], [['saved-study', true]]]);
+    });
+  }
+});
 
 test('a saved workflow opens after catalog discovery recovers', async t => {
   const script = await chatBundle();
@@ -305,9 +451,36 @@ test('a live review arriving with the handshake stays actionable before the conn
 test('late chat metadata cannot replace a live review with its inactive copy', t =>
   reviewAfterSwitch(t, 'tool-first'));
 
-async function reviewAfterSwitch(t, burstOrder) {
+test('a live review received between the empty chat commit and its effects stays actionable', t =>
+  reviewAfterSwitch(t, 'during-commit'));
+
+test('the last plans socket waits for the journey route to commit after validation', t =>
+  reviewAfterSwitch(t, 'during-commit', true));
+
+async function reviewAfterSwitch(t, burstOrder, delayReturn = false) {
   const lateMeta = burstOrder === 'tool-first';
-  const script = await chatBundle(burstOrder && (api => {
+  const script = await chatBundle(burstOrder && ((api, atCommit) => {
+    // Let the target render but hold its commit until the chat lookup has returned.
+    window.holdPlansRoute = () => {
+      const gate = window.plansGate = {
+        rendered: Promise.withResolvers(), commit: Promise.withResolvers(), lookups: 0,
+      };
+      const get = api.get;
+      api.get = async (path, ...args) => {
+        const response = get.call(api, path, ...args);
+        if (path !== '/api/chats/exists/sample/SubscriptionContractDesigner/plans') return response;
+        gate.lookups++;
+        const result = await response;
+        await gate.rendered.promise;
+        gate.validated = result.exists;
+        return result;
+      };
+      gate.release = () => {
+        api.get = get;
+        window.plansGate = null;
+        gate.commit.resolve();
+      };
+    };
     // Deliver open, metadata and the first tool in wire order before React
     // commits the connected effect. Subsequent switches use normal delivery.
     const connect = api.createWebSocketConnection.bind(api);
@@ -323,12 +496,18 @@ async function reviewAfterSwitch(t, burstOrder) {
             pending.push(() => callbacks.onMessage(frame));
             return;
           }
+          // Deliver the real tool after the empty render, before its cache read.
+          const defer = atCommit && pending.length === 2;
           for (const deliver of pending.splice(0)) deliver();
+          if (defer) return atCommit(() => {
+            (window.commitReviewIds ??= []).push(frame.data.tool_call_id);
+            callbacks.onMessage(frame);
+          });
           callbacks.onMessage(frame);
         },
       }, workflow, chat, options);
     };
-  }));
+  }), burstOrder === 'during-commit');
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -372,10 +551,18 @@ async function reviewAfterSwitch(t, burstOrder) {
     }
     if (chat === 'interview' && sockets.length > 1) ask();
   });
-  const switchTo = async chat => {
+  const switchTo = async (chat, hold = false) => {
     const count = sockets.length;
+    if (hold) await page.evaluate(() => window.holdPlansRoute());
     emit('chat.context_switched', {from_chat_id:new URL(page.url()).searchParams.get('chat_id'),
       to_chat_id:chat, workflow_name:workflows[chat], app_id:'sample', journey_id:'build'});
+    if (hold) {
+      await expect.poll(() => page.evaluate(() => window.plansGate.validated)).toBe(true);
+      assert.equal(sockets.length, 5);
+      // Only the stale-chat guard may validate before commit, never the socket effect.
+      assert.equal(await page.evaluate(() => window.plansGate.lookups), 1);
+      await page.evaluate(() => window.plansGate.release());
+    }
     await expect.poll(() => sockets.length).toBe(count + 1);
     await expect.poll(() => new URL(page.url()).searchParams.get('chat_id')).toBe(chat);
   };
@@ -437,11 +624,18 @@ async function reviewAfterSwitch(t, burstOrder) {
   await page.getByRole('textbox').last().fill('Only my shift reminders.');
   await page.getByRole('button',{name:'Send message'}).last().click();
   await expect.poll(() => turns).toEqual([['interview','Only my shift reminders.']]);
-  await switchTo('plans');
+  await switchTo('plans', delayReturn);
   restore({...current,response_available:false});
   await expect(page.getByRole('region',{name:'Inactive saved review'})).toBeVisible();
   assert.ok(await confirm.evaluate(button => !!button.closest('[inert]')));
+  if (burstOrder === 'during-commit') {
+    assert.deepEqual(await page.evaluate(() => window.commitReviewIds), ['prior']);
+  }
   assert.deepEqual(responses.map(a => [a.event_id,a.response_data.action]), [['current','confirm']]);
+  assert.equal(sockets.length, 6);
+  assert.deepEqual(sockets.map(socket => new URL(socket.url()).pathname.split('/').at(-2)),
+    ['interview', 'plans', 'interview', 'plans', 'interview', 'plans']);
+  assert.deepEqual(turns, [['interview','Only my shift reminders.']]);
   assert.deepEqual(starts,[]);
   assert.deepEqual(errors,[]);
 }

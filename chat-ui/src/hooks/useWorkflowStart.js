@@ -159,5 +159,6 @@ export function useWorkflowStart() {
     [auth, config, navigate, user]
   );
 
-  return { startWorkflow, starting, error };
+  const clearError = useCallback(() => setError(null), []);
+  return { startWorkflow, starting, error, clearError };
 }

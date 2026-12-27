@@ -13,6 +13,21 @@ listed in `applies_to_workflows`, and prompt-heavy assets are only shown to
 agents listed in the asset projection `recipients`.
 
 This logic is separate from AppGenerator's internal capability planning labels.
+
+### Subscription assignment during design
+
+DesignDocs checks the verified contract for `subscription_write_path` before
+offering a pack to the selector. Only an enabled operator setting
+(`MONETIZATION_ENABLED`) permits one such writer. The selection tool checks
+the same rule before saving candidate pins. A stale or conflicting candidate
+at design save returns to bounded pack selection before owner review.
+
+Studio's **Build with monetization** choice can request a plan draft with
+the operator setting off. It grants no authority to add pricing pages,
+assign subscriptions or start checkout. A paid build still requires one
+eligible writer reviewed by the owner and a confirmed subscription contract.
+Enable the operator setting and repeat pack selection and review before
+building a paid app from a draft without a writer.
 Documented separately in
 [AppGenerator Capability Planning](../modules-systems/appgenerator-capability-planning.md).
 

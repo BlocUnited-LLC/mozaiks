@@ -1,0 +1,28 @@
+transition_rules:
+  - source_agent: OpenChatAgent
+    target_agent: user
+    transition_type: after_turn
+    transition_target: RevertToUserTarget
+  - source_agent: user
+    target_agent: ProjectFactsAgent
+    transition_type: after_turn
+    transition_target: AgentTarget
+  - source_agent: ProjectFactsAgent
+    target_agent: AdvisorAgent
+    transition_type: condition
+    condition_type: context_equals
+    condition_key: project_verified
+    condition_value: true
+    transition_target: AgentTarget
+  - source_agent: ProjectFactsAgent
+    target_agent: UnavailableAgent
+    transition_type: after_turn
+    transition_target: AgentTarget
+  - source_agent: AdvisorAgent
+    target_agent: user
+    transition_type: after_turn
+    transition_target: RevertToUserTarget
+  - source_agent: UnavailableAgent
+    target_agent: user
+    transition_type: after_turn
+    transition_target: RevertToUserTarget

@@ -49,6 +49,7 @@ import {
  * - On next page load the widget resumes the same general chat via chat.enter_general_mode
  */
 const PersistentChatWidget = ({
+  suppressed = false,
   workflowName,
   pageContext = null,
   pagePath = null,
@@ -66,13 +67,14 @@ const PersistentChatWidget = ({
     setAskMessages,
     unreadChatCount,
     setUnreadChatCount,
-    isChatOverlayOpen: isExpanded,
+    isChatOverlayOpen,
     setIsChatOverlayOpen: setIsExpanded,
     api,
     auth,
     user,
     config,
   } = useChatUI();
+  const isExpanded = isChatOverlayOpen && !suppressed;
   const navigate = useNavigate();
 
   const [wsEnabled, setWsEnabled] = useState(false);
@@ -233,13 +235,13 @@ const PersistentChatWidget = ({
     const pending = pendingWidgetSendsRef.current.filter(message => message.generalChatId === gid);
     pendingWidgetSendsRef.current = pendingWidgetSendsRef.current.filter(message => message.generalChatId !== gid);
     pending.forEach((message) => {
-      const sent = wsSend(message.text);
+      const sent = message.send(message.text);
       if (!sent) {
         pendingWidgetSendsRef.current.push(message);
       }
     });
     setPendingSendCount(pendingWidgetSendsRef.current.length);
-  }, [generalModeReady, getQueueScope, wsSend, wsStatus]);
+  }, [generalModeReady, getQueueScope, wsStatus]);
 
   // Every in-progress workflow session this user owns. The widget is ask-only,
   // so this list is the user's route back into any build they have running —
@@ -298,6 +300,7 @@ const PersistentChatWidget = ({
 
   // Programmatic support navigation (e.g. EscalationCard on other pages)
   useEffect(() => {
+    if (suppressed) return;
     const handler = () => {
       supportTrace('open_support:event', {
         source: 'window_event',
@@ -309,7 +312,7 @@ const PersistentChatWidget = ({
     };
     window.addEventListener('mozaiks:open_support', handler);
     return () => window.removeEventListener('mozaiks:open_support', handler);
-  }, [activeGeneralChatId, navigate, resolvedAppId]);
+  }, [activeGeneralChatId, navigate, resolvedAppId, suppressed]);
 
   const handleSendMessage = (message) => {
     const text = message && typeof message === 'object' ? message.content : message;
@@ -370,18 +373,12 @@ const PersistentChatWidget = ({
 
     // Send via the widget's own WS; queue if the user submits before connect finishes.
     setStatusUsage(current => resetChatStatusRun(current, { mode: 'ask', chatId: activeGeneralChatId }));
-    if (wsStatus === 'connected' && generalModeReady) {
-      const sent = wsSend(text);
-      if (!sent) {
-        pendingWidgetSendsRef.current.push({ id, text, optimistic, generalChatId: getQueueScope() });
-        setPendingSendCount(pendingWidgetSendsRef.current.length);
-        setWsEnabled(true);
-      }
-    } else {
-      pendingWidgetSendsRef.current.push({ id, text, optimistic, generalChatId: getQueueScope() });
-      setPendingSendCount(pendingWidgetSendsRef.current.length);
-      setWsEnabled(true);
-    }
+    if (wsStatus === 'connected' && generalModeReady && wsSend(text)) return;
+    // Keep the originating page context. The sender still checks the live
+    // connection and identity when this conversation's history is ready.
+    pendingWidgetSendsRef.current.push({ id, text, optimistic, generalChatId: getQueueScope(), send: wsSend });
+    setPendingSendCount(pendingWidgetSendsRef.current.length);
+    setWsEnabled(true);
   };
 
   // Start a fresh ask conversation
@@ -602,6 +599,8 @@ const PersistentChatWidget = ({
     }
     setSupportLoading(false);
   }, [createSupportRequest, openSupportThread, supportMessage, supportLoading]);
+
+  if (suppressed) return null;
 
   // ─── Minimized state ────────────────────────────────────────────────────────
   if (!isExpanded) {

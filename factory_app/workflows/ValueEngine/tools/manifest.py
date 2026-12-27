@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 from factory_app.app.modules.app_registry.backend.policy import is_generic_app_name
 from factory_app.app.modules.app_registry.backend.service import AppRegistryService
+from factory_app.workflows._shared.benchmarks import BenchmarkSpec
 from factory_app.workflows._shared.platform.build_target import require_build_binding
 from factory_app.workflows.ValueEngine.tools.opportunity_review import (
     validated_market_evidence,
@@ -47,12 +48,15 @@ class ConceptReviewResponse(BaseModel):
     approved: StrictBool
     review_id: StrictStr
     rationale: StrictStr = Field(default="", max_length=4000)
+    benchmark: BenchmarkSpec | None = None
 
     @model_validator(mode="after")
     def validate_feedback(self) -> "ConceptReviewResponse":
         self.rationale = self.rationale.strip()
         if self.action == "request_changes" and not self.rationale:
             raise ValueError("Requested changes require feedback")
+        if self.benchmark is not None and self.action != "approve":
+            raise ValueError("Only an approval can set a benchmark")
         return self
 
 
@@ -119,6 +123,7 @@ def _concept_record_to_manifest(doc: dict[str, Any], app_id: str) -> dict[str, A
         "comparison": blueprint.get("comparison"),
         "opportunity_review": blueprint.get("opportunity_review"),
         "market_evidence": blueprint.get("market_evidence"),
+        **({"benchmark": blueprint["benchmark"]} if "benchmark" in blueprint else {}),
         "validation_plan": blueprint.get("validation_plan"),
         "api_endpoints": api_endpoints,
         "capability_pack_hints": list(doc.get("capability_pack_hints") or blueprint.get("capability_pack_hints") or []),
@@ -169,6 +174,8 @@ async def save_value_manifest(
             "error": "ConceptBlueprint.app_name must be a specific product name before the app registry can be named.",
         }
     value_proposition = structured_output.get("value_proposition", "")
+    if "benchmark" in structured_output:
+        return {"success": False, "outcome": "blocked", "error": "Only the owner can approve a benchmark"}
     # The proposal cannot invent a prior review. Older sessions can still
     # finish their original approval without a new research turn.
     opportunity = context_variables.get("opportunity_review")
@@ -334,14 +341,16 @@ async def save_value_manifest(
         if response.review_id != review_id or response.approved is not (response.action == "approve"):
             return {"success": False, "outcome": "blocked", "error": "Concept review does not match this draft"}
         outcome = {"approve": "approved", "request_changes": "changes_requested", "cancel": "cancelled"}[response.action]
+        benchmark = response.benchmark.model_dump(mode="json", exclude_none=True) if response.benchmark else None
         if not await store.finish_concept_review(
             app_id=str(app_id), review_id=review_id, status=outcome,
-            reviewed_by=str(user_id), feedback=response.rationale,
+            reviewed_by=str(user_id), feedback=response.rationale, benchmark=benchmark,
         ):
             return {"success": False, "outcome": "blocked", "error": "Concept draft is no longer awaiting this review"}
         reviewed_manifest = {
             **manifest, "status": outcome, "review_feedback": response.rationale,
             "approved_scope": core_features if outcome == "approved" else [],
+            **({"benchmark": benchmark} if benchmark else {}),
         }
         await persist_summary_artifact(
             app_id=str(app_id), artifact_kind="concept", artifact_key="concept", summary_payload=reviewed_manifest,

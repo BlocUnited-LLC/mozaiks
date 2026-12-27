@@ -323,14 +323,24 @@ and review. If browser storage is disabled, drafts stay in memory.
 
 Opening this tab only reads saved records. An unfinished session can be
 resumed through the same server-checked action as Project. Before the first
-concept, an owned app draft with a description offers **Start Value Engine**.
-The panel reads `/api/studio/apps/{dashboard_app_id}/value-engine/idea`.
+concept, a linked, eligible draft offers **Start Value Engine** even when
+the owner has not written a brief. The panel reads
+`/api/studio/apps/{dashboard_app_id}/value-engine/idea`. An authorized draft
+with an empty description opens with “What would you like to build?” A null
+response means the draft is ineligible. A failed lookup offers a retry.
 The standard manual workflow trigger sends the selected dashboard, build
-registry and draft revision. Studio rechecks ownership, uses the saved
-description as the interview brief, and applies the normal model policy.
-Reopening the same draft returns the bound conversation. Another active
-workflow, a changed description, or an unverified saved concept cannot
-start a replacement interview. Project remains available for empty drafts.
+registry and draft revision. Studio rechecks ownership and applies the normal
+model policy. Only a saved brief can carry optional peer notes into the first
+turn. **Resume Value Engine** returns to the same conversation. An import,
+another active workflow, a changed description, or an unverified saved
+concept cannot start a replacement interview. Project remains available
+for empty drafts.
+
+Expand **SWOT analysis** in the tab for four questions about the idea.
+Once a comparison is saved, the selected concept supplies a proposed
+strength, an assumption that could fail, a possible unmet need and the
+existing alternative people might prefer. Missing details remain questions.
+This view makes no research call and records no observation or approval.
 
 ### Host Sections
 

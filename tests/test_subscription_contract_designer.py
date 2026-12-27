@@ -680,11 +680,12 @@ async def test_save_subscription_contract_blocks_downstream_context_when_review_
     result = await module.save_subscription_contract(context)
 
     assert result["success"] is False
-    assert result["review_status"] == "changes_requested"
+    assert result["review_status"] == "review_changes"
+    assert "error" not in result
     assert result["requested_changes"] == "Make the free plan access-only."
     assert context["subscription_contract"] is None
     assert context["subscription_contract_files"] == []
-    assert context["subscription_contract_review_status"] == "changes_requested"
+    assert context["subscription_contract_review_status"] == "review_changes"
 
 
 @pytest.mark.parametrize(
@@ -731,28 +732,20 @@ async def test_priced_contract_cannot_be_saved_without_owner_review(monkeypatch)
     persist.assert_not_awaited()
 
 
-def test_transition_graph_routes_changes_requested_back_to_designer() -> None:
-    """The HITL revision loop must exist: changes_requested re-enters the designer."""
+def test_transition_graph_routes_owner_edits_and_repairs_back_to_designer() -> None:
     graph = _read_yaml(SUBSCRIPTION_WORKFLOW / "transition_graph.yaml")
     rules = graph["transition_rules"]
 
-    loop_back = next(
-        (
-            rule
-            for rule in rules
-            if rule["source_agent"] == "ContractDesignerAgent"
-            and rule["target_agent"] == "ContractDesignerAgent"
-        ),
-        None,
-    )
-    assert loop_back is not None, (
-        "SubscriptionContractDesigner must loop back to the designer on "
-        "changes_requested instead of terminating without an approved contract"
-    )
-    assert loop_back["transition_type"] == "condition"
-    assert loop_back["condition_type"] == "context_equals"
-    assert loop_back["condition_value"] == "changes_requested"
-    assert loop_back["condition_key"] == "subscription_contract_review_status"
+    loop_back = {
+        rule["condition_value"]
+        for rule in rules
+        if rule["source_agent"] == rule["target_agent"] == "ContractDesignerAgent"
+        and rule["transition_type"] == "condition"
+        and rule["condition_type"] == "context_equals"
+        and rule["condition_key"] == "subscription_contract_review_status"
+        and rule["transition_target"] == "AgentTarget"
+    }
+    assert loop_back == {"changes_requested", "review_changes"}
 
     terminate = [
         rule
@@ -817,7 +810,8 @@ def _generator_agent_stub(name: str, context: dict) -> SimpleNamespace:
     return agent
 
 
-def test_inject_subscription_contract_context_raises_on_unapproved_changes_requested() -> None:
+@pytest.mark.parametrize("review_status", ["changes_requested", "review_changes"])
+def test_inject_subscription_contract_context_raises_on_unapproved_changes_requested(review_status) -> None:
     from factory_app.workflows._shared.subscription_contract_context import (
         inject_subscription_contract_context,
     )
@@ -826,7 +820,7 @@ def test_inject_subscription_contract_context_raises_on_unapproved_changes_reque
         "AppPlanAgent",
         {
             "subscription_contract": None,
-            "subscription_contract_review_status": "changes_requested",
+            "subscription_contract_review_status": review_status,
         },
     )
 
@@ -1413,7 +1407,8 @@ async def test_no_contract_keeps_review_without_exact_autonomous_mode(monkeypatc
         {"coding_participation": mode}, blueprint=None, monetization_enabled=False, output=_no_contract_output(),
     )
     result = await module.save_subscription_contract(context)
-    assert result["review_status"] == "changes_requested"
+    assert result["review_status"] == "review_changes"
+    assert "error" not in result
     ui.assert_awaited_once()
     persist.assert_not_awaited()
 
@@ -1489,6 +1484,101 @@ async def test_the_refusal_survives_outcome_validation_and_permits_a_retry(monke
     assert result["review_status"] == "changes_requested"
     assert context.get(spec.context_key) == "changes_requested"
     assert context.get(spec.attempts_key) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prior_failures", [0, 1, 2])
+async def test_owner_edits_preserve_the_remaining_contract_repair_budget(monkeypatch, prior_failures):
+    from factory_app.workflows.SubscriptionContractDesigner.tools import (
+        save_subscription_contract as module,
+    )
+    from mozaiksai.core.workflow.context.structured_output_overlay import StructuredOutputOverlay
+    from mozaiksai.core.workflow.validation.tool_outcomes import wrap_tool_outcome
+
+    review = AsyncMock()
+    persist = AsyncMock()
+    monkeypatch.setattr(module, "use_ui_tool", review)
+    monkeypatch.setattr(module, "persist_summary_artifact", persist)
+    spec = _review_outcome_spec()
+    assert spec.max_attempts == 3
+    assert spec.retry_without_attempt == ["review_changes"]
+    save = wrap_tool_outcome(module.save_subscription_contract, spec)
+    output = _sample_contract()
+    context = _live_designer_context(blueprint=_monetized_blueprint(), monetization_enabled=True, output=output)
+    malformed = StructuredOutputOverlay(context._base, {**output, "subscription_config_file": "invalid"})
+
+    for attempt in range(1, prior_failures + 1):
+        assert (await save(context_variables=malformed))["review_status"] == "changes_requested"
+        assert context.get(spec.attempts_key) == attempt
+
+    for label in ("Plus", "Studio"):
+        feedback = f"Change just the paid plan label to {label}."
+        review.return_value = {"action": "request_changes", "approved": False, "requested_changes": feedback}
+        result = await save(context_variables=StructuredOutputOverlay(context._base, output))
+        assert result["review_status"] == context.get(spec.context_key) == "review_changes"
+        assert "error" not in result and "outcome_error" not in result
+        assert context.get(spec.attempts_key) == prior_failures
+        assert not context.get("subscription_contract_failure_feedback")
+        assert context.get("subscription_contract_review_response")["requested_changes"] == feedback
+        assert context.get("subscription_contract") is None
+        assert not context.get("subscription_contract_files")
+        output["subscription_config_file"]["plans"][1]["label"] = label
+
+    for attempt in range(prior_failures + 1, 4):
+        result = await save(context_variables=malformed)
+        assert result["review_status"] == ("blocked" if attempt == 3 else "changes_requested")
+        assert "subscription_config_file must be an object" in result["error"]
+        response = context.get("subscription_contract_review_response")
+        assert response["source"] == "contract_validation"
+        assert response["owner_requested_changes"] == "Change just the paid plan label to Studio."
+        assert context.get("subscription_contract_failure_feedback") == "The plan draft failed subscription contract validation."
+        assert context.get(spec.attempts_key) == attempt
+    assert result["outcome_error"] == "attempts_exhausted"
+    assert (await save(context_variables=context))["outcome_error"] == "attempts_exhausted"
+    assert review.await_count == 2
+    persist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_guided_price_and_rename_reach_a_fresh_review_after_an_invalid_draft(monkeypatch):
+    from factory_app.workflows.SubscriptionContractDesigner.tools import (
+        save_subscription_contract as module,
+    )
+    from mozaiksai.core.workflow.context.structured_output_overlay import StructuredOutputOverlay
+    from mozaiksai.core.workflow.validation.tool_outcomes import wrap_tool_outcome
+
+    output = _sample_contract()
+    context = _live_designer_context_with(
+        {"coding_participation": "guided", "builder_options": {"monetization": {"enabled": True}}},
+        blueprint=None, monetization_enabled=False, output=output,
+    )
+    spec = _review_outcome_spec()
+    save = wrap_tool_outcome(module.save_subscription_contract, spec)
+    review = AsyncMock(side_effect=[
+        {"action": "request_changes", "approved": False, "requested_changes": text}
+        for text in ("Set Pro to $17/month.", "Rename Pro to Studio only.", "Keep this as a draft.")
+    ])
+    persist = AsyncMock()
+    monkeypatch.setattr(module, "use_ui_tool", review)
+    monkeypatch.setattr(module, "persist_summary_artifact", persist)
+
+    invalid = StructuredOutputOverlay(context._base, {**output, "subscription_config_file": "invalid"})
+    assert (await save(context_variables=invalid))["review_status"] == "changes_requested"
+    assert (await save(context_variables=context))["review_status"] == "review_changes"
+    paid = output["subscription_config_file"]["plans"][1]
+    paid["price"] = {"amount_cents": 1700, "currency": "usd", "interval": "month"}
+    for label in ("Pro", "Studio"):
+        paid["label"] = label
+        result = await save(context_variables=StructuredOutputOverlay(context._base, output))
+        assert result["review_status"] == "review_changes"
+        assert context.get(spec.attempts_key) == 1
+    assert review.await_count == 3
+    before, after = [yaml.safe_load(call.args[1]["yaml_preview"]) for call in review.await_args_list[-2:]]
+    assert before["plans"][1]["label"] == "Pro"
+    assert before["plans"][1]["price"]["amount_cents"] == 1700
+    before["plans"][1]["label"] = "Studio"
+    assert before == after
+    persist.assert_not_awaited()
 
 
 @pytest.mark.asyncio

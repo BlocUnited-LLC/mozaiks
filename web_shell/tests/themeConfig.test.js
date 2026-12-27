@@ -330,7 +330,10 @@ test('app-owned local heading does not insert a hosted stylesheet', async t => {
   const h = await fontApplicationFixture(t);
   assert.equal(h.theme.fonts.heading.localFont, true);
   await h.apply();
-  assert.ok(h.local().length > 0, 'declared local font must be registered');
+  assert.ok(h.local().some(node =>
+    node.textContent.includes('font-family: Oxanium;') &&
+    node.textContent.includes('url("/fonts/Oxanium-VariableFont_wght.ttf")')
+  ), 'the Oxanium heading must use its declared local asset');
   assert.equal(h.hosted().length, 0);
   await h.apply();
   assert.equal(h.hosted().length, 0);

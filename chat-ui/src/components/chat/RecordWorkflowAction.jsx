@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { authFetch } from '../../adapters/api';
 import { useChatUI } from '../../context/ChatUIContext';
 import { Button } from '../../ui/primitives/Button';
@@ -11,9 +11,144 @@ async function digest(text) {
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
+function useRecordIdentity() {
+  const { user, config, loading } = useChatUI();
+  const appId = config?.chat?.defaultAppId || user?.app_id || config?.appId;
+  const userId = user?.id || user?.user_id || user?.sub || 'anonymous';
+  return { appId, userId, loading };
+}
+
+function savedKey(record, field) {
+  const value = record && field && Object.hasOwn(record, field) ? record[field] : null;
+  return Number.isFinite(value) || (typeof value === 'string' && value.trim()) ? value : null;
+}
+
+// A list refresh can return the same JSON record with fresh references and
+// reordered keys. Compare every field so edits to the same ID still propagate.
+function sameRecord(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameRecord(a[key], b[key]));
+}
+
+// Consume the refresh marker once per document, including when the record
+// disappeared or the next navigation was to a different page.
+const OPEN_ANSWER = 'mozaiks:open-answer';
+function takeOpenAnswer() {
+  try {
+    const key = sessionStorage.getItem(OPEN_ANSWER);
+    sessionStorage.removeItem(OPEN_ANSWER);
+    return performance.getEntriesByType('navigation')[0]?.type === 'reload' ? key : null;
+  } catch {
+    return null;
+  }
+}
+let pendingAnswer = takeOpenAnswer();
+
+// Only reselect a row returned by this page's authorized list. Neither the
+// record nor its primary key is a storage value or an input to a new request.
+export function useRecordSelection(rows, recordKeyField, collection) {
+  const { appId, userId, loading } = useRecordIdentity();
+  const scope = !loading && appId && collection && recordKeyField
+    ? JSON.stringify([appId, userId, location.pathname, collection, recordKeyField]) : null;
+  const [choice, setChoice] = useState(null);
+  const initialList = useRef(null);
+  const current = choice?.scope === scope ? choice : null;
+  if (choice && !current) setChoice(null);
+
+  // Reconcile auto-restored details on subsequent list reads. Keep the same
+  // object on identical JSON responses so a selection-dependent load settles.
+  if (current?.restored && current.row) {
+    const id = savedKey(current.row, recordKeyField);
+    const matches = rows?.filter(row => savedKey(row, recordKeyField) === id);
+    const fresh = matches?.length === 1 ? matches[0] : null;
+    if (!sameRecord(fresh, current.row)) {
+      setChoice({ scope, row: fresh, restored: true });
+    }
+  }
+
+  const select = useCallback(next => {
+    // A page effect can default to rows[0] in the same commit that starts
+    // restoration. A click in a later event, even on that row, is explicit.
+    const list = initialList.current;
+    if (next && list?.acceptDefault && list.scope === scope && next === list.first) {
+      list.defaultFirst = true;
+      return;
+    }
+    setChoice(last => {
+      const row = last?.scope === scope ? last.row : null;
+      const selected = typeof next === 'function' ? next(row) : next;
+      // Preserve both reference and restoration state on a list echo. A
+      // clear must still cancel a pending lookup even before a row arrives.
+      if (row && sameRecord(row, selected)) return last;
+      return { scope, row: selected };
+    });
+  }, [scope]);
+
+  useEffect(() => {
+    if (!scope || current || !rows?.length) {
+      initialList.current = null;
+      return;
+    }
+    const previous = initialList.current;
+    const first = rows[0];
+    const firstId = savedKey(first, recordKeyField);
+    // The list may be read again without changing the page's first-ID
+    // dependency. Carry only the intent, never a row from an earlier read.
+    const list = {
+      scope, first, acceptDefault: true,
+      defaultFirst: previous?.scope === scope && previous.defaultFirst &&
+        firstId !== null && firstId === savedKey(previous.first, recordKeyField),
+    };
+    initialList.current = list;
+    queueMicrotask(() => { list.acceptDefault = false; });
+    let active = true;
+    async function restore() {
+      const key = 'mozaiks:selection:' + await digest(scope);
+      const saved = sessionStorage.getItem(key);
+      if (!saved || !active) return;
+      const matches = await Promise.all(rows.map(async row => {
+        const id = savedKey(row, recordKeyField);
+        return id !== null && await digest(JSON.stringify([scope, id])) === saved ? row : null;
+      }));
+      const found = matches.filter(Boolean);
+      return found.length === 1 ? found[0] : null;
+    }
+    restore().catch(() => null).then(restored => {
+      if (!active) return;
+      initialList.current = null;
+      const row = restored || (list.defaultFirst && first);
+      if (!row) return;
+      // A manual selection or explicit clear wins over an in-flight lookup.
+      setChoice(last => last?.scope === scope ? last : { scope, row, restored: Boolean(restored) });
+    });
+    return () => { active = false; };
+  }, [scope, current, rows, recordKeyField]);
+
+  useEffect(() => {
+    if (!scope || !current || current.restored) return;
+    pendingAnswer = null;
+    let active = true;
+    async function persist() {
+      const id = savedKey(current.row, recordKeyField);
+      const [key, value] = await Promise.all([
+        digest(scope), id === null ? null : digest(JSON.stringify([scope, id])),
+      ]);
+      if (!active) return;
+      if (value) sessionStorage.setItem('mozaiks:selection:' + key, value);
+      else sessionStorage.removeItem('mozaiks:selection:' + key);
+    }
+    persist().catch(() => {}); // A blocked write must leave selection usable.
+    return () => { active = false; };
+  }, [scope, current, recordKeyField]);
+
+  return [current?.row ?? null, select];
+}
+
 // Keep the record and the answer out of browser storage. Only the owning
 // session can ask the server to read back this exact completed reply.
-function useAnswerReference(scope) {
+function useAnswerReference(scope, setView) {
   const [reference, setReference] = useState(null);
   useEffect(() => {
     if (!scope) return;
@@ -23,7 +158,8 @@ function useAnswerReference(scope) {
         const key = 'mozaiks:answer:' + await digest(scope);
         const saved = JSON.parse(sessionStorage.getItem(key));
         if (active && typeof saved?.chatId === 'string' && /^[a-f0-9]{64}$/.test(saved.hash)) {
-          setReference(saved);
+          setReference({ ...saved, key });
+          if (pendingAnswer === key) setView(view => view ?? 'previous');
         }
       } catch {
         // Restricted storage must not prevent a fresh workflow.
@@ -31,7 +167,7 @@ function useAnswerReference(scope) {
     }
     restore();
     return () => { active = false; };
-  }, [scope]);
+  }, [scope, setView]);
 
   async function remember(chatId, answer) {
     if (!scope || !chatId || !answer?.trim()) return;
@@ -39,7 +175,7 @@ function useAnswerReference(scope) {
       const [key, hash] = await Promise.all([digest(scope), digest(answer.trim())]);
       const saved = { chatId, hash };
       sessionStorage.setItem('mozaiks:answer:' + key, JSON.stringify(saved));
-      setReference(saved);
+      setReference({ ...saved, key: 'mozaiks:answer:' + key });
     } catch {
       // The live transcript is still available in this window.
     }
@@ -52,6 +188,9 @@ function PreviousAnswer({ appId, workflow, userId, reference }) {
   useEffect(() => {
     const controller = new AbortController();
     async function read() {
+      // A selection-triggered reload can unmount the details before the
+      // dialog commits. Consume the marker only when its read really starts.
+      if (pendingAnswer === reference.key) pendingAnswer = null;
       try {
         const path = '/api/chats/answer/' + [appId, workflow, reference.chatId].map(encodeURIComponent).join('/');
         const response = await authFetch(path, {
@@ -89,11 +228,9 @@ function answerVersion(value) {
 // The page supplies an authorized record. Only the reviewed scalar fields
 // belong in the workflow. Actor and application identity come from the host.
 export function RecordWorkflowAction({ workflow, record, recordKeyField, fields, label, disabled = false }) {
-  const { user, config, loading } = useChatUI();
-  const appId = config?.chat?.defaultAppId || user?.app_id || config?.appId;
-  const userId = user?.id || user?.user_id || user?.sub || 'anonymous';
-  const rowKey = record && recordKeyField && Object.hasOwn(record, recordKeyField) ? record[recordKeyField] : null;
-  const saved = Number.isFinite(rowKey) || (typeof rowKey === 'string' && rowKey.trim() !== '');
+  const { appId, userId, loading } = useRecordIdentity();
+  const rowKey = savedKey(record, recordKeyField);
+  const saved = rowKey !== null;
   const valid = Array.isArray(fields) && fields.length > 0 && !fields.includes(recordKeyField);
   const missing = saved && valid ? fields.filter(field => !Object.hasOwn(record, field) ||
     !(typeof record[field] === 'string' || typeof record[field] === 'boolean' || Number.isFinite(record[field]))) : [];
@@ -120,18 +257,34 @@ export function RecordWorkflowAction({ workflow, record, recordKeyField, fields,
 
 function RecordConversation({ appId, userId, workflow, values, label, disabled, reason, scope }) {
   const [view, setView] = useState(null);
-  const [previous, remember] = useAnswerReference(scope);
+  const [previous, remember] = useAnswerReference(scope, setView);
   const chat = useRef(null);
   const lastReply = useRef(null);
+  // A closed answer stays closed. A refresh of an open, completed chat
+  // resumes its authenticated read only, never the workflow itself.
+  useEffect(() => {
+    if (!previous || !view || disabled) return;
+    function onHide(event) {
+      if (event.persisted) return;
+      if (view === 'live' && previous.chatId !== chat.current) return;
+      try {
+        sessionStorage.setItem(OPEN_ANSWER, previous.key);
+      } catch {
+        // Storage can be unavailable in embedded browsers.
+      }
+    }
+    window.addEventListener('pagehide', onHide);
+    return () => window.removeEventListener('pagehide', onHide);
+  }, [previous, view, disabled]);
   const hintId = useId();
   return (
     <>
       <Button type="button" label={label} disabled={disabled} aria-describedby={reason ? hintId : undefined}
-        onClick={() => { lastReply.current = null; setView('live'); }} />
+        onClick={() => { chat.current = null; lastReply.current = null; setView('live'); }} />
       {previous && !disabled && <Button type="button" variant="outline" label="View last answer"
         onClick={() => setView('previous')} />}
       {reason && <small id={hintId} role="status" className="block mt-1">{reason}</small>}
-      {view === 'previous' && (
+      {view === 'previous' && previous && !disabled && (
         <Modal title={label + ' · Last answer'} size="large" open onClose={() => setView(null)}>
           <PreviousAnswer appId={appId} userId={userId} workflow={workflow} reference={previous} />
         </Modal>

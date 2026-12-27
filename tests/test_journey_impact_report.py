@@ -75,6 +75,78 @@ BOOK_ROW = journey("books", context_graph_file_node_id(BOOKS))
 CASES = catalog(journey("tasks"), BOOK_ROW, journey("other"))
 
 
+@pytest.mark.parametrize("root", ["", "app/"])
+def test_backend_change_reaches_each_calling_page_but_not_unrelated_pages(root):
+    repo = root + "modules/task_registry/backend/repo.py"
+    files = {root + path.removeprefix("app/"): text for path, text in FILES.items()}
+    files[repo] = "def create(): return 1\n"
+    files[root + "ui/pages/inbox.yaml"] = FILES[TASKS].replace("tasks", "inbox")
+    files[root + "ui/pages/books.yaml"] = page("books").replace(
+        "My books", "See /api/modules/task_registry/create_task",
+    )
+    cases = catalog(*(journey(name, f"page:ui_pages_{name}_yaml") for name in ("tasks", "books", "inbox")))
+    report = report_journey_impact(
+        cases, baseline=index(files, "before"), candidate=index({**files, repo: "def create(): return 2\n"}),
+    )
+    assert report.selection.reason == "impact"
+    assert report.selection.journey_ids == ("tasks", "inbox")
+    assert report.warnings == ()
+    tasks, books, inbox = report.journeys
+    assert not books.matches
+    for row in (tasks, inbox):
+        match, = row.matches
+        assert match.changed_path == repo
+        assert match.matched_node_id in row.route_node_ids
+        assert match.relationships == ("contains", "calls")
+
+
+@pytest.mark.parametrize("overrides", [
+    {MODULE: "module: {id: task_registry}\nactions: []"},
+    {MODULE: FILES[MODULE] + "- id: create_task\n"},
+    {"app/modules/duplicate/module.yaml": FILES[MODULE]},
+    {"modules/task_registry/backend/service.py": "value = 1"},
+    {"app/modules/task-registry/backend/service.py": "value = 1"},
+])
+def test_unresolved_or_ambiguous_endpoint_keeps_the_full_catalog(overrides):
+    repo = "app/modules/task_registry/backend/repo.py"
+    files = {**FILES, repo: "value = 1", **overrides}
+    report = report_journey_impact(
+        CASES, baseline=index(files, "before"), candidate=index({**files, repo: "value = 2"}),
+    )
+    assert report.selection.reason == "graph_incomplete"
+    assert report.selection.journey_ids == ("tasks", "books", "other")
+    assert report.warnings == ("uncovered_change",)
+
+
+def test_shared_page_id_keeps_the_exact_file_call_without_inventing_a_shared_module_call():
+    graph = index({**FILES, "ui/pages/tasks.yaml": page("tasks")}).app_context_graph
+    calls = {(e.source_node_id, e.target_node_id) for e in graph.edges if e.edge_type == "calls"}
+    assert (context_graph_file_node_id(TASKS), context_graph_file_node_id(MODULE)) in calls
+    assert ("page:ui_pages_tasks_yaml", "module:task_registry") not in calls
+
+
+def test_page_links_each_declared_module_once_and_ignores_payload_urls():
+    page_text = FILES[TASKS] + """      payload:
+        title: '{form.title}'
+        href: /api/modules/unrelated/list
+- id: totals
+  primitive: SummaryStrip
+  config:
+    api_endpoint: /api/modules/metrics/summary
+    items: [{label: Total, value_key: total}]
+"""
+    files = {
+        **FILES, TASKS: page_text,
+        "app/modules/metrics/module.yaml": "module: {id: metrics}\nactions: [{id: summary}]",
+        "app/modules/unrelated/module.yaml": "module: {id: unrelated}\nactions: [{id: list}]",
+    }
+    graph = index(files).app_context_graph
+    calls = [e for e in graph.edges if e.source_node_id == "page:ui_pages_tasks_yaml"
+             and e.edge_type == "calls" and e.target_node_id.startswith("module:")]
+    assert sorted(e.target_node_id for e in calls) == ["module:metrics", "module:task_registry"]
+    assert all(e.metadata == {"source_path": TASKS, "resolved": True} for e in calls)
+
+
 def test_traces_action_to_its_page_and_preserves_unbound_journeys():
     original = CASES.to_document()
     before = index(FILES, "before")

@@ -1,0 +1,42 @@
+definitions:
+  project_registry_id:
+    type: string
+    description: Untrusted selection from the app dashboard. Resolve ownership before reading.
+    source: {type: state, default: null}
+    writer_ids: [caller_input]
+    model_visible: false
+    persisted: true
+  read_receipt:
+    type: bool
+    description: Hide the internal read receipt from chat. Only project_verified controls the route.
+    model_visible: false
+    persisted: false
+    source:
+      type: state
+      default: false
+      triggers:
+        - type: agent_text
+          agent: OpenChatAgent
+          ui_hidden: true
+          match: {equals: NEXT}
+        - type: agent_text
+          agent: ProjectFactsAgent
+          ui_hidden: true
+          match: {equals: NEXT}
+  project_verified:
+    type: bool
+    description: The current turn verified the owned app and its execution host.
+    source: {type: state, default: false}
+    authority_class: closed_writer_routing_state
+    writer_ids: [deterministic_tool]
+    persisted: false
+  project_facts:
+    type: object
+    description: Allowlisted facts from this turn's registry and owner metrics reads.
+    source: {type: state, default: null}
+    authority_class: model_visible_information
+    writer_ids: [deterministic_tool]
+    persisted: false
+agents:
+  AdvisorAgent:
+    variables: [project_facts]

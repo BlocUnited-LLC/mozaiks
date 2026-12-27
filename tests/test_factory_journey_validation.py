@@ -1,5 +1,6 @@
 """Factory validation collects its own evidence, never trusts input traces and never skips a check."""
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -10,10 +11,17 @@ import pytest
 from factory_app.workflows.AppGenerator.tools import browser_validation as browser
 from factory_app.workflows.AppGenerator.tools import journey_validation as validation
 from factory_app.workflows.AppGenerator.tools import studio_validation as studio
+from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_bundle_repair
+from factory_app.workflows.AppGenerator.tools.task_integrity import (
+    mark_repair_responded,
+    validate_repair_candidate,
+)
 from mozaiksai.core.app_context import JourneyActionCoverage
 from mozaiksai.core.app_context.journeys import journey_page_bindings
+from mozaiksai.core.workflow import ui_tools
+from tests.test_app_validation_strategy import _accept_tasks
 from tests.test_form_journey_impact import CREATE, MANIFEST, PAGE, UPDATE
-from tests.test_journey_impact_report import catalog, index, journey
+from tests.test_journey_impact_report import catalog, index, journey, page
 
 IMAGE = "sha256:" + "f" * 64
 MODULE = "modules/task_registry/module.yaml"
@@ -84,18 +92,19 @@ def host(monkeypatch):
     runner = AsyncMock(side_effect=run)
     monkeypatch.setattr(validation, "_run_check", runner)
     yield SimpleNamespace(
-        source=source, sessions=sessions, runner=runner, gate=gate, installed=installed, checks=checks, record=record,
+        source=source, sessions=sessions, closed=closed, runner=runner, gate=gate, installed=installed, checks=checks,
+        record=record,
     )
     validation._observed.clear()
     assert closed == list(range(len(sessions)))
 
 
-async def _validate(context, image=IMAGE, *, integration=None):
+async def _validate(context, image=IMAGE, *, integration=None, repair=None):
     result = {
         "status": "success",
         "app_bundle_acceptance_result": {
             "passed": True, "snapshot_digest": studio.artifact_snapshot_digest(context, context["generated_files"]),
-            "workflow_integration": integration,
+            "workflow_integration": integration, "bundle_repair": repair,
         },
         "app_validation_result": {"validation_status": "passed", "sandbox_image_id": image},
     }
@@ -104,6 +113,197 @@ async def _validate(context, image=IMAGE, *, integration=None):
     receipt = context["app_validation_result"]["generated_ui_browser"]
     assert receipt["status"] == "passed" and receipt["checks"] == 1
     return receipt.get("journeys")
+
+
+def _saved_repair(context, path=TASKS):
+    _accept_tasks(context, FILES, {"pages": ("AppSchemaAgent", [path])})
+    selected = prepare_bundle_repair({"passed": False, "diagnostics": [{"path": path, "error": "failed"}]}, context)
+    assert selected["active"]["status"] == "selected"
+    saved = validate_repair_candidate(context, {path: context["generated_files"][path]}, existing=FILES)
+    mark_repair_responded(context, saved)
+    return prepare_bundle_repair({"passed": True}, context, select_repairs=False)
+
+
+@pytest.mark.asyncio
+async def test_repair_orders_only_candidate_and_never_reuses_priority_from_history(host):
+    context = _context({**FILES, TASKS: PAGE.replace("Save changes", "Apply")})
+    repair = _saved_repair(context)
+    result = await _validate(context, repair=repair)
+    a, b = (host.checks[key] for key in IDS)
+    assert [call.args[1] for call in host.runner.await_args_list] == [a, b, b, a]
+    assert result["impact"]["execution_order"] == ["beta", "alpha"]
+    assert "first_failure_ms" not in result["impact"]
+    assert result["passed"] == IDS
+    assert JourneyActionCoverage.model_validate(result["coverage"]).matches(
+        GOALS, result["archive_sha256"], result["selection"]["graph_digest"],
+    )
+    repeated = prepare_bundle_repair({"passed": True}, context, select_repairs=False)
+    again = await _validate(context, repair=repeated)
+    assert again["baseline"]["source"] == "reused"
+    assert again["selection"] == result["selection"]
+    assert again["impact"]["execution_order"] == IDS
+    assert [call.args[1] for call in host.runner.await_args_list[-2:]] == [a, b]
+
+
+@pytest.mark.asyncio
+async def test_repair_reports_first_failure_before_remaining_checks_and_detects_miss(host, monkeypatch, caplog):
+    context = _context({**FILES, TASKS: PAGE.replace("Save changes", "Apply")})
+    repair = _saved_repair(context)
+    times = iter([0, 100, 110, 310, 310, 341, 342, 395])
+    monkeypatch.setattr(validation, "monotonic_ns", lambda: next(times) * 1_000_000)
+    original = host.runner.side_effect
+    during_last_check = []
+
+    async def fail(session, check, digest, fields):
+        if session < 2:
+            return await original(session, check, digest, fields)
+        during_last_check.append((
+            "first_failure_ms=31" in caplog.text,
+            context["integration_tests_passed"], context["app_validation_status"],
+        ))
+        raise AssertionError("private fixture")
+
+    host.runner.side_effect = fail
+    result = await _validate(context, repair=repair)
+    assert during_last_check == [(False, False, "pending"), (True, False, "pending")]
+    impact = result["impact"]
+    assert impact["execution_order"] == ["beta", "alpha"]
+    assert impact["first_failure_ms"] == 31 and impact["candidate_ms"] == 84
+    assert impact["missed_failures"] == ["alpha"]
+    assert result["status"] == "failed" and result["failed"] == IDS
+    assert "coverage" not in result and len(validation._observed) == 1
+    assert "private fixture" not in caplog.text + json.dumps(result)
+    assert len(host.sessions) == 4
+
+
+@pytest.mark.asyncio
+async def test_repair_orders_only_matches_for_the_new_save_in_a_larger_diff(host):
+    books = "ui/pages/books.yaml"
+    original = {**FILES, books: page("books")}
+    goals = catalog(GOALS.journeys[0], journey("beta", journey_page_bindings(index(original))["/books"]))
+    original[CATALOG] = goals.to_document()
+    host.source.return_value = (host.record, original)
+    context = _context({**original, TASKS: EDIT[TASKS], books: original[books].replace("My books", "All books")})
+    result = await _validate(context, repair=_saved_repair(context, books))
+    assert result["selection"]["journey_ids"] == IDS
+    assert result["impact"]["execution_order"] == ["beta", "alpha"]
+    assert result["passed"] == IDS
+
+
+@pytest.mark.asyncio
+async def test_candidate_feedback_follows_cleanup_and_precedes_remaining_checks(host, monkeypatch):
+    context = _context({**FILES, TASKS: PAGE.replace("Save changes", "Apply")})
+    context.update(chat_id="chat", workflow_name="AppGenerator")
+    events = []
+    diagnose = Mock(wraps=validation.diagnose_first_failure)
+    monkeypatch.setattr(validation, "diagnose_first_failure", diagnose)
+
+    async def emit(tool, *, stage_id, context_variables, live_only):
+        events.append((tool, stage_id, context_variables.get("chat_id"), list(host.closed), diagnose.call_count,
+                       len(host.sessions), context["app_validation_status"], context["integration_tests_passed"], live_only))
+
+    monkeypatch.setattr(ui_tools, "emit_tool_progress_event", emit)
+    host.runner.side_effect = [((CREATE,), ("new-task",)), ((UPDATE,), ("update",)),
+                               AssertionError("private data"), AssertionError("another failure")]
+    result = await _validate(context, repair=_saved_repair(context))
+    assert events == [("validate_studio_build", "journey_failed", "chat", [0, 1, 2], 1, 3, "pending", False, True)]
+    assert result["failed"] == IDS and "coverage" not in result
+    assert result["impact"]["first_failure"] == {
+        # This fixture only has an inventory, without a settled task batch.
+        "journey_id": "beta", "related_paths": [TASKS], "task_ids": [],
+    }
+    assert "private data" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["baseline", "unverified", "cleanup", "scope", "snapshot", "timeout", "offline"])
+async def test_feedback_is_scoped_and_never_controls_validation(host, monkeypatch, scenario):
+    context = _context(EDIT)
+    context.update(chat_id="chat", workflow_name="AppGenerator")
+    sent = []
+
+    async def emit(*args, **kwargs):
+        sent.append(kwargs["stage_id"])
+        if scenario == "timeout":
+            await asyncio.sleep(10)
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(ui_tools, "emit_tool_progress_event", emit)
+    run = host.runner.side_effect
+
+    if scenario == "cleanup":
+        preview = browser.sealed_preview
+
+        @asynccontextmanager
+        async def broken_cleanup(*args):
+            async with preview(*args) as session:
+                yield session
+            if session == 2:
+                raise AssertionError("preview cleanup")
+
+        monkeypatch.setattr(browser, "sealed_preview", broken_cleanup)
+
+    async def check(session, *args):
+        if scenario == "baseline" and session == 0:
+            raise AssertionError
+        if session == 2 and scenario != "baseline":
+            if scenario == "scope":
+                context["chat_id"] = "different"
+            if scenario == "snapshot":
+                context["generated_files"][TASKS] = PAGE
+            if scenario == "unverified":
+                raise TimeoutError
+            raise AssertionError
+        return await run(session, *args)
+
+    host.runner.side_effect = check
+    digest = studio.artifact_snapshot_digest(context, context["generated_files"])
+    async with asyncio.timeout(4):
+        result = await validation.observe_journeys(EDIT, IMAGE, context, {"snapshot_digest": digest})
+    assert len(host.closed) == 4
+    assert sent == (["journey_failed"] if scenario in {"timeout", "offline"} else [])
+    if scenario in {"baseline", "unverified", "cleanup"}:
+        assert "first_failure" not in result["impact"]
+        if scenario != "baseline":
+            assert result["unverified"] == ["alpha"]
+    else:
+        assert result["failed"] == ["alpha"] and result["passed"] == ["beta"]
+        assert "coverage" not in result
+        if scenario in {"timeout", "offline"}:
+            assert result["impact"]["first_failure"] == {
+                "journey_id": "alpha", "related_paths": [TASKS], "task_ids": [],
+            }
+
+
+@pytest.mark.asyncio
+async def test_repair_logging_failure_does_not_interrupt_validation(host, monkeypatch):
+    context = _context({**FILES, TASKS: PAGE.replace("Save changes", "Apply")})
+    log = Mock(side_effect=RuntimeError("broken sink"))
+    monkeypatch.setattr(validation.logging.getLogger(validation.__name__), "warning", log)
+    host.runner.side_effect = [((CREATE,), ("new-task",)), ((UPDATE,), ("update",)),
+                               AssertionError("private fixture"), TimeoutError("private details")]
+    result = await _validate(context, repair=_saved_repair(context))
+    log.assert_called_once()
+    assert result["failed"] == ["beta"] and result["unverified"] == ["alpha"]
+    assert result["impact"]["comparison"] == "inconclusive" and "coverage" not in result
+    assert len(host.sessions) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["unrelated", "missing_baseline", "unchanged", "interrupted"])
+async def test_repair_priority_requires_current_saved_change_and_baseline(host, problem):
+    context = _context(FILES if problem == "unchanged" else {**FILES, TASKS: PAGE.replace("Save changes", "Apply")})
+    if problem == "missing_baseline":
+        host.source.side_effect = ValueError("unavailable")
+    if problem == "interrupted":
+        _accept_tasks(context, FILES, {"pages": ("AppSchemaAgent", [TASKS])})
+        prepare_bundle_repair({"passed": False, "diagnostics": [{"path": TASKS, "error": "failed"}]}, context)
+        repair = prepare_bundle_repair({"passed": True}, context, select_repairs=False)
+    else:
+        repair = _saved_repair(context, MODULE if problem == "unrelated" else TASKS)
+    result = await _validate(context, repair=repair)
+    assert result["impact"]["execution_order"] == result["passed"] == IDS
+    assert [call.args[1] for call in host.runner.await_args_list[-2:]] == [host.checks[key] for key in IDS]
 
 
 @pytest.mark.asyncio
@@ -219,7 +419,9 @@ async def test_failed_candidate_does_not_become_baseline_or_hide_unselected_fail
     assert result["failed"] == ["beta"] and result["status"] == "failed"
     impact = result["impact"]
     assert impact["comparison"] == "measured" and impact["missed_failures"] == ["beta"]
+    assert impact["first_failure"] == {"journey_id": "beta", "related_paths": [], "task_ids": []}
     assert impact["candidate_ms"] == 84 and impact["outside_selection_ms"] == 53
+    assert impact["execution_order"] == IDS and impact["first_failure_ms"] == 84
     assert impact["journeys"][1] == {
         "journey_id": "beta", "reason": "no_match", "matches": [], "outcome": "failed", "elapsed_ms": 53,
     }
@@ -242,19 +444,29 @@ async def test_unverified_preview_is_not_scored_as_a_successful_prediction(host)
 
 
 @pytest.mark.asyncio
-async def test_uncovered_backend_change_keeps_full_suite_and_shows_direct_imports(host):
-    repo = "modules/task_registry/backend/repo.py"
-    service = "modules/task_registry/backend/service.py"
+@pytest.mark.parametrize("module", ["task_registry", "unrelated"])
+async def test_backend_change_keeps_full_suite_and_distinguishes_page_calls_from_fallback(host, module):
+    repo = f"modules/{module}/backend/repo.py"
+    service = f"modules/{module}/backend/service.py"
     original = {**FILES, repo: "def load(): return 1", service: "from .repo import load"}
     host.source.return_value = (host.record, original)
     result = await _validate(_context({**original, repo: "def load(): return 2"}))
-    assert result["selection"]["reason"] == "graph_incomplete"
     assert result["selection"]["journey_ids"] == result["passed"] == IDS
     impact = result["impact"]
-    assert "uncovered_change" in impact["warnings"]
+    if module == "task_registry":
+        assert result["selection"]["reason"] == "impact"
+        assert impact["comparison"] == "measured" and impact["warnings"] == []
+        assert impact["missed_failures"] == []
+        for row in impact["journeys"]:
+            assert row["matches"] == [{
+                "changed_path": repo, "matched_node_id": NODE, "relationships": ["contains", "calls"],
+            }]
+    else:
+        assert result["selection"]["reason"] == "graph_incomplete"
+        assert "uncovered_change" in impact["warnings"]
+        assert impact["comparison"] == "inconclusive" and "missed_failures" not in impact
     assert impact["imports"] == [{"source": service, "target": repo}]
     assert impact["changed_files"] == [{"path": repo}]
-    assert impact["comparison"] == "inconclusive" and "missed_failures" not in impact
     assert "def load" not in json.dumps(impact)
 
 

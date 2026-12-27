@@ -10,6 +10,8 @@ from pydantic import BaseModel
 
 from mozaiksai.core.workflow.agents.factory import _compose_prompt_sections
 from mozaiksai.core.workflow.execution.middleware import TaskWorkerScope
+from mozaiksai.core.workflow.generator_support.code_files import planned_page_path
+from mozaiksai.core.workflow.generator_support.module_action_inventory import is_initial_app_build
 from mozaiksai.core.workflow.outputs.structured import task_response_model
 
 from .app_backend_admin_contract import APP_SERVICE_ADMIN_PATHS
@@ -51,6 +53,58 @@ _INACTIVE_FIELD = {
     "app_backend_admin_surface": None,
 }
 _SECTION_OWNERS = {*_INACTIVE_FIELD, "full", "repair", "managed_client", "module_route"}
+_PAGE_NULLS = ("manifest", "journeys", "custom_route_bundle")
+_ASSIGNMENT_KEYS = ("task_id", "task_type", "initial_agent", "owned_paths", "capability_pack_id", "surface_kind")
+
+
+def _page_scope(
+    canonical: type[BaseModel], sections: list[dict[str, Any]], task: dict[str, Any], context: dict[str, Any],
+) -> TaskWorkerScope | None:
+    """Limit only a fresh, single declarative page with matching reviewed ownership."""
+    paths = task.get("owned_paths")
+    plan = context.get("app_build_plan") or {}
+    if (
+        canonical.__name__ != "AppSchemaOutput" or task.get("initial_agent") != "AppSchemaAgent"
+        or task.get("task_type") != "page_bundle" or not task.get("task_id")
+        or not isinstance(paths, list) or len(paths) != 1 or not isinstance(paths[0], str)
+        or not isinstance(plan, dict) or not is_initial_app_build(plan, context)
+        or task.get("current_build_task_id", task["task_id"]) != task["task_id"]
+        or task.get("current_build_task_type", task["task_type"]) != task["task_type"]
+        or context.get("current_task_id", task["task_id"]) != task["task_id"]
+        or context.get("current_build_task_id") != task["task_id"]
+        or context.get("current_build_task_type") != task["task_type"]
+    ):
+        return None
+    owners = [row for row in plan.get("build_tasks") or [] if isinstance(row, dict) and (
+        row.get("task_id") == task["task_id"] or paths[0] in (row.get("owned_paths") or [])
+    )]
+    if len(owners) != 1 or any(
+        not isinstance(row, dict) or any(row.get(k) != task.get(k) for k in _ASSIGNMENT_KEYS)
+        for row in (owners[0], context.get("current_task"), context.get("current_build_task"))
+    ):
+        return None
+    pages = [p for p in plan.get("pages") or [] if isinstance(p, dict) and planned_page_path(p) == paths[0]]
+    if len(pages) != 1 or pages[0].get("ui_surface") != "declarative_page":
+        return None
+
+    # Only the first-party example opts in. Keep the other prompt sections and
+    # all page, theme, shell and asset definitions from the registered worker.
+    examples = [s for s in sections if s.get("id") == "app_schema__example"]
+    if len(examples) != 1:
+        return None
+    try:
+        example = json.loads(examples[0].get("content") or "")
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(example, dict) or set(example) != set(canonical.model_fields) or not example.get("pages"):
+        return None
+    example["agent_message"] = "Generated the assigned page."
+    example.update(dict.fromkeys(_PAGE_NULLS))
+    scoped = [
+        {**s, "content": json.dumps(example, separators=(",", ":"))} if s is examples[0] else s for s in sections
+    ]
+    model = task_response_model(canonical, required_nulls=_PAGE_NULLS)
+    return TaskWorkerScope(_compose_prompt_sections(scoped), model)
 
 
 def app_worker_scope(
@@ -58,19 +112,23 @@ def app_worker_scope(
 ) -> TaskWorkerScope | None:
     if canonical is None or context.get("bundle_repair_target") or context.get("task_run_mode") is not True:
         return None
-    if agent_name not in {"ConfigMiddlewareAgent", "ControllerAgent"}:
+    if agent_name not in {"ConfigMiddlewareAgent", "ControllerAgent", "AppSchemaAgent"}:
         return None
     # Reviewed dispatch may also carry the original task. Preserve conflicting
     # evidence for ordinary validation rather than choosing one interpretation.
     original = task.get("current_build_task")
     if original is not None and (not isinstance(original, dict) or any(
         original.get(key) != task.get(key)
-        for key in ("task_id", "task_type", "initial_agent", "owned_paths", "capability_pack_id", "surface_kind")
+        for key in _ASSIGNMENT_KEYS
     )):
         return None
-    mode = _assigned_mode(agent_name, task)
     sections = getattr(agent, "_mozaiks_prompt_sections", None)
-    if not mode or not isinstance(sections, list) or not callable(getattr(agent, "_mozaiks_prepare_response_schema", None)):
+    if not isinstance(sections, list) or not callable(getattr(agent, "_mozaiks_prepare_response_schema", None)):
+        return None
+    if agent_name == "AppSchemaAgent":
+        return _page_scope(canonical, sections, task, context)
+    mode = _assigned_mode(agent_name, task)
+    if not mode:
         return None
 
     # Unprefixed sections are shared. An overlay without a matching example keeps

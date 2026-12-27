@@ -12,6 +12,7 @@ from factory_app.app.modules.app_registry.backend.service import (
     owns_value_idea_claim,
     value_idea_chat_id,
 )
+from factory_app.workflows._shared.benchmarks import BenchmarkSpec, owner_result
 from factory_app.workflows.ValueEngine.validation import (
     Assessment,
     ValidationStep,
@@ -42,8 +43,12 @@ class SavedValueIdea(BaseModel):
         cls, record: dict[str, Any], *, dashboard_app_id: str, user_id: str,
         tenant_id: str | None, workspace_id: str | None,
     ) -> SavedValueIdea | None:
-        description = str(record.get("description") or "").strip()
-        if (not description or record.get("owner_user_id") != user_id or not record.get("chat_app_id")
+        brief = record.get("description")
+        if brief is not None and not isinstance(brief, str):
+            return None
+        description = (brief or "").strip()
+        if (record.get("owner_user_id") != user_id or not record.get("chat_app_id")
+                or record.get("name_source") == "imported_app"
                 or record.get("genesis_import") or record.get("artifact_version_id") or record.get("bundle_path")
                 or record.get("tenant_id") and record["tenant_id"] != tenant_id
                 or record.get("workspace_id") and record["workspace_id"] != workspace_id):
@@ -75,7 +80,7 @@ class SavedValueIdea(BaseModel):
         changed = HTTPException(409, "The original Value Engine conversation changed. Reopen this app.")
         if (not self.started or existing.get("app_id") != self.host_app_id
                 or existing.get("user_id") != record["owner_user_id"] or existing.get("status") != 0
-                or existing.get("workflow_name") != "ValueEngine" or existing.get("saved_idea") != self.description
+                or existing.get("workflow_name") != "ValueEngine" or existing.get("saved_idea") != (self.description or None)
                 or meta.get("action_id") != OPEN_VALUE_IDEA or meta.get("saved_idea_revision") != self.revision):
             raise changed
         if not existing.get("run_build_binding"):
@@ -90,6 +95,15 @@ class SavedValueIdea(BaseModel):
         return bool(existing.get("session_router_session_id"))
 
 
+class OwnerMeasurement(BaseModel):
+    """The owner supplies observations only. Scoring and provenance stay server-side."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    protocol_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    value: int = Field(ge=0, le=1_000_000)
+    correct: bool
+
+
 class RecordObservation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -100,6 +114,7 @@ class RecordObservation(BaseModel):
     target_app_id: BuildIdentity
     observation: StrictStr = Field(min_length=1, max_length=4000)
     assessment: Assessment | None = None
+    measurement: OwnerMeasurement | None = None
 
     @field_validator("observation")
     @classmethod
@@ -129,6 +144,13 @@ class ValueEngineConcept(BaseModel):
     def next_step(self) -> ValidationStep:
         return validation_next_step(self.concept.get("validation_plan"), self.observations)
 
+    @computed_field
+    def benchmark_protocol_id(self) -> str | None:
+        if self.concept.get("status") == "approved" and self.concept.get("benchmark") is not None:
+            spec: BenchmarkSpec = BenchmarkSpec.model_validate(self.concept["benchmark"])
+            return spec.fingerprint
+        return None
+
     def evidence_scope(self) -> dict[str, str]:
         # Review creates a second immutable build record. Share observations only
         # across those two versions of the same proposal, never across redrafts.
@@ -146,10 +168,18 @@ class ValueEngineConcept(BaseModel):
             raise HTTPException(status_code=409, detail="The concept changed. Reopen it before recording a result.")
         if request.assessment is not None and not self.concept.get("validation_plan"):
             raise HTTPException(status_code=409, detail="This concept has no test criteria to assess.")
+        benchmark_result = None
+        if measurement := request.measurement:
+            if measurement.protocol_id != self.benchmark_protocol_id:
+                raise HTTPException(status_code=409, detail="Reopen this concept to check its approved benchmark.")
+            benchmark_result = owner_result(
+                BenchmarkSpec.model_validate(self.concept["benchmark"]),
+                fingerprint=measurement.protocol_id, value=measurement.value, correct=measurement.correct,
+            )
         store = BuilderArtifactStore()
         if not await store.record_concept_observation(
             scope=self.evidence_scope(), observation_id=request.id, observation=request.observation,
-            artifact_version_id=self.artifact_version_id, assessment=request.assessment,
+            artifact_version_id=self.artifact_version_id, assessment=request.assessment, benchmark_result=benchmark_result,
         ):
             raise HTTPException(status_code=409, detail="This observation was already recorded with different content.")
         self.observations = await store.list_concept_observations(scope=self.evidence_scope())
@@ -176,6 +206,10 @@ async def authorized_concept(
             raise unavailable
         if concept.get("validation_plan") is not None:
             validate_plan(concept["validation_plan"])
+        if "benchmark" in concept:
+            if concept.get("status") != "approved":
+                raise unavailable
+            BenchmarkSpec.model_validate(concept["benchmark"])
         result = ValueEngineConcept(
             dashboard_app_id=dashboard_app_id, host_app_id=record["chat_app_id"],
             target_app_id=binding.target_app_id, build_registry_id=binding.build_registry_id,
@@ -198,6 +232,7 @@ async def authorized_concept(
         and (current.get("Blueprint") or {}).get("comparison") == concept.get("comparison")
         and (current.get("Blueprint") or {}).get("opportunity_review") == concept.get("opportunity_review")
         and (current.get("Blueprint") or {}).get("market_evidence") == concept.get("market_evidence")
+        and (current.get("Blueprint") or {}).get("benchmark") == concept.get("benchmark")
     )
     result.observations = await store.list_concept_observations(scope=result.evidence_scope())
     return result

@@ -38,13 +38,40 @@ async function renderBundle() {
     stdin: { resolveDir: shell, loader: 'jsx', contents: `
       import React, {useState} from 'react';
       import {createRoot} from 'react-dom/client';
-      import {RecordWorkflowAction} from ${JSON.stringify(path.join(ui, 'components/chat/RecordWorkflowAction.jsx'))};
+      import {RecordWorkflowAction,useRecordSelection} from ${JSON.stringify(path.join(ui, 'components/chat/RecordWorkflowAction.jsx'))};
       import ${JSON.stringify(path.join(ui, 'styles/chatShell.css'))};
       function Example() {
-        const [selection, select] = useState(null);
+        const [rows,setRows] = useState([]);
+        const [reloading,setReloading] = useState(false);
+        const [selection,select] = useRecordSelection(rows,'entry_id','notes.entries');
         window.selectRecord = select;
-        return <RecordWorkflowAction workflow="Summarize" label="Summarize record"
-          fields={['title','count','closed']} record={selection} recordKeyField="entry_id"/>;
+        window.replaceRows = setRows;
+        React.useEffect(() => {
+          if (window.defaultFirst && !selection && rows[0]) select(rows[0]);
+        },[rows[0]?.entry_id,selection?.entry_id]);
+        React.useEffect(() => {
+          let active = true;
+          fetch('/rows').then(r => r.json()).then(data => { if (active) setRows(data); });
+          return () => { active = false; };
+        },[]);
+        React.useEffect(() => {
+          if (!selection || !window.listRows) return;
+          const fresh = window.listRows();
+          if (!fresh) return;
+          setReloading(true);
+          Promise.resolve(fresh).then(list => {
+            setRows(list);
+            select(list.find(row => row.entry_id === selection.entry_id) ?? null);
+            setReloading(false);
+          });
+        },[selection,select]);
+        if (reloading) return <span>Reloading list</span>;
+        return <>
+          {window.defaultFirst && rows[0] && <button onClick={() => select(rows[0])}>Choose first</button>}
+          <span data-testid="selection">{selection?.title}</span>
+          <RecordWorkflowAction workflow="Summarize" label="Summarize record"
+            fields={['title','count','closed']} record={selection} recordKeyField="entry_id"/>
+        </>;
       }
       createRoot(document.getElementById('root')).render(<React.StrictMode><Example/></React.StrictMode>);
     ` },
@@ -80,6 +107,7 @@ async function startRecordFixture(t) {
     if (url.origin !== 'http://localhost') return route.abort();
     if (url.pathname === '/') return route.fulfill({contentType:'text/html',
       body:'<!doctype html><link rel="stylesheet" href="/fixture.css"><div id="root"></div><script type="module" src="/fixture.js"></script>'});
+    if (url.pathname === '/rows') return route.fulfill({json:[]});
     if (url.pathname === '/fixture.css') return route.fulfill({contentType:'text/css',body:css});
     if (url.pathname === '/fixture.js') return route.fulfill({contentType:'text/javascript',body:script});
     if (url.pathname === '/api/chats/example/Summarize/start' && request.method() === 'POST') {
@@ -155,6 +183,33 @@ test('a record action opens one fresh conversation per click with only selected 
   assert.deepEqual(errors,[]);
 });
 
+test('a selection-dependent list settles after save and still applies real revisions', async t => {
+  const {page,select,button,starts} = await startRecordFixture(t);
+  const row = {entry_id:'saved',title:'Saved',count:1,closed:false,details:{tags:['active'],year:2026}};
+  await page.evaluate(saved => {
+    window.saved = {...saved,details:{year:2026,tags:['active']}};
+    window.reads = 0;
+    // Bound the faulty feedback loop so a regression fails without hanging the browser.
+    window.listRows = () => ++window.reads <= 5 ? [structuredClone(window.saved)] : null;
+  },row);
+  await select(row);
+  const selected = page.getByTestId('selection');
+  await expect(selected).toHaveText('Saved');
+  const reads = () => page.evaluate(() => window.reads);
+  await expect.poll(reads).toBeGreaterThan(0);
+  assert.equal(await reads(),1);
+  await page.evaluate(() => {
+    window.saved.title = 'Latest';
+    window.selectRecord(old => ({...old,title:'Revising'}));
+  });
+  await expect(selected).toHaveText('Latest');
+  await expect.poll(reads).toBeGreaterThanOrEqual(3);
+  assert.equal(await reads(),3);
+  await select(null);
+  await expect(button).toBeDisabled();
+  assert.equal(starts.length,0);
+});
+
 test('a completed answer is read after refresh without a new chat or a second start', async t => {
   const {page,button,dialog,select,starts,sockets,emit,errors} = await startRecordFixture(t);
   const row = {entry_id:'private-id',title:'Private draft',count:1,closed:false,updated_at:'2026-12-18T05:20:26.503+00:00'};
@@ -174,20 +229,43 @@ test('a completed answer is read after refresh without a new chat or a second st
   await expect(dialog).toContainText('Review the changed claim.');
   emit('chat.run_complete',{status:'completed',run_completed:true});
   await expect(dialog.getByText('Conversation ended.')).toBeVisible();
-  await dialog.getByRole('button',{name:'Close'}).click();
-  await expect(previous).toBeVisible();
+  await expect(page.getByText('View last answer',{exact:true})).toBeAttached();
   const storage = await page.evaluate(() => JSON.stringify(sessionStorage));
   assert.doesNotMatch(storage,/private-id|Private draft|changed|viewer/);
+  // No user selection or modal click after refresh. The authorized
+  // list returns two similar rows and MongoDB's longer UTC spelling.
+  const rows = [{...row,entry_id:'decoy',title:'Another draft'},
+    {...row,updated_at:'2026-12-18T05:20:26.503000+00:00'}];
+  await page.route('**/rows', route => route.fulfill({json:rows}));
+  // The page hides its details while reloading the same rows after selection.
+  const echo = await page.addInitScript(() => {
+    window.defaultFirst = true;
+    window.listRows = () => {
+      delete window.listRows;
+      return fetch('/rows').then(r => r.json());
+    };
+  });
   await page.reload();
-  await expect(button).toBeVisible();
-  // A list read returns the same MongoDB instant at microsecond precision.
-  await select({...row,updated_at:'2026-12-18T05:20:26.503000+00:00'});
-  await expect(previous).toBeVisible();
-  await previous.click();
+  await echo.dispose();
+  await expect(page.getByTestId('selection')).toHaveText(row.title);
   await expect(dialog.getByRole('region',{name:'Last answer'})).toContainText('Review the changed claim.');
   assert.equal(reads.length,1);
   assert.deepEqual(reads[0].slice(0,2),['GET','/api/chats/answer/example/Summarize/room-1']);
   assert.match(reads[0][2],/^[a-f0-9]{64}$/);
+  await dialog.getByRole('button',{name:'Close'}).click();
+  await page.reload();
+  await expect(previous).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  assert.equal(reads.length,1);
+  await previous.click();
+  await expect(dialog.getByRole('region',{name:'Last answer'})).toContainText('Review the changed claim.');
+  rows.pop();
+  await page.reload();
+  await expect(button).toBeDisabled();
+  await select(row);
+  await expect(previous).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  assert.equal(reads.length,2);
   for (const change of [{entry_id:'other'}, {title:'Different'}, {updated_at:'v2'},
     {updated_at:'2026-12-18T05:20:26.503001+00:00'}]) {
     await select({...row,...change});
@@ -200,14 +278,123 @@ test('a completed answer is read after refresh without a new chat or a second st
   await previous.click();
   await expect(dialog.getByRole('alert')).toContainText('unavailable');
   await expect(dialog).not.toContainText(serverAnswer);
-  await page.evaluate(() => { window.viewer = 'other'; });
+  // Model the host rerender when its viewer changes, independently of any selection.
+  await page.evaluate(() => { window.viewer = 'other'; window.replaceRows([]); });
+  await expect(button).toBeDisabled();
+  await expect(dialog).toHaveCount(0);
   await select({...row});
+  await expect(button).toBeEnabled();
   await expect(dialog).toHaveCount(0);
   await expect(previous).toHaveCount(0);
   assert.equal(starts.length,1);
   assert.equal(sockets.length,1);
-  assert.equal(reads.length,2);
+  assert.equal(reads.length,3);
   assert.deepEqual(errors,[]);
+});
+
+test('a first-row default waits for restoration but never overrides a click or clear', async t => {
+  const {page,select,starts} = await startRecordFixture(t);
+  const first = {entry_id:'1',title:'First',count:1,closed:false};
+  const second = {...first,entry_id:'2',title:'Second'};
+  const selected = page.getByTestId('selection');
+  const stored = () => page.evaluate(() => Object.entries(sessionStorage)
+    .find(([key]) => key.startsWith('mozaiks:selection:'))?.[1]);
+  await select(second);
+  await expect.poll(stored).toBeTruthy();
+  const previous = await stored();
+  await page.route('**/rows',route => route.fulfill({json:[first,second]}));
+  const pause = await page.addInitScript(() => {
+    window.defaultFirst = true;
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const wait = new Promise(resolve => { window.finishLookup = resolve; });
+    window.lookups = 0;
+    crypto.subtle.digest = async (...args) => {
+      window.lookups++;
+      await wait;
+      return digest(...args);
+    };
+  });
+  const reload = async () => {
+    await page.reload();
+    await page.waitForFunction(() => window.lookups > 0);
+    await expect(selected).toBeEmpty();
+  };
+  await reload();
+  await page.getByRole('button',{name:'Choose first'}).click();
+  await expect(selected).toHaveText(first.title);
+  await page.evaluate(() => window.finishLookup());
+  await expect.poll(stored).not.toBe(previous);
+  await expect(selected).toHaveText(first.title);
+  await reload();
+  await select(null);
+  await page.evaluate(() => window.finishLookup());
+  await expect.poll(stored).toBeUndefined();
+  await expect(selected).toBeEmpty();
+  await reload();
+  await page.evaluate(row => window.replaceRows([row]),{...first,title:'Fresh'});
+  await page.waitForFunction(() => window.lookups > 1);
+  await page.evaluate(() => window.finishLookup());
+  await expect(selected).toHaveText('Fresh');
+  await pause.dispose();
+  await page.addInitScript(() => {
+    window.defaultFirst = true;
+    Storage.prototype.getItem = () => { throw new Error('unavailable'); };
+  });
+  await page.reload();
+  await expect(selected).toHaveText(first.title);
+  assert.equal(starts.length,0);
+});
+
+test('selection restoration ignores missing, ambiguous and unauthorized rows and respects a clear', async t => {
+  const {page,button,select,starts,sockets} = await startRecordFixture(t);
+  const row = {entry_id:0,title:'Saved',count:1,closed:false};
+  const selected = page.getByTestId('selection');
+  const savedCount = () => page.evaluate(() => Object.keys(sessionStorage)
+    .filter(key => key.startsWith('mozaiks:selection:')).length);
+  await select(row);
+  await expect.poll(savedCount).toBe(1);
+  let rows = [{...row,entry_id:'0'}];
+  await page.route('**/rows', route => route.fulfill({json:rows}));
+  // Wait for the real scope lookup and all row comparisons, not the
+  // initial disabled state while the page is still waiting for its list.
+  await page.addInitScript(() => {
+    window.viewer = location.search ? 'another' : 'viewer';
+    window.digests = 0;
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    crypto.subtle.digest = async (...args) => {
+      const hash = await digest(...args);
+      window.digests++;
+      return hash;
+    };
+  });
+  async function expectNoSelection(comparisons) {
+    await expect.poll(() => page.evaluate(() => window.digests)).toBeGreaterThanOrEqual(1 + comparisons);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(selected).toBeEmpty();
+    await expect(button).toBeDisabled();
+  }
+  await page.reload();
+  await expectNoSelection(1);
+  rows = [row,row];
+  await page.reload();
+  await expectNoSelection(2);
+  rows = [row];
+  await page.goto('http://localhost/?other');
+  await expectNoSelection(0);
+  await page.goto('http://localhost/');
+  await expect(selected).toHaveText(row.title);
+  await select({...row});
+  await page.evaluate(fresh => window.replaceRows([fresh]), {...row,title:'Updated'});
+  await expect(selected).toHaveText('Updated');
+  await page.evaluate(() => window.replaceRows([]));
+  await expect(selected).toBeEmpty();
+  await expect(button).toBeDisabled();
+  await select(row);
+  await select(null);
+  await expect.poll(savedCount).toBe(0);
+  await page.reload();
+  await expectNoSelection(0);
+  assert.equal(starts.length + sockets.length,0);
 });
 
 test('a completed record report opens at its first finding without hiding the last one', async t => {

@@ -5,10 +5,11 @@ the host, driver and meter through ``owner.start``. Pass credentials in ``env``,
 never command arguments. Output goes only to explicitly opened task log files;
 the supervisor does not print commands, environment values or child output.
 
-Windows uses a private, non-inherited kill-on-close Job. A stdlib-only bootstrap
-waits for assignment before starting the payload. Other platforms fail closed;
-process groups alone do not establish this containment contract. This is process
-lifetime ownership, not a sandbox for hostile child code.
+Windows uses a private kill-on-close Job. Linux uses a dedicated child
+subreaper per role with a controller pidfd and an independent deadline.
+Both gate launch on ownership. This bounds trusted same-user processes only.
+For Docker-backed acceptance use IsolatedJourneySupervisor.docker_journey.
+Keep the plain supervisor for process-only work.
 """
 
 from __future__ import annotations
@@ -21,10 +22,15 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from ctypes import wintypes
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from scripts._docker_test_run import DockerTestRun
+    from scripts._journey_linux import LinuxOwner
 
 
 class JourneyProcessError(RuntimeError):
@@ -132,11 +138,13 @@ class _WindowsJob:
 
 
 class OwnedProcess:
-    """Payload status from a private bootstrap in the owner's Windows Job."""
+    """Payload status from the owner's private bootstrap."""
 
     def __init__(self, name: str, root: subprocess.Popen[bytes], *, service: bool) -> None:
         self.name, self._root, self._service = name, root, service
         self._finished = threading.Event()
+        self._launch = threading.Event()
+        self._admitted = self._cancelled = False
         self.returncode: int | None = None
         self._reader = threading.Thread(target=self._read_status, daemon=True)
         self._reader.start()
@@ -152,34 +160,75 @@ class OwnedProcess:
     def _read_status(self) -> None:
         try:
             assert self._root.stderr is not None
-            self.returncode = int(self._root.stderr.readline())
+            line = self._root.stderr.readline()
+            if os.name != "nt" and line == b"started\n":
+                self._admitted = True
+                self._launch.set()
+                line = self._root.stderr.readline()
+                self._cancelled = line == b"cancelled\n"
+            self.returncode = 125 if self._cancelled else int(line)
         except (ValueError, OSError):
             self.returncode = 125
         finally:
             self._finished.set()
+            self._launch.set()
 
 
 class IsolatedJourneySupervisor:
     def __init__(self, *, timeout_seconds: float, cleanup_timeout_seconds: float = 5.0) -> None:
         if any(not math.isfinite(value) or value <= 0 for value in (timeout_seconds, cleanup_timeout_seconds)):
             raise ValueError("Process and cleanup deadlines must be finite and positive")
-        if os.name != "nt":
-            raise NotImplementedError("Isolated journey containment currently requires Windows Jobs")
+        if os.name != "nt" and not (
+            sys.platform == "linux" and hasattr(os, "pidfd_open") and hasattr(os, "P_PIDFD")
+        ):
+            raise NotImplementedError("Isolated journey containment requires Windows Jobs or Linux pidfds")
         self._timeout, self._cleanup_timeout = timeout_seconds, cleanup_timeout_seconds
         self._processes: list[OwnedProcess] = []
         self._lock = threading.RLock()
         self._stopped = threading.Event()
         self._entered = self._closed = self._timed_out = False
         self._failure: str | None = None
-        self._job: _WindowsJob | None = None
+        self._job: _WindowsJob | LinuxOwner | None = None
         self.cleanup_verified = False
+
+    @classmethod
+    @contextmanager
+    def docker_journey(
+        cls, *, timeout_seconds: float, workspace: Path, cleanup_timeout_seconds: float = 5.0,
+    ) -> Iterator[tuple[IsolatedJourneySupervisor, DockerTestRun]]:
+        """Admit storage before starting services and stop producers before Docker cleanup."""
+        from scripts._docker_test_run import docker_test_run
+
+        owner = cls(timeout_seconds=timeout_seconds, cleanup_timeout_seconds=cleanup_timeout_seconds)
+        with docker_test_run(workspace=workspace, peak_gib=24) as resources:
+            with owner:
+                resources._supervised(owner._docker_remaining)
+                try:
+                    yield owner, resources
+                finally:
+                    resources._processes_stopped(owner.close())
+
+    def _docker_remaining(self) -> float:
+        with self._lock:
+            self.check()
+            if self._closed or self.remaining_seconds <= 0:
+                raise JourneyProcessError("Docker work requires an open supervisor")
+            return self.remaining_seconds
 
     def __enter__(self) -> IsolatedJourneySupervisor:
         if self._entered or self._closed:
             raise JourneyProcessError("The supervisor is single-use")
         self._entered = True
         self._deadline = time.monotonic() + self._timeout
-        self._job = _WindowsJob()
+        if os.name == "nt":
+            self._job = _WindowsJob()
+        else:
+            from scripts._journey_linux import LinuxOwner
+
+            try:
+                self._job = LinuxOwner(self._deadline, self._cleanup_timeout)
+            except OSError as exc:
+                raise JourneyProcessError("Could not establish Linux process ownership") from exc
         self._watcher = threading.Thread(target=self._watch, daemon=True)
         self._watcher.start()
         return self
@@ -204,23 +253,38 @@ class IsolatedJourneySupervisor:
         try:
             with self._lock:
                 self.check()
-                if not self._entered or self._closed:
+                if not self._entered or self._closed or self._job is None:
                     raise JourneyProcessError("The supervisor is not open")
+                # Only supervised acceptance children should trigger the PowerShell
+                # preflight. Preserve an explicit environment, even an empty one.
+                marker = "MOZAIKS_RUN_STUDIO_DOCKER_TEST"
+                source = os.environ if env is None else env
+                # Windows environment names are case insensitive.
+                child_env = {key: value for key, value in source.items() if key.upper() != marker}
+                child_env[marker] = "1"
                 with open(output_path or os.devnull, "ab", buffering=0) as output:
-                    root = subprocess.Popen(
-                        [sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--owned-child"],
-                        stdin=subprocess.PIPE, stdout=output, stderr=subprocess.PIPE,
-                        env=dict(env) if env is not None else None,
-                        creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True,
-                    )
-                if self._job is not None:
-                    self._job.assign(root)
+                    if isinstance(self._job, _WindowsJob):
+                        root = subprocess.Popen(
+                            [sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--owned-child"],
+                            stdin=subprocess.PIPE, stdout=output, stderr=subprocess.PIPE,
+                            env=child_env,
+                            creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True,
+                        )
+                    else:
+                        root = self._job.spawn(output, child_env)
+                self._job.assign(root)
                 process = OwnedProcess(name, root, service=service)
                 self._processes.append(process)
-            # A blocked startup pipe must not keep the watchdog from stopping its Job.
+            # A blocked startup pipe must not keep the watchdog from stopping its processes.
             assert root.stdin is not None
             root.stdin.write(json.dumps({"argv": list(argv), "cwd": os.fspath(cwd) if cwd else None}).encode() + b"\n")
             root.stdin.flush()
+            if os.name != "nt":
+                if not process._launch.wait(self.remaining_seconds):
+                    self._timed_out = True
+                    self.check()
+                if not process._admitted:
+                    raise JourneyProcessError("Linux payload was not started")
             self.check()
             return process
         except BaseException as error:
@@ -250,7 +314,14 @@ class IsolatedJourneySupervisor:
                 return False
             return self._job is not None and self._job.contains(pid)
 
+    def _record_expiry(self) -> None:
+        # The independent guardian can enforce a deadline while the controller
+        # and its watchdog are suspended. Never count time spent tearing down.
+        if os.name != "nt" and self._entered and not self._closed and self.remaining_seconds == 0:
+            self._timed_out = True
+
     def check(self) -> None:
+        self._record_expiry()
         if self._timed_out:
             raise TimeoutError("The isolated journey deadline expired")
         if self._failure:
@@ -275,8 +346,14 @@ class IsolatedJourneySupervisor:
                 self._timed_out = True
                 self.close()
                 return
+            if os.name != "nt" and any(process._root.poll() is not None for process in self._processes):
+                if not self._stopped.is_set():
+                    self._failure = "Linux process guardian exited unexpectedly"
+                    self.close()
+                return
             failed = next((process for process in self._processes
-                           if process.poll() is not None and (process.returncode != 0 or process._service)), None)
+                           if process.poll() is not None and not process._cancelled
+                           and (process.returncode != 0 or process._service)), None)
             if failed:
                 self._failure = f"Owned process {failed.name!r} exited unexpectedly with exit code {failed.returncode}"
                 self.close()
@@ -286,6 +363,7 @@ class IsolatedJourneySupervisor:
         with self._lock:
             if self._closed:
                 return self.cleanup_verified
+            self._record_expiry()
             self._closed = True
             self._stopped.set()
             deadline = time.monotonic() + self._cleanup_timeout
@@ -305,6 +383,13 @@ class IsolatedJourneySupervisor:
                 if process._reader.is_alive():
                     clean = False
                     continue
+                if self._job is not None and not isinstance(self._job, _WindowsJob):
+                    if not self._job.confirmed(process._root):
+                        clean = False
+                    if not process._cancelled and (process.returncode != 0 or process._service):
+                        self._failure = self._failure or (
+                            f"Owned process {process.name!r} exited unexpectedly with exit code {process.returncode}"
+                        )
                 for stream in (process._root.stdin, process._root.stderr):
                     if stream is not None:
                         stream.close()

@@ -221,7 +221,8 @@ async def host(args: argparse.Namespace) -> None:
 
 
 def run(args: argparse.Namespace, evidence: Path,
-        exercise: Callable[[dict, subprocess.Popen, dict[str, str]], Any] | None = None) -> Any:
+        exercise: Callable[[dict, subprocess.Popen, dict[str, str]], Any] | None = None, *,
+        host_driver: Path | None = None) -> Any:
     workspace = workspace_path(args)
     manifest = json.loads((workspace / "app/app.json").read_text(encoding="utf-8"))
     app_id = manifest.get("appId") or manifest.get("app_id")
@@ -311,7 +312,7 @@ def run(args: argparse.Namespace, evidence: Path,
         state["api_generation"] += 1
         with (evidence / f"api-{state['api_generation']}.log").open("wb") as log:
             return subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve()), "_host", "--evidence-dir", str(evidence), "--api-port", str(args.api_port)],
+                [sys.executable, str((host_driver or Path(__file__)).resolve()), "_host", "--evidence-dir", str(evidence), "--api-port", str(args.api_port)],
                 cwd=REPO, env=child_env, stdout=log, stderr=subprocess.STDOUT,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )

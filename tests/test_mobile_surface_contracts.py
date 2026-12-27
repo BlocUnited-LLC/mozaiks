@@ -281,6 +281,9 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
 
     assert console_components == (route_components - APP_AUTH_COMPONENTS) | {
         "AppStudioChrome",
+        "AppOverviewFrame",
+        "PrivateAgentChat",
+        "PrivateAppOverview",
         "CreateAppRedirectPage",
         "RefinementControls",
         "SettingsRefinement",
@@ -331,6 +334,9 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/workflows/_shared/ui/app_preview/OwnerAccessCard.jsx",
         "factory_app/workflows/AgentGenerator/ui/WorkflowPlanReview.jsx",
         "factory_app/app/admin/pages/AppStudioChrome.jsx",
+        "factory_app/app/admin/pages/AppOverviewFrame.jsx",
+        "factory_app/app/admin/pages/PrivateAgentChat.jsx",
+        "factory_app/app/admin/pages/PrivateAppOverview.jsx",
         "factory_app/app/admin/pages/CreateAppRedirectPage.jsx",
         "factory_app/app/admin/pages/RefinementControls.jsx",
         "factory_app/app/admin/pages/SettingsRefinement.jsx",
@@ -358,8 +364,10 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/workflows/ExistingAppDiscovery/ui/AppIntelligenceOverviewCard.jsx",
         "factory_app/workflows/ExistingAppDiscovery/ui/AppIntelligenceProgressCard.jsx",
         "factory_app/workflows/ExistingAppDiscovery/ui/RepoAccessRecoveryCard.jsx",
-        # ValueEngine inline comparison and the saved concept's validation panel
+        # ValueEngine comparison, recommendations, and saved concept panels
         "factory_app/workflows/ValueEngine/ui/ValueEngine/components/MarketDiscovery.jsx",
+        "factory_app/workflows/ValueEngine/ui/ValueEngine/components/ValueRecommendation.jsx",
+        "factory_app/workflows/ValueEngine/ui/ValueEngine/components/ConceptBenchmark.jsx",
         "factory_app/workflows/ValueEngine/ui/ValueEngine/components/ConceptValidation.jsx",
         # AppReview workflow-owned browser artifacts — summary and preview workspace
         "factory_app/workflows/AppReview/ui/AppReview/AppReviewSummary.jsx",

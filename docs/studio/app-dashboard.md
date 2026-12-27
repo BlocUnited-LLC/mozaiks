@@ -17,13 +17,22 @@ ownership boundaries.
 
 **Route:** `/apps/:appId/overview`
 
-The main snapshot for an app: what it costs, who is using it, and what needs
-attention right now. The app header shows the name, logo, tagline, and a single
-lifecycle-aware next step — such as continue build, review artifacts, or
-configure integrations.
+The header shows the app’s name, description and lifecycle. On phones, **More**
+expands a description that does not fit on one line. A recorded build phase
+links to Project. **Branding** opens the saved design.
 
-Secondary panels link to deeper diagnostic and history pages, but the primary
-action appears only once.
+On a registered app, select a figure to open Revenue, Audience or Usage.
+The highlights show measured values only, including zero. Active users covers
+the last 30 days. Tokens and estimated cost cover up to 500 recent usage events.
+An unpriced model leaves cost out of the highlights. **Metrics** shows the full
+summary, including unavailable readings, and lets you refresh it.
+
+Hosts can import `AppOverviewFrame` from `@mozaiks/factory-app-ui` to reuse the
+header. Pass the display name, optional description, reference and inline
+logo and banner. The owner route supplies the status, actions, tools and
+optional highlights after verifying access. The frame makes no requests.
+Missing or unreadable artwork falls back to a monogram and a landscape drawn
+locally from the app name and theme. Saved artwork takes precedence.
 
 ## Portals
 
@@ -77,6 +86,10 @@ Discussion, voting, proposal workflows, and community moderation belong to
 app-owned modules and routes. A host product can expose admin review or
 moderation summaries through module or custom dashboard panels without copying
 those product semantics into the generic Factory/Studio defaults.
+
+## Private workspace
+
+See [Agent Chat and Docs](private-overview.md) for the shared owner view and its access rules.
 
 ## Project
 
@@ -154,6 +167,21 @@ This page is linked from other pages and is not listed in the menu.
 
 
 ## Branding and customer subscriptions
+
+Branding shows the selected validated build’s saved identity, color swatches,
+font names for each role and image previews. Studio
+creates thumbnails from bounded PNG, JPEG or WebP images embedded in the theme
+or stored in that build’s `brand/assets/` directory. It never fetches external
+images or fonts for the preview. The illustrative phone shows how those
+colors, type and logo work together. It uses locally available fonts with a
+system fallback. Its buttons are part of the illustration. Choose **Edit
+branding** to change a validated design.
+
+Before the first build produces a bundle, the owner can see a read-only
+**Look & feel** preview when a single current ThemeCapture summary matches the
+owner, target app, registry, run and source chat, and its manifest verifies.
+A pending edit or a bundle awaiting validation keeps its existing state.
+This preview cannot start an edit or stand in for a validated build.
 
 Branding's **Edit branding** and Subscription's **Edit subscription** use the
 existing Factory refinement entry. `/apps/:appId/billing` remains the Subscription

@@ -83,7 +83,8 @@ async def test_gap_cannot_manufacture_a_review_or_override_prior_evidence(review
 
 
 INVITE = {"review_id": "a" * 64}
-REPORT = {"report_id": "b" * 64, "summary": "Account lookup may be available through a directory."}
+REPORT = {"report_id": "b" * 64, "summary": "Account lookup may be available through a directory.",
+          "market_decision": {"decision": "try_existing", "baseline": "Directory"}}
 CHOICE = {"action": "use_evidence", **INVITE, "report_id": REPORT["report_id"]}
 
 
@@ -144,12 +145,16 @@ async def test_selected_report_survives_replay_and_approval_without_researching_
     (INVITE, {**CHOICE, "review_id": "9" * 64}, REPORT, True, 1),
     (INVITE, {**CHOICE, "report_id": "invalid"}, REPORT, True, 1),
     (INVITE, {**CHOICE, "summary": "Forged"}, REPORT, True, 1),
+    (INVITE, {**CHOICE, "market_decision": REPORT["market_decision"]}, REPORT, True, 1),
     (INVITE, {**CHOICE, "workspace_id": "other"}, REPORT, True, 1),
     (INVITE, {**CHOICE, "approved": True}, REPORT, True, 1),
     (INVITE, CHOICE, PermissionError("grant expired"), True, 2),
     (INVITE, CHOICE, None, True, 2),
     (INVITE, CHOICE, {**REPORT, "report_id": "e" * 64}, True, 2),
     (INVITE, CHOICE, {**REPORT, "summary": " "}, True, 2),
+    (INVITE, CHOICE, {**REPORT, "market_decision": {"decision": "approve", "baseline": "A"}}, True, 2),
+    (INVITE, CHOICE, {**REPORT, "market_decision": {**REPORT["market_decision"], "assessment": "supports"}}, True, 2),
+    (INVITE, CHOICE, {**REPORT, "market_decision": {**REPORT["market_decision"], "baseline": "https://example.org"}}, True, 2),
     (INVITE, CHOICE, {**REPORT, "summary": "x" * 6001}, True, 2),
     (INVITE, CHOICE, {**REPORT, "approved": True}, True, 2),
 ])

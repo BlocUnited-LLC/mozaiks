@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { PageHeader, StatusPill, SummaryStrip } from '@mozaiks/chat-ui/ui'
 import { LinkButton } from '../../ui/components/StudioShared.jsx'
+import { getAppInitials } from './AppOverviewFrame.jsx'
 
 // ─── Formatters ───────────────────────────────────────────────────────────────
 
@@ -121,16 +122,6 @@ function getAppBannerSrc(summary) {
     themeBranding.banner_url, brand.banner_url, brand.cover_url,
     typeof banner === 'string' ? banner : banner?.src,
   )
-}
-
-function getAppInitials(name, appId) {
-  const words = String(name || appId || 'App')
-    .replace(/[_-]+/g, ' ')
-    .split(/\s+/)
-    .map((part) => part.replace(/[^a-z0-9]/gi, ''))
-    .filter(Boolean)
-  if (words.length >= 2) return `${words[0][0]}${words[1][0]}`.toUpperCase()
-  return (words[0] || 'APP').slice(0, 2).toUpperCase()
 }
 
 // ─── Icons ────────────────────────────────────────────────────────────────────

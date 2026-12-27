@@ -13,7 +13,7 @@ import yaml
 
 from mozaiksai.core.app_context import AppJourney, AppJourneyCatalog
 from mozaiksai.core.app_context.indexer import AppContextIndex
-from mozaiksai.core.app_context.journeys import journey_page_bindings
+from mozaiksai.core.app_context.journeys import RecordJourney, journey_page_bindings
 from mozaiksai.core.runtime.app.page_schema import validate_page_schema
 from mozaiksai.core.runtime.app.paths import APP_DATA_CONTRACT_PATH, page_schema_name
 from mozaiksai.core.runtime.persistence.collection_writes import (
@@ -51,7 +51,17 @@ class RecordChecks:
     catalog: AppJourneyCatalog
     private: tuple[PrivatePage, ...] = ()
 
-    def checks(self, baseline: RecordChecks | None = None) -> Mapping[str, Callable[[JourneyProbe], Awaitable[bool]]]:
+    def benchmark_journey(self, selector: str) -> str | None:
+        """Resolve from every compiled operation, including failed or unavailable checks."""
+        matches = [
+            key for page in self.pages for key, operation, _, _ in _operations(page)
+            if operation != "list" and selector in (key, f"@unique-{operation}")
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    def checks(
+        self, baseline: RecordChecks | None = None, *, action_counts: dict[str, int] | None = None,
+    ) -> Mapping[str, Callable[[JourneyProbe], Awaitable[bool]]]:
         if self.private:
             from .private_browser import PrivateCheck
 
@@ -69,7 +79,9 @@ class RecordChecks:
                     and all(value in page.options.get(key, {}) for key, value in old.defaults.items())):
                 page = replace(page, defaults=old.defaults)
             for key, operation, name, _ in _operations(page):
-                checks[key] = partial(exercise, candidate if operation == "create" else page, operation, name)
+                measure = partial(action_counts.__setitem__, key) if action_counts is not None else None
+                checks[key] = partial(exercise, candidate if operation == "create" else page, operation, name,
+                                      measure=measure)
         return checks
 
 
@@ -243,8 +255,11 @@ def compile_record_checks(files: dict[str, str | bytes], index: AppContextIndex)
                     for key, operation, field, criterion in _operations(page):
                         if len(goals) >= 16:
                             return None
-                        goals.append(AppJourney(
+                        goals.append(RecordJourney(
                             journey_id=key, task=f"{operation} {field or 'records'} on {page.name}",
+                            list_endpoint=page.list_href, create_endpoint=page.create_href,
+                            submit_endpoint={"create": page.create_href, "edit": page.edit_href}.get(operation),
+                            filtered=operation == "search",
                             starting_state="Isolated public preview with synthetic data.",
                             success_criterion=criterion, start_route=page.route, graph_node_ids=(routes[page.route],),
                         ))

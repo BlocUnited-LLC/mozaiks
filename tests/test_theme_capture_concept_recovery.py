@@ -81,17 +81,21 @@ async def test_matching_genesis_retry_restores_approved_concept_only(recovery):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("relay", [True, False])
-async def test_theme_preload_keeps_the_approved_manifest_without_raw_external_text(recovery, relay):
+@pytest.mark.parametrize(("field", "value"), [
+    ("market_evidence", {"report_id": "b" * 64, "summary": "External text is not a design constraint."}),
+    ("benchmark", {"schema_version": "mozaiks.benchmark.v1", "task": "Borrow a tool", "metric": "seconds",
+                   "max_value": 30, "fixture": "Use the first tool in a sample catalog."}),
+])
+async def test_theme_preload_keeps_the_approved_manifest_without_review_evidence(recovery, relay, field, value):
     module, state = recovery
-    report = {"report_id": "b" * 64, "summary": "External text is not a design constraint."}
     approved = state.source["value_manifest"]
-    approved["market_evidence"] = report
-    state.record.commit_metadata.metadata["summary_payload"]["market_evidence"] = report
+    approved[field] = value
+    state.record.commit_metadata.metadata["summary_payload"][field] = value
     if relay:
         state.context["value_manifest"] = approved
     await module.collect_prechat_theme_context(state.context)
-    assert state.context["value_manifest"] == {key: value for key, value in approved.items() if key != "market_evidence"}
-    assert approved["market_evidence"] == state.record.commit_metadata.metadata["summary_payload"]["market_evidence"] == report
+    assert state.context["value_manifest"] == {key: item for key, item in approved.items() if key != field}
+    assert approved[field] == state.record.commit_metadata.metadata["summary_payload"][field] == value
     assert len(state.queries) == (0 if relay else 1)
 
 

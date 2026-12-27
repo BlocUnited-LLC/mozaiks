@@ -406,6 +406,9 @@ async def inject_subscription_action_inventory(agent: Any, messages: list[dict[s
     leading: list[str] = []
     review = data.get("subscription_contract_review_response")
     if isinstance(review, Mapping) and review.get("action") == "request_changes":
+        owner_instruction = review.get("owner_requested_changes")
+        if isinstance(owner_instruction, str) and owner_instruction.strip():
+            leading.append("[OWNER REQUEST]\n" + owner_instruction.strip())
         requested_changes = str(review.get("requested_changes") or "").strip()
         leading.append("[REQUIRED CORRECTION]\n" + (requested_changes or "Revise the subscription contract."))
     if concept_requires_contract(context):
@@ -452,12 +455,11 @@ def inject_subscription_contract_context(agent: Any, messages: list[dict[str, An
             "set" if data.get("subscription_contract") is not None else "null",
             "set" if data.get("subscription_contract_artifact") is not None else "null",
         )
-        # A cleared contract with a changes_requested review status means the
-        # reviewer rejected the last submission and no approved contract exists.
+        # Neither owner edits nor validation repairs represent approved terms.
         # Downstream generation must not silently proceed as a non-SaaS build;
         # the SubscriptionContractDesigner revision loop owns re-approval.
         review_status = str(data.get("subscription_contract_review_status") or "").strip()
-        if review_status == "changes_requested":
+        if review_status in {"changes_requested", "review_changes"}:
             raise RuntimeError(
                 "Subscription contract review requested changes and no approved "
                 "contract is available. Re-run SubscriptionContractDesigner to "

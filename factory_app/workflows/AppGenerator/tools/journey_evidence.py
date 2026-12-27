@@ -57,9 +57,25 @@ def _changed_files(context: Any, paths: tuple[str, ...]) -> list[dict[str, str]]
     return files
 
 
+def diagnose_first_failure(report: AppJourneyImpactReport, key: str, context: Any) -> dict[str, Any]:
+    """Attribute only this check's graph matches, never all the files in a repair."""
+    paths: tuple[str, ...] = ()
+    if report.selection.reason == "impact" and key in report.selection.journey_ids:
+        paths = tuple(dict.fromkeys(
+            hit.changed_path for row in report.journeys if row.journey_id == key for hit in row.matches
+        ))
+    files = _changed_files(context, paths)
+    return {
+        "journey_id": key,
+        "related_paths": [file["path"] for file in files],
+        "task_ids": sorted({file["task_id"] for file in files if "task_id" in file}),
+    }
+
+
 def journey_evidence(
     report: AppJourneyImpactReport, result: dict[str, Any], elapsed_ms: dict[str, int],
     context: Any, baseline_source: str, graph: AppContextGraph,
+    *, first_failure: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Keep observed misses distinct from fallback selection and incomplete observations."""
     selected = set(report.selection.journey_ids)
@@ -92,8 +108,16 @@ def journey_evidence(
     evidence: dict[str, Any] = {
         "comparison": comparison, "changed_files": files, "journeys": rows,
         "imports": imports[:16], "warnings": list(report.warnings), "details_truncated": truncated,
-        "candidate_ms": sum(elapsed_ms.values()),
+        "candidate_ms": sum(elapsed_ms.values()), "execution_order": list(elapsed_ms),
     }
+    elapsed = 0
+    for key, duration in elapsed_ms.items():
+        elapsed += duration
+        if outcomes[key] == "failed":
+            evidence["first_failure_ms"] = elapsed
+            if first_failure and first_failure["journey_id"] == key:
+                evidence["first_failure"] = first_failure
+            break
     if compared:
         missed = [key for key in result["failed"] if key not in selected]
         if complete or missed:
@@ -102,6 +126,9 @@ def journey_evidence(
             evidence["outside_selection_ms"] = sum(ms for key, ms in elapsed_ms.items() if key not in selected)
 
     # Preserve every outcome even on a dense graph. Never truncate the original prediction.
+    if "first_failure" in evidence and len(json.dumps(evidence)) > _MAX_BYTES:
+        evidence.pop("first_failure")
+        evidence["details_truncated"] = True
     if len(json.dumps(evidence)) > _MAX_BYTES:
         evidence["details_truncated"] = True
         for entry in rows:

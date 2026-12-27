@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -212,6 +213,90 @@ class TestInjectCookieCutterContractsContext:
         assert "[MODULE ARCHETYPES CONTEXT]" in msg
         assert "Selected module type: workflow" in msg
         assert "validate_transition" in msg
+
+    @staticmethod
+    def _service_context(module_type="standard"):
+        path = "modules/orders/module.yaml"
+        contract = {
+            "task_id": "contract", "task_type": "module_contract", "capability_pack_id": "orders",
+            "initial_agent": "ConfigMiddlewareAgent", "owned_paths": [path],
+        }
+        task = {
+            "task_id": "implement", "task_type": "business_services", "capability_pack_id": "orders",
+            "initial_agent": "ServiceAgent", "depends_on": ["other", "contract"],
+            "owned_paths": ["modules/orders/backend/service.py"],
+        }
+        identity = {"id": "orders", "handler": "backend.handler:OrdersModule"}
+        if module_type:
+            identity["type"] = module_type
+        return {
+            "build_mode": "initial", "task_run_mode": True, "current_build_task_id": "implement",
+            "current_task": deepcopy(task), "current_build_task": task,
+            "app_build_plan": {"build_tasks": [contract, deepcopy(task)]},
+            "dependency_task_outputs": {
+                "other": {"code_files": [{"filename": "modules/messages/module.yaml",
+                                          "content": "module: {id: messages, type: messaging}"}]},
+                "contract": {"code_files": [{"filename": path, "content": yaml.safe_dump({"module": identity})}]},
+            },
+        }
+
+    @pytest.mark.parametrize("kind,patterns", [
+        ("standard", ["file_storage", "notification_preferences"]), ("workflow", ["state_machine"]),
+    ])
+    def test_service_guidance_uses_only_admitted_owner_and_preserves_specializations(self, kind, patterns):
+        context = self._service_context(kind)
+        before = deepcopy(context)
+        agent = _FakeAgent("ServiceAgent", context)
+        self.mod.inject_cookie_cutter_contracts_context(agent, [])
+        msg = agent.system_message
+        assert f"Selected module type: {kind}" in msg
+        assert "Other available backend archetypes:" in msg and "\nmessaging:\n" not in msg
+        assert all(f"\n{pattern}:\n" in msg for pattern in patterns)
+        assert context == before
+        for task in (context["current_build_task"], context["current_task"]):
+            task["recommended_module_type"] = "messaging"
+        self.mod.inject_cookie_cutter_contracts_context(agent, [])
+        assert "Selected module type: messaging" in agent.system_message
+        assert f"Selected module type: {kind}" not in agent.system_message
+
+    @pytest.mark.parametrize("case", [
+        "unknown", "missing", "undeclared", "duplicate", "other_owner", "stale_task", "revision", "repair", "baseline",
+        "stale_plan", "stale_id", "brownfield",
+    ])
+    def test_service_keeps_full_guidance_without_one_fresh_dependency(self, case):
+        ctx = self._service_context({"unknown": "special", "missing": None}.get(case, "standard"))
+        deps = ctx["dependency_task_outputs"]
+        if case == "undeclared":
+            ctx["current_build_task"]["depends_on"] = ctx["current_task"]["depends_on"] = ["other"]
+        elif case == "duplicate":
+            deps["other"] = deepcopy(deps["contract"])
+        elif case == "other_owner":
+            ctx["app_build_plan"]["build_tasks"][0]["capability_pack_id"] = "other"
+        elif case == "stale_task":
+            ctx["current_task"]["task_id"] = "previous"
+        elif case == "stale_plan":
+            ctx["app_build_plan"]["build_tasks"][1]["capability_pack_id"] = "previous"
+        elif case == "stale_id":
+            ctx["current_task_id"] = "previous"
+        elif case == "brownfield":
+            ctx["brownfield_registration"] = {"id": "imported"}
+        elif case == "revision":
+            ctx["build_mode"] = "revision"
+        elif case == "repair":
+            ctx["bundle_repair_target"] = "ServiceAgent"
+        elif case == "baseline":
+            file, = deps.pop("contract")["code_files"]
+            ctx["generated_files"] = {file["filename"]: file["content"]}
+        agent = _FakeAgent("ServiceAgent", ctx)
+        self.mod.inject_cookie_cutter_contracts_context(agent, [])
+        assert "Selected module type:" not in agent.system_message
+        assert "\nmessaging:\n" in agent.system_message and "\nstandard:\n" in agent.system_message
+
+    def test_service_still_rejects_mismatched_module_identity(self):
+        context = self._service_context()
+        context["dependency_task_outputs"]["contract"]["code_files"][0]["content"] = "module: {id: other, type: standard}"
+        with pytest.raises(ValueError, match="does not belong to module 'orders'"):
+            self.mod._build_file_contracts_body(_FakeAgent("ServiceAgent", context), {})
 
     def test_service_policy_inventory_is_code_owned_even_when_task_owns_path(self):
         from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge

@@ -41,6 +41,10 @@ ToolCallKey = tuple[str, str]
 _RESOLVED_TOOL_CALL_LIMIT = 1024
 
 
+class ToolCallPersistenceError(RuntimeError):
+    """The pending decision could not be confirmed. Leave it available for retry."""
+
+
 def tool_call_key(chat_id: Any, event_id: Any) -> ToolCallKey | None:
     """The key of one chat's interaction; None when either part is missing."""
     if isinstance(chat_id, str) and chat_id and isinstance(event_id, str) and event_id:
@@ -117,7 +121,7 @@ class UIToolsMixin:
             # Keep the session binding for authorized, idempotent retries.
             self._ui_tool_metadata[key] = {"chat_id": key[0]}
         excess = len(registry) - _RESOLVED_TOOL_CALL_LIMIT
-        accepting = getattr(self, "_accepting_tool_call_keys", None) or set()
+        accepting = getattr(self, "_tool_call_response_tasks", {})
         for oldest in list(registry):
             if excess <= 0:
                 break
@@ -464,6 +468,23 @@ class UIToolsMixin:
             else ""
         )
 
+        try:
+            pm = self._get_or_create_persistence_manager()
+            app_id = (self.connections.get(chat_ref) or {}).get("app_id")
+            if not app_id:
+                app_id, _ = await self._resolve_chat_context(chat_ref, pm=pm)
+            status = "responded"
+            if display_mode == "artifact":
+                status = response_status if response_status in {"cancelled", "skipped", "dismissed"} else "dismissed"
+            saved = bool(chat_ref and app_id) and await pm.update_tool_call_state(
+                chat_id=chat_ref, app_id=str(app_id), event_id=event_id, status=status,
+                completed=display_mode == "artifact", require_pending=True,
+            )
+        except Exception as exc:
+            raise ToolCallPersistenceError("Could not save the decision") from exc
+        if saved is not True:
+            raise ToolCallPersistenceError("Could not confirm the pending decision")
+
         if chat_ref and tool_name:
             manager = self._derived_context_managers.get(chat_ref)
             if manager and hasattr(manager, "apply_tool_call_response"):
@@ -477,33 +498,6 @@ class UIToolsMixin:
                             "[UI_TOOL] Applied ui_response triggers: chat=%s tool=%s vars=%s", chat_ref, tool_name, updated)
                 except Exception as trigger_err:
                     logger.debug("[UI_TOOL] ui_response trigger apply failed: %s", trigger_err)
-
-        if chat_ref and hasattr(self, "_get_or_create_persistence_manager"):
-            try:
-                pm = self._get_or_create_persistence_manager()
-                conn = self.connections.get(chat_ref) or {}
-                app_id = conn.get("app_id")
-                if not app_id:
-                    app_id, _ = await self._resolve_chat_context(chat_ref, pm=pm)
-                if pm and app_id:
-                    status = "responded"
-                    completed = False
-                    if display_mode == "artifact":
-                        status = (
-                            response_status
-                            if response_status in {"cancelled", "skipped", "dismissed"}
-                            else "dismissed"
-                        )
-                        completed = True
-                    await pm.update_tool_call_state(
-                        chat_id=chat_ref,
-                        app_id=str(app_id),
-                        event_id=event_id,
-                        status=status,
-                        completed=completed,
-                    )
-            except Exception as persist_err:
-                logger.debug("[UI_TOOL] Failed to persist tool_call response state for %s: %s", event_id, persist_err)
 
         if display_mode == "artifact":
             try:
@@ -684,6 +678,9 @@ class UIToolsMixin:
         if key is None:
             logger.warning("[UI_TOOL] No single chat holds event %s", event_id)
             return False
+        pending = getattr(self, "_tool_call_response_tasks", {}).get(key)
+        if pending is not None:
+            return await asyncio.shield(pending)
         if self._is_tool_call_response_resolved(key):
             logger.debug("[UI_TOOL] Ignoring duplicate response for already resolved event %s", event_id)
             return True
@@ -721,16 +718,15 @@ class UIToolsMixin:
     ) -> bool:
         """Finish an accepted decision even if its HTTP/WS request is cancelled."""
         event_id = key[1]
-        accepting = getattr(self, "_accepting_tool_call_keys", None)
-        if accepting is None:
-            accepting = self._accepting_tool_call_keys = set()
-        accepting.add(key)
-        self._mark_tool_call_response_resolved(key)
+        tasks = getattr(self, "_tool_call_response_tasks", None)
+        if tasks is None:
+            tasks = self._tool_call_response_tasks = {}
 
         async def finalize_and_deliver() -> bool:
             await self._finalize_tool_call_response(
                 event_id=event_id, response_data=response_data, metadata=metadata,
             )
+            self._mark_tool_call_response_resolved(key)
             # The waiter may have registered while persistence was awaited.
             waiter = self._resolve_tool_call_future(key) or future
             if waiter is not None:
@@ -740,20 +736,13 @@ class UIToolsMixin:
             logger.debug("[UI_TOOL] Submitted response for event %s", event_id)
             return True
 
-        tasks = getattr(self, "_tool_call_response_tasks", None)
-        if tasks is None:
-            tasks = self._tool_call_response_tasks = set()
         task = asyncio.create_task(finalize_and_deliver(), name=f"ui-response:{event_id}")
-        tasks.add(task)
+        tasks[key] = task
 
         def finished(completed: asyncio.Task) -> None:
-            tasks.discard(completed)
-            accepting.discard(key)
+            tasks.pop(key, None)
             if completed.cancelled() or completed.exception() is not None:
-                self._get_resolved_tool_call_registry().pop(key, None)
-                if metadata is not None:
-                    self._ui_tool_metadata[key] = metadata
-                logger.warning("[UI_TOOL] Response finalization interrupted for %s; retry remains available", event_id)
+                logger.warning("[UI_TOOL] Response finalization interrupted for %s", event_id)
 
         task.add_done_callback(finished)
         return await asyncio.shield(task)

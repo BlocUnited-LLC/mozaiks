@@ -19,7 +19,7 @@ _workflow_registries: dict[str, dict[str, type[BaseModel]]] = {}
 # Cache of workflow -> set(agent_names) that have structured output models
 _workflow_structured_agents: dict[str, set[str]] = {}
 _provider_response_model_cache: dict[type[BaseModel], type[BaseModel]] = {}
-_task_response_models: dict[type[BaseModel], dict[tuple[str, str | None], type[BaseModel]]] = {}
+_task_response_models: dict[type[BaseModel], dict[tuple[str | None, ...], type[BaseModel]]] = {}
 logger = logging.getLogger(__name__)
 
 # Type mapping for consistent field resolution
@@ -264,25 +264,34 @@ def _omit_generated_field_titles(schema: dict[str, Any]) -> None:
 
 
 def task_response_model(
-    canonical: type[BaseModel], *, mode: str, inactive: str | None,
+    canonical: type[BaseModel], *, mode: str | None = None, inactive: str | None = None,
+    required_nulls: tuple[str, ...] = (),
 ) -> type[BaseModel]:
-    """Narrow an existing mode enum and omit only an inactive field with a null default."""
+    """Project a worker mode or require explicit nulls for unowned nullable fields."""
+    key = (mode, inactive, *required_nulls)
     models = _task_response_models.setdefault(canonical, {})
-    cached = models.get((mode, inactive))
+    cached = models.get(key)
     if cached is not None:
         return cached
-    if inactive and canonical.model_fields[inactive].default is not None:
-        raise ValueError(f"{canonical.__name__}.{inactive} no longer defaults to null")
-    allowed = canonical.model_fields["mode"].annotation
-    if not isinstance(allowed, type) or not issubclass(allowed, Enum) or mode not in {v.value for v in allowed}:
-        raise ValueError(f"Undeclared {canonical.__name__} mode {mode}")
-    selected = _build_literal_enum("Literal", [mode])
-    fields = {
-        name: (selected if name == "mode" else field.annotation, field)
-        for name, field in canonical.model_fields.items() if name != inactive
-    }
+    fields = {name: (field.annotation, field) for name, field in canonical.model_fields.items()}
+    for name in required_nulls or ((inactive,) if inactive else ()):
+        if canonical.model_fields[name].default is not None:
+            raise ValueError(f"{canonical.__name__}.{name} no longer defaults to null")
+    if required_nulls:
+        if mode is not None or inactive is not None:
+            raise ValueError("Explicit null projection cannot also select a worker mode")
+        for name in required_nulls:
+            fields[name] = (type(None), Field(...))
+    else:
+        field = canonical.model_fields["mode"]
+        allowed = field.annotation
+        if not isinstance(allowed, type) or not issubclass(allowed, Enum) or mode not in {v.value for v in allowed}:
+            raise ValueError(f"Undeclared {canonical.__name__} mode {mode}")
+        fields["mode"] = (_build_literal_enum("Literal", [mode]), field)
+        if inactive:
+            del fields[inactive]
     model: type[BaseModel] = create_model(canonical.__name__, __config__=canonical.model_config, **fields)  # type: ignore[call-overload]
-    models[mode, inactive] = model
+    models[key] = model
     return model
 
 

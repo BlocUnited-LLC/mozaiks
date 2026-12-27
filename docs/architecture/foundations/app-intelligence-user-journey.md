@@ -204,6 +204,17 @@ instructions. A form at `/tasks` can call an action declared in a changed
 module. The report lists the inbound edges in traversal order, starting at
 the changed file and ending at the journey’s matching node.
 
+When a validated page calls an action declared exactly once in its module’s
+manifest, the graph links the page to the module as well as the page file
+to the manifest. For example, a change to `modules/tasks/backend/repo.py`
+can reach the checklist through the module that contains the file and the
+page that calls it. The report shows `contains → calls` in traversal order.
+All journeys bound to that page can be affected, even if only search fails.
+An endpoint in prose or a payload supplies no such evidence. The graph
+omits the inferred link if the manifest is ambiguous or different page
+files or module directories share a node ID. Uncovered changes retain
+the full catalog.
+
 The graph reads the route manifest’s `pages` list. For a `SchemaPage` entry,
 the schema file name identifies the validated page even at an alternate URL.
 A missing or ambiguous schema keeps every journey in the recommendation.
@@ -264,6 +275,35 @@ the usual graph comparison. Missing, stale or ambiguous evidence cannot
 narrow the page recommendation. Always-run journeys remain included. The
 runner and promotion gates continue to require their normal validation.
 
+### Trace a backend edit to an action
+
+With the same complete baseline, a change confined to one async method or
+function body in a module's handler, base handler, service or repository can
+resolve to an action. The comparison follows resolved symbol calls back to
+the handler in **both** indexes. It checks the concrete handler or its direct
+base, the manifest's method binding and the unique action declaration. The
+match names the action node and reports the file's containing module and that
+module's declaration (`contains → declares`). Shared helpers, ambiguous calls,
+unrecognized dispatch and changes spanning functions keep the broader
+recommendation.
+
+For generated public record checks, Factory knows which operation each check
+performs. It verifies the observed UI paths against the page's bindings and
+accounts for setup separately. An update can select just the edit checks.
+Changing create can affect every check because the other journeys create
+their own fixtures. A custom or private journey can gain an action match
+without losing its broader coverage. Generated operation details stay in
+the host and cannot be supplied in an authored journey catalog.
+
+For example, a searchable table uses the same list action for initial load,
+refresh and search. Only the generated search check verifies a nonempty
+filter and then clears it. An edit to the value of a single filter assignment
+inside an unchanged positive `if search` guard can select just that check
+when the handler and service pass the argument through unchanged. Editing
+the guard, pagination or shared list result keeps the other readers. The
+comparison uses no journey name matching and stores no query values.
+Factory still runs every check and reports any failure outside the selection.
+
 ### Collect evidence during Factory validation
 
 With `MOZAIKS_APP_BROWSER_CHECKS=1`, AppGenerator checks the accepted
@@ -306,6 +346,37 @@ Look for `check_source: generated` in the journey result. If an app declares
 custom journeys without a matching installed suite, those goals remain
 unavailable. The automatic report lives separately under `journeys.generated`,
 even when a custom goal and an automatic check share an ID.
+
+#### Value Engine action benchmarks
+
+An owner can approve a maximum action count with the concept before the
+first build. AppGenerator reads the approved concept pinned by the selected
+DesignDocs record. A refinement can use the accepted source's pinned design.
+The benchmark compares a single public record check under the
+`mozaiks.record-pair.v1` protocol. Enter an exact journey ID such as
+`books-create`, or select a unique operation before a page ID exists.
+
+| Selector | Task in a fresh preview |
+| --- | --- |
+| `@unique-create` | Fill and submit each of two records. |
+| `@unique-search` | Isolate one of two records with a partial query and clear it. |
+| `@unique-edit` | Edit one field on one of two records and save the change. |
+
+Each completed fill or click by the driver counts once. Setup, network
+requests, assertions and reloads are excluded. The driver verifies saved
+state after reload. A unique selector needs exactly one matching compiled
+check across **all** candidates, including failed checks. Two editable fields
+are already ambiguous. Private, custom, missing and incomplete checks cannot
+produce a verified count. This measures the scripted route only. It cannot
+establish fastest use, adoption or competitor behavior.
+
+App Review displays the saved result from
+`app_validation_result.generated_ui_browser.journeys.benchmark`. A previous
+measurement must match the selected accepted source archive, preview image,
+fixture, protocol and resolved journey. Otherwise the comparison remains
+inconclusive. Missing design provenance or disabled browser checks leave the
+build without an automated result. A missed target can guide a requested
+refinement. It never starts a change or alters the required acceptance checks.
 
 #### Automatic private record checks
 
@@ -381,6 +452,45 @@ worker restart or cache eviction, Factory exercises the verified baseline
 again before comparing it to the candidate. It never loads observations
 from a bundle or a caller-provided validation result.
 
+#### Running affected checks first during a repair
+
+When validation consumes a saved repair, the repair policy records its saved
+paths for that pass. With a complete accepted baseline and an impact
+selection, Factory first runs journeys the graph links to those paths.
+Journeys affected only by earlier edits run with the remaining checks.
+Both groups keep their catalog order. For example, a change confined
+to a search filter can move the search journey ahead of create and edit.
+The baseline itself always runs in catalog order. Missing evidence, a
+rejected repair, an unrelated change or a later validation with only repair
+history uses the normal order.
+
+The first failed assertion in a prioritized run produces an
+`APP_GENERATOR_REPAIR_JOURNEY` log entry after preview cleanup. Its archive
+digest and zero-based catalog index identify the check without logging
+fixture data. Validation stays pending until the remaining checks finish
+or the existing timeout applies. Ordering cannot grant acceptance, schedule
+another task or turn an incomplete run into passing coverage.
+
+#### Getting feedback while checks are running
+
+After the first failed candidate assertion and preview cleanup, Factory
+checks that the build snapshot and chat scope still match. It uses the
+failed journey's graph matches to identify related paths and looks up
+task IDs in the completed batch evidence. For example, a failed search
+check can point to the module's query implementation while the create and
+edit checks are still running. A scoped edit can have related paths and
+no verified task. A missed prediction or a full-suite fallback has no
+attribution. These associations are leads for diagnosis.
+
+The matching AppGenerator chat can show the declared `journey_failed`
+status once per candidate. The event carries no task IDs, file names,
+browser output or assertion text. Delivery is best effort with a half-second
+timeout. A failed baseline, preview setup or cleanup error, or incomplete
+check does not trigger this status. The final advisory report retains
+`impact.first_failure` with `journey_id`, `related_paths` and `task_ids`
+when space permits. The existing validation and acceptance gates still
+decide the build outcome.
+
 #### Comparing predictions with actual results
 
 For each observed candidate, read `impact` beside `selection` in the
@@ -404,10 +514,15 @@ affect that journey. A selected journey can pass.
   `imports` shows direct file imports touching those paths in the candidate,
   from importing source to imported target. Each journey records its reason,
   matched nodes and relationships, outcome and elapsed time.
+- `execution_order` lists the candidate check IDs as run. Outcome lists
+  and the catalog digest remain in declaration order. When a check fails,
+  `first_failure_ms` sums preview time through the first failed check.
+  This measures time to feedback. The full run still includes every check.
 - `candidate_ms` sums the candidate previews, including startup and teardown.
   `outside_selection_ms` measures time spent on checks outside a complete
-  prediction. Both exclude baseline collection. No time is saved during this
-  measurement. The browser run cannot attribute generation tokens or model
+  prediction. All three durations exclude baseline collection. Earlier
+  feedback does not reduce the number of previews or establish a saving
+  in total runtime. The browser run cannot attribute generation tokens or model
   charges to an individual check.
 
 A report keeps at most 16 changed files and 16 direct imports. It drops

@@ -755,12 +755,15 @@ async def upload_profile_image(
     from hashlib import sha256
     from urllib.parse import quote
 
+    from mozaiksai.core.media.raster import raster_available
     from mozaiksai.core.media.store import get_media_content_store
     from mozaiksai.core.profile.media import MAX_UPLOAD_BYTES, normalize_profile_image
 
     if kind not in {"avatar", "cover"}:
         raise HTTPException(status_code=404, detail="Unknown profile image")
     app_id, user_id = _resolve_profile_scope(principal)
+    if not raster_available():
+        raise HTTPException(status_code=503, detail="Profile image uploads are unavailable")
     chunks = bytearray()
     async for chunk in request.stream():
         if len(chunks) + len(chunk) > MAX_UPLOAD_BYTES:
@@ -1235,7 +1238,7 @@ async def get_profile_tabs(
     )
 
     for tab in raw_tabs:
-        if tab.get("component") == "TokenStatusTab" and subject_user_id != viewer_user_id:
+        if tab.get("component") == "SubscriptionProfileTab" and subject_user_id != viewer_user_id:
             continue
         action = tab.get("action")
         tab_out: dict[str, Any] = {**tab, "data": None, "error": None}
@@ -1323,7 +1326,7 @@ async def get_profile_tabs(
                     "id": "tokens",
                     "label": "Tokens",
                     "order": 80,
-                    "component": "TokenStatusTab",
+                    "component": "SubscriptionProfileTab",
                     "data": tokens_data,
                     "error": None,
                     "source": "platform_builtin",

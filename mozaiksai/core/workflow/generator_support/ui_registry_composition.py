@@ -297,7 +297,7 @@ SHELL_CORE_COMPONENTS = frozenset({
     "ConfirmScreen",
     "ProfilePage",
     "WorkflowCompletion",
-    "TokenStatusTab",
+    "SubscriptionProfileTab",
     "AdminMyUsagePanel",
     "AdminAppUsagePanel",
 })

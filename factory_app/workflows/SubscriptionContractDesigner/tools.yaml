@@ -15,10 +15,11 @@ tools:
       context_key: subscription_contract_review_status
       attempts_key: subscription_contract_review_attempts
       result_field: review_status
-      values: [confirmed, not_required, not_requested_headless, changes_requested, blocked]
+      values: [confirmed, not_required, not_requested_headless, changes_requested, review_changes, blocked]
       error_value: blocked
       max_attempts: 3
-      retry_on: [changes_requested]
+      retry_on: [changes_requested, review_changes]
+      retry_without_attempt: [review_changes]
     ui:
       component: SubscriptionContractReview
       mode: artifact

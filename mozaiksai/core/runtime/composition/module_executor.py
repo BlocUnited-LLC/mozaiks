@@ -90,7 +90,7 @@ from mozaiksai.core.runtime.persistence.collection_writes import (
     EXPECTED_UPDATED_AT,
     RecordConflictError,
     RecordVersion,
-    record_id_field,
+    version_identity,
 )
 from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.runtime.persistence.request_scope import (
@@ -804,7 +804,7 @@ class ModuleExecutor:
                     collections = [
                         collection for owner, kind, collection in iter_data_contract_collections(self._data_contract)
                         if owner == request.module and kind == "module" and collection.get("entity")
-                        and record_id_field(collection, [f["name"] for f in collection.get("fields") or []]) in required
+                        and version_identity(collection) in required
                     ]
                 else:
                     collections = []

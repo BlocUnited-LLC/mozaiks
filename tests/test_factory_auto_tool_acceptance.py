@@ -25,13 +25,11 @@ import sys
 import types
 from datetime import UTC, datetime, timedelta
 from enum import Enum
-from io import BytesIO
 from pathlib import Path
 from typing import Any, Union, get_args, get_origin
 from unittest.mock import AsyncMock
 
 import pytest
-from PIL import Image
 from pydantic import BaseModel
 
 from mozaiksai.core.events import auto_tool_handler as _auto_tool_mod
@@ -39,6 +37,7 @@ from mozaiksai.core.workflow.outputs import structured as _so
 from mozaiksai.core.workflow.outputs.runtime_events import emit_validated_agent_output
 from mozaiksai.core.workflow.reserved_context_keys import STRUCTURED_OUTPUT_CONTEXT_KEY
 from mozaiksai.core.workflow.workflow_manager import workflow_manager
+from tests.raster_fixtures import solid_image
 
 FACTORY_WORKFLOWS = Path(__file__).resolve().parents[1] / "factory_app" / "workflows"
 WORKFLOW = "ThemeCapture"
@@ -234,9 +233,7 @@ async def test_theme_capture_only_generates_after_choice_and_saves_after_image_r
     from mozaiksai.core.workflow.context.authority import build_context_authority_policy
 
     chat_id = "chat-theme-background-flow"
-    buffer = BytesIO()
-    Image.new("RGB", (12, 8), "#234567").save(buffer, "PNG")
-    image = buffer.getvalue()
+    image = solid_image(12, 8, (35, 69, 103))
     content_store = LocalArtifactContentStore(tmp_path)
     monkeypatch.setattr("mozaiksai.core.artifacts.get_artifact_content_store", lambda: content_store)
 

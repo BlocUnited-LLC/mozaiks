@@ -19,6 +19,7 @@ from factory_app.workflows._shared.theme_background import (
 from factory_app.workflows.ThemeCapture.tools.stage_app_theme import stage_app_theme
 from mozaiksai.core.artifacts import persist_summary_artifact
 from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
+from mozaiksai.core.media.raster import raster_available
 from mozaiksai.core.media.store import get_media_asset_store
 from mozaiksai.core.runtime.app.theme_contract import validate_page_title_theme
 from mozaiksai.core.secrets import SecretResolutionError
@@ -120,8 +121,11 @@ async def _choose_background(
 ) -> dict[str, Any]:
     workflow, app_id, chat_id, user_id = run = _require_theme_run()
     saved = _saved_assets(context)
-    has_logo = bool(saved.get("logo"))
-    can_generate = await _can_generate(context)
+    raster = raster_available()
+    logo = saved.get("logo")
+    # The resolver verifies the actual asset against the bound revision.
+    has_logo = bool(logo) and (raster or (isinstance(logo, str) and logo.lower().endswith(".svg")))
+    can_generate = raster and await _can_generate(context)
     colors = theme.get("colors") or {}
     for _ in range(5):
         response = await use_ui_tool(
@@ -130,6 +134,7 @@ async def _choose_background(
                 "app_id": app_id, "user_id": user_id, "chat_id": chat_id,
                 "background_color": (colors.get("background") or {}).get("base"),
                 "can_keep": bool(saved.get("chatbackgroundImage")),
+                "raster_available": raster,
                 "has_logo": has_logo,
                 "can_generate": can_generate,
                 "error": error,
@@ -143,6 +148,12 @@ async def _choose_background(
                 break
             if choice.mode in {"generated", "back"} or (choice.mode == "keep" and not saved.get("chatbackgroundImage")):
                 raise ValueError("Choose an available background.")
+            if not raster and (
+                choice.mode in {"upload", "generate"}
+                or (choice.mode == "logo" and (not has_logo or choice.attachment_id))
+            ):
+                error = "Image processing is unavailable. Choose another background."
+                continue
             if choice.mode == "generate":
                 if not can_generate:
                     raise ValueError("Image generation needs an image-capable model. Choose another background.")
@@ -181,6 +192,12 @@ async def review_generated_background(
     if not isinstance(pending, dict) or not isinstance(pending.get("theme"), dict):
         return {"success": False, "outcome": "blocked", "error": "No generated background was requested."}
     theme, message = pending["theme"], pending["message"]
+    tool = "review_generated_background"
+    if not raster_available():
+        return await _choose_background(
+            context_variables, theme, message, tool,
+            error="Image processing is unavailable. Choose another background.",
+        )
     started = datetime.fromisoformat(pending["requested_at"])
     candidates = await get_media_asset_store().list_generated_assets_for_chat(app_id=app_id, chat_id=chat_id, limit=20)
     asset_id = next((
@@ -190,7 +207,6 @@ async def review_generated_background(
         and asset.created_at.replace(tzinfo=asset.created_at.tzinfo or UTC) >= started
         and asset.media_type.startswith("image/")
     ), None)
-    tool = "review_generated_background"
     if asset_id:
         try:
             asset = await resolve_background_asset({"mode": "generated", "asset_id": asset_id}, context_variables, run)
@@ -202,6 +218,7 @@ async def review_generated_background(
                 {
                     "app_id": app_id, "user_id": user_id, "chat_id": chat_id,
                     "background_color": ((theme.get("colors") or {}).get("background") or {}).get("base"),
+                    "raster_available": True,
                     "generated_image": {
                         "url": f"/api/media/assets/{quote(app_id, safe='')}/{quote(asset_id, safe='')}/content",
                     },

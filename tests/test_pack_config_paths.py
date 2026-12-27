@@ -52,6 +52,7 @@ def test_load_global_pack_graph_uses_canonical_file(monkeypatch) -> None:
         "ExistingAppDiscovery",
         "SecurityReadiness",
         "AppReview",
+        "StudioAdvisor",
     }
 
 

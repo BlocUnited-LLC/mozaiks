@@ -63,7 +63,10 @@ from mozaiksai.core.transport.request_middleware import (
 )
 from mozaiksai.core.transport.security_headers import SecurityHeadersMiddleware
 from mozaiksai.core.transport.simple_transport import SimpleTransport
-from mozaiksai.core.transport.ui_tools import project_ui_tool_response_state
+from mozaiksai.core.transport.ui_tools import (
+    ToolCallPersistenceError,
+    project_ui_tool_response_state,
+)
 from mozaiksai.core.workflow.workflow_manager import (
     get_workflow_transport,
     workflow_status_summary,
@@ -1258,9 +1261,12 @@ async def submit_tool_call_response(
     if not response_data:
         raise HTTPException(status_code=400, detail="response_data is required")
 
-    success = await simple_transport.submit_tool_call_response_for_user(
-        event_id, response_data, principal=principal,
-    )
+    try:
+        success = await simple_transport.submit_tool_call_response_for_user(
+            event_id, response_data, principal=principal,
+        )
+    except ToolCallPersistenceError as exc:
+        raise HTTPException(status_code=503, detail="Could not save your decision. Please retry.") from exc
     if not success:
         raise HTTPException(status_code=404, detail="UI tool event not found or already completed")
     return {"status": "success"}

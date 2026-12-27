@@ -32,11 +32,14 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       import WorkflowUIRouter from '@mozaiks/chat-ui/core/WorkflowUIRouter.js';
       import {registerComponent} from '@mozaiks/chat-ui/registry/componentRegistry.js';
       import ConceptBlueprint from ${JSON.stringify(path.join(root, 'factory_app/workflows/ValueEngine/ui/ValueEngine/components/ConceptBlueprint.js'))};
+      import MarketDiscovery from ${JSON.stringify(path.join(root, 'factory_app/workflows/ValueEngine/ui/ValueEngine/components/MarketDiscovery.jsx'))};
       registerComponent('ValueEngine:ConceptBlueprint', ConceptBlueprint);
+      registerComponent('ValueEngine:MarketDiscovery', MarketDiscovery);
       if (window.testExtension) registerComponent('ValueEngineExtension', React.lazy(async () => ({
         default: function Extension(props) {
           const [added, setAdded] = React.useState(false);
           window.extension = props;
+          if (props.surface === 'discovery') return <p>Research available</p>;
           return <div>
             <button onClick={() => props.openChat ? props.openChat() : setAdded(true)}>Explore idea</button>
             {added && <p>Evidence for {props.validationPlan.audience}</p>}
@@ -47,7 +50,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
         const [turn, setTurn] = React.useState(0);
         window.reconnect = () => setTurn(value => value + 1);
         return <><p>Keep my idea private</p>
-          <WorkflowUIRouter payload={{...window.testBlueprint}} toolName="save_value_manifest" toolCallId="event-in-review"
+          <WorkflowUIRouter payload={{...window.testPayload}} toolName={window.testToolName || 'save_value_manifest'} toolCallId="event-in-review"
             onResponse={value => window.decisions.push(value)} />
           <span>Reconnects {turn}</span></>
       }
@@ -58,7 +61,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
         <Route path="/apps" element={<BuildsInProgress apps={[{build_registry_id:"draft-registry",app_id:"new-notes",status:"draft"}]}/>}/>
         <Route path="/apps/:appId/value-engine" element={<ValueEngine appId="selected" buildRegistryId="registry" app={{build_registry_id:"registry",app_id:"notes"}}/>}/>
         <Route path="/apps/:appId/building" element={<Selected/>}/>
-        <Route path="/chat" element={window.testBlueprint ? <Conversation/> : <h1>Saved workflow session</h1>}/>
+        <Route path="/chat" element={window.testPayload ? <Conversation/> : <h1>Saved workflow session</h1>}/>
       </Routes></BrowserRouter>);`, resolveDir: shell, loader: 'jsx' },
     define: { 'process.env': '{}', 'process.env.NODE_ENV': '"test"', 'import.meta.env': '{}' },
     bundle: true, write: false, format: 'esm', jsx: 'automatic', loader: { '.js': 'jsx', '.png': 'dataurl' },
@@ -184,10 +187,11 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
-  await t.test('An app draft starts one Value Engine chat with model choice and reopens it on return', async () => {
+  for (const description of ['', 'Private shelter staffing brief']) await t.test(
+    'Value Engine starts one chat with model choice and resumes ' + (description ? 'a saved idea' : 'an empty draft'), async () => {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-    const idea = { dashboard_app_id: 'selected', target_app_id: 'notes', build_registry_id: 'registry',
-      host_app_id: 'studio-host', description: 'Private shelter staffing brief', revision: 'd'.repeat(64), started: false };
+    let idea = { dashboard_app_id: 'selected', target_app_id: 'notes', build_registry_id: 'registry',
+      host_app_id: 'studio-host', description, revision: 'd'.repeat(64), started: false };
     const attempts = [];
     const app = base + '/apps/selected/value-engine';
     await page.route('**/api/**', route => {
@@ -195,7 +199,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       const path = new URL(request.url()).pathname;
       if (request.headers().authorization !== 'Bearer fixture-token') return route.fulfill({status:403, json:{}});
       if (path === '/api/studio/build/history') return route.fulfill({ json: { app_id: 'notes', artifact_versions: [] } });
-      if (path === '/api/studio/apps/selected/value-engine/idea') return route.fulfill({ json: idea });
+      if (path === '/api/studio/apps/selected/value-engine/idea') return route.fulfill({ contentType: 'application/json', body: JSON.stringify(idea) });
       if (path === '/api/workflows/trigger') {
         attempts.push(request.postDataJSON());
         idea.started = true;
@@ -205,26 +209,42 @@ test('Project opens exact historical versions, revises or resumes, and preserves
     });
     try {
       await page.goto(app);
-      await expect(page.getByText(idea.description)).toBeVisible();
+      const start = page.getByRole('button', { name: 'Start Value Engine' });
+      await expect(start).toBeVisible();
+      const payload = { dashboard_app_id: 'selected', revision: idea.revision };
+      if (description) {
+        await expect(page.getByText(description)).toBeVisible();
+        await page.getByText(/Already asked potential users/).click();
+        payload.peer_notes = 'The weekend shift is hardest to fill.';
+        await page.getByLabel(/Notes from real conversations/).fill(payload.peer_notes);
+      } else {
+        await expect(page.getByText(/Already asked potential users/)).toHaveCount(0);
+        await expect(page.getByRole('link', { name: 'Open Project' })).toHaveAttribute('href', '/apps/selected/building');
+        await page.getByText('SWOT analysis', { exact: true }).press('Enter');
+        await expect(page.getByText('What need might still be unmet?')).toBeVisible();
+      }
       assert.equal(attempts.length, 0);
-      await page.getByText(/Already asked potential users/).click();
-      await page.getByLabel(/Notes from real conversations/).fill('The weekend shift is hardest to fill.');
-      await chooseOpenAIForStart(page, page.getByRole('button', { name: 'Start Value Engine' }));
+      await chooseOpenAIForStart(page, start);
       await expect(page).toHaveURL(/workflow=ValueEngine&chat_id=exact-first&app_id=studio-host$/);
       assert.equal(attempts.length, 1);
       assert.equal(attempts[0].action_id, 'open_saved_value_idea');
-      assert.deepEqual(attempts[0].trigger_payload, { dashboard_app_id: 'selected', revision: idea.revision,
-        peer_notes:'The weekend shift is hardest to fill.' });
+      assert.deepEqual(attempts[0].trigger_payload, payload);
       assert.deepEqual(attempts[0].context_variables, {});
-      assert.ok(!JSON.stringify(attempts).includes(idea.description));
+      if (description) assert.ok(!JSON.stringify(attempts).includes(description));
       await page.goto(app);
       await page.getByRole('button', { name: 'Resume Value Engine' }).evaluate(button => { button.click();button.click(); });
       await expect(page).toHaveURL(/workflow=ValueEngine&chat_id=exact-first&app_id=studio-host$/);
       assert.equal(attempts.length, 2);
+      assert.deepEqual(attempts[1].trigger_payload, { dashboard_app_id: 'selected', revision: idea.revision });
       idea.target_app_id = 'other';
       await page.goto(app);
+      await expect(page.getByRole('alert')).toBeVisible();
+      await expect(page.getByRole('button', { name: /Value Engine/ })).toHaveCount(0);
+      if (description) await expect(page.getByText(description)).toHaveCount(0);
+      idea = null;
+      await page.goto(app);
       await expect(page.getByRole('link', { name: 'Open Project' })).toBeVisible();
-      await expect(page.getByText(idea.description)).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /Value Engine/ })).toHaveCount(0);
     } finally { await page.close(); }
   });
   for (const width of [390, 1280]) await t.test('Value Engine reads the owned concept and resumes on click at ' + width + 'px', async () => {
@@ -235,6 +255,8 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       commit_metadata: { metadata: { summary_payload: {
         app_id: 'notes', value_proposition: 'Find the right volunteer before the next shift.',
         target_user: 'Shelter coordinators', core_jobs: ['Fill a shift'], approved_scope: ['Invite volunteers'],
+        comparison: { current_approach: 'Call volunteers.', limitation: 'Calls take too long.',
+          proposed_difference: 'Match by availability.', outcome_measure: 'Minutes to find cover.', basis: 'hypothesis' },
         status: 'approved',
       } } } };
     const resume = { chat_id: 'concept-chat', workflow_id: 'ValueEngine', app_id: 'studio-host' };
@@ -259,6 +281,14 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       await expect(page.getByText('Shelter coordinators')).toBeVisible();
       await expect(page.getByText('Find the right volunteer before the next shift.')).toBeVisible();
       await expect(page.getByText('Invite volunteers')).toBeVisible();
+      const swot = page.locator('details').filter({ has: page.getByText('SWOT analysis', { exact: true }) });
+      await expect(swot.getByText('Strengths')).toBeHidden();
+      await swot.locator('summary').press('Enter');
+      await expect(swot.locator('dt')).toHaveText(['Strengths', 'Weaknesses', 'Opportunities', 'Threats']);
+      await expect(swot.getByText('Match by availability.')).toBeVisible();
+      await expect(swot.getByText('Calls take too long.')).toBeVisible();
+      await expect(swot.getByText('Call volunteers.')).toBeVisible();
+      await expect(swot.getByText(/possibilities to test/)).toBeVisible();
       await expect(page.getByRole('link', { name: 'Open concept in Project' })).toHaveAttribute('href', '/apps/selected/building?document=concept-v2');
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
       assert.deepEqual(requests, [
@@ -268,6 +298,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       await page.evaluate(() => window.switchDocumentActor());
       await expect(page.getByRole('alert')).toBeVisible();
       await expect(page.getByText('Shelter coordinators')).toHaveCount(0);
+      await expect(swot).toHaveCount(0);
       records.length = 0;
       await page.goto(url);
       await expect(page.getByRole('link', { name: 'Open Project' })).toHaveAttribute('href', '/apps/selected/building');
@@ -310,6 +341,28 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       assert.deepEqual(sent,[{token,reply:'Find qualified cover.'}])
     } finally { await page.close() }
   })
+  for (const extension of [false, true]) await t.test(
+    'Market comparison continues to a draft ' + (extension ? 'with a research option' : 'without advertising Boost'),
+    async () => {
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      try {
+        await page.addInitScript(enabled => {
+          window.testToolName = 'record_opportunity_review';
+          window.testPayload = { workflow_name: 'ValueEngine', component_type: 'MarketDiscovery',
+            review_id: 'market-review', opportunity_review: { decision_focus: 'feature', task: 'Cover a shift' } };
+          window.testExtension = enabled;
+          window.decisions = [];
+        }, extension);
+        await page.goto(base + '/chat');
+        const comparison = page.getByRole('region', { name: 'Compare the market' });
+        await expect(comparison).toBeVisible();
+        if (extension) await expect(comparison.getByText('Research available')).toBeVisible();
+        else await expect(comparison).not.toContainText('Boost');
+        await comparison.getByRole('button', { name: extension ? 'Continue without Boost' : 'Continue to draft', exact: true }).click();
+        await expect(comparison.getByRole('status')).toHaveText('Comparison recorded.');
+        assert.deepEqual(await page.evaluate(() => window.decisions), [{ action: 'continue', review_id: 'market-review' }]);
+      } finally { await page.close(); }
+    });
   await t.test('Value Engine keeps validation, edits and an optional extension in the same registered artifact', async () => {
     const plan = {audience: 'Coordinators', assumption: 'They lose time on shift cover.', experiment: 'Try five simulated shifts.',
       success_criteria: 'Four covered in a minute.', reconsideration_criteria: 'Three remain uncovered.'};
@@ -318,6 +371,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       market_evidence: {report_id:'c'.repeat(64), summary:'Test both workflows.\nRoster · Coverage reminder. https://example.test/roster'},
       opportunity_review: {decision_focus:'feature', industry:'Community services',task:'Replace a volunteer',
         switching_reason:'Avoid losing coverage during a handover.',peer_question:'What would you change about the roster?',
+        unmet_need:'Fill gaps before the handover.',
         peer_hypotheses:['A coordinator might prefer text.'],alternatives:[{name:'Group message',feature:'Broadcast',
           problem_served:'Find a volunteer quickly.',limitation:'No substitution checks.',basis:'hypothesis'}]},
       comparison: {current_approach:'Text everyone on the roster.', limitation:'Replies miss handover.',
@@ -326,7 +380,8 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       lifecycle_status:'current', source_chat_id:'chat-two', source_workflow:'ValueEngine',
       commit_metadata:{metadata:{summary_payload:concept}}};
     const earlier = {...selected, id:'concept-one', version_number:1, lifecycle_status:'superseded',source_chat_id:'chat-one',
-      commit_metadata:{metadata:{summary_payload:{...concept, review_id:'review-one',value_proposition:'Another idea'}}}};
+      commit_metadata:{metadata:{summary_payload:{...concept, review_id:'review-one',value_proposition:'Another idea',
+        opportunity_review:undefined, comparison:undefined, validation_plan:undefined}}}};
     const payload = {workflow_name:'ValueEngine', component_type:'ConceptBlueprint', app_id:'notes', review_id:'review-two',
       artifact_version_id:'concept-two', chat_id:'chat-two',build_registry_id:'registry', blueprint:concept,
       actions:[{id:'approve',label:'Approve Concept',approved:true},{id:'request_changes',label:'Request Changes',approved:false}]};
@@ -339,7 +394,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       page.on('pageerror', err => errors.push(err.message))
       page.setDefaultTimeout(5000);
       await page.addInitScript(({payload,extension}) => {
-        window.testBlueprint = payload; window.decisions = []; window.testExtension = extension;
+        window.testPayload = payload; window.decisions = []; window.testExtension = extension;
       }, {payload, extension});
       await page.route('**/api/**', async route => {
         const request = route.request()
@@ -379,6 +434,11 @@ test('Project opens exact historical versions, revises or resumes, and preserves
         const observation = page.getByLabel('What did you observe?')
         await expect(observation).toBeVisible()
         await expect(page.getByRole('region',{name:'Compare existing solutions'})).toContainText('Time to confirm coverage.')
+        const swot = page.locator('details').filter({has:page.getByText('SWOT analysis',{exact:true})})
+        await swot.locator('summary').click()
+        await expect(swot).toContainText(plan.assumption)
+        await expect(swot).toContainText(concept.opportunity_review.unmet_need)
+        await expect(swot).not.toContainText('A coordinator might prefer text.')
         await page.getByText('Market research used for this draft').click()
         await expect(page.getByText('Test both workflows.')).toBeVisible()
         await expect(page.getByRole('link',{name:'example.test'})).toHaveAttribute('href', 'https://example.test/roster')
@@ -418,6 +478,10 @@ test('Project opens exact historical versions, revises or resumes, and preserves
         }
         await page.getByLabel('Saved concepts').selectOption('concept-one')
         await expect(page.getByText('Another idea')).toBeVisible()
+        await expect(swot.locator('dt').first()).toBeHidden()
+        await swot.locator('summary').click()
+        await expect(swot).not.toContainText(plan.assumption)
+        await expect(swot).not.toContainText(concept.opportunity_review.unmet_need)
         await expect(page.getByText('Three out of five finished.')).toHaveCount(0)
         await expect(observation).toHaveCount(0)
         await page.getByLabel('Saved concepts').selectOption('concept-two')

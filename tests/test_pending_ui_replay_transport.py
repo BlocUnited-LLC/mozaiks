@@ -42,14 +42,14 @@ class _Collection:
 
     async def update_one(self, query, update):
         if not self._matches(query):
-            return SimpleNamespace(modified_count=0)
+            return SimpleNamespace(acknowledged=True, matched_count=0, modified_count=0)
         for key, value in update.get("$set", {}).items():
             target = self.doc
             parts = key.split(".")
             for part in parts[:-1]:
                 target = target.setdefault(part, {})
             target[parts[-1]] = deepcopy(value)
-        return SimpleNamespace(modified_count=1)
+        return SimpleNamespace(acknowledged=True, matched_count=1, modified_count=1)
 
 
 class _Socket:

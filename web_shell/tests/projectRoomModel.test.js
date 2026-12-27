@@ -343,6 +343,36 @@ test("Value Engine verifies the registry target, dashboard document and saved co
   }
 });
 
+test("Overview follows hidden document families and verifies the selected target on all pages", async () => {
+  const { fetchOverviewDocuments } = await import(pathToFileURL(path.join(pages, "projectRoomApi.js")).href);
+  const originalFetch = globalThis.fetch;
+  const load = () => fetchOverviewDocuments("appreg_1", "draft-app-1");
+  let fault;
+  const draft = row("concept", 2, "draft", "pending");
+  globalThis.fetch = async (url) => {
+    const params = new URL(url, "http://local").searchParams;
+    const family = params.get("build_family");
+    const rows = family === "concept" ? [draft, row("concept", 1, "current", "skipped")]
+      : family === "design_docs" ? [row("design_docs", 1, "current", "skipped", {
+        created_at: "2030-01-01", app_id: fault === "row" ? "elsewhere" : "draft-app-1",
+      })] : family ? [] : [draft, ...Array.from({length: model.HISTORY_PAGE_LIMIT - 1},
+        (_, i) => row("app_context_version", i + 1, "current", "passed"))];
+    return { ok: true, json: async () => ({
+      app_id: family === "design_docs" && fault === "envelope" ? "elsewhere" : "draft-app-1",
+      artifact_versions: rows,
+    }) };
+  };
+  try {
+    const docs = await load();
+    assert.equal(docs[0].build_family, "design_docs");
+    assert.equal(docs.length, 3);
+    assert.equal(docs.filter(doc => doc.id === draft.id).length, 1);
+    for (fault of ["row", "envelope"]) await assert.rejects(load(), /Could not verify/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("request counts: one history read per visit unless a full page hides documents", async () => {
   const api = await import(pathToFileURL(path.join(pages, "projectRoomApi.js")).href);
   const requests = [];

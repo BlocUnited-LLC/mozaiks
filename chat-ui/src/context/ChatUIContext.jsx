@@ -89,6 +89,7 @@ export const ChatUIProvider = ({
   const isArtifactOpen = surfaceState.artifact.panelOpen;
   const isInWidgetMode = surfaceState.widget.isInWidgetMode;
   const isWidgetVisible = surfaceState.widget.isWidgetVisible;
+  const [pageHasAssistant, setPageHasAssistant] = useState(false);
   const isChatOverlayOpen = surfaceState.widget.isChatOverlayOpen;
   const widgetOverlayOpen = surfaceState.widget.widgetOverlayOpen;
   const conversationMode = surfaceState.conversationMode;
@@ -331,6 +332,8 @@ export const ChatUIProvider = ({
     setIsInWidgetMode,
     isWidgetVisible,
     setIsWidgetVisible,
+    pageHasAssistant,
+    setPageHasAssistant,
     isChatOverlayOpen,
     setIsChatOverlayOpen,
     widgetOverlayOpen,

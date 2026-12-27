@@ -57,5 +57,9 @@ export { parseOnboardingConfigSource } from './lib/onboardingConfig.js';
 
 export { InAppFeedback } from './components/InAppFeedback.jsx';
 export { CustomerPlansEditor } from './components/CustomerPlansEditor.jsx';
-export { installSubscriptionUpgrade } from './components/SubscriptionUpgrade.jsx';
+export { installSubscriptionUpgrade, subscriptionAdapter } from './components/SubscriptionUpgrade.jsx';
+export { billingPortalUpgrade } from './lib/subscriptionUpgrade.js';
 export { PricingCatalog } from './primitives/PricingCatalog.jsx';
+export { ActionOutcome, OUTCOME_KINDS, isOutcome } from './primitives/ActionOutcome.jsx';
+export { CheckoutPanel, redirectCheckout, safeCheckoutUrl } from './primitives/CheckoutPanel.jsx';
+export { default as SubscriptionProfileTab, resolveProfileBilling } from '../components/profile/SubscriptionProfileTab.jsx';

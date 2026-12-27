@@ -233,6 +233,7 @@ from mozaiksai.hosts.source_path_policy import (
     authorize_http_workflow_source_paths,
     require_http_local_source_mode,
 )
+from mozaiksai.hosts.studio_branding import captured_brand, preview_images
 from mozaiksai.hosts.studio_documents import (
     ProjectDocumentDescriptor,
     ProjectDocumentInput,
@@ -989,6 +990,55 @@ from mozaiksai.core.utils.path_containment import contains_symlink_component
 from mozaiksai.core.utils.sequences import dedupe_strings
 
 
+def _dashboard_host_id() -> str:
+    return getattr(app.state, "loaded_app_id", None) or platform_app._resolve_default_app_id()
+
+
+async def _verify_advisor_resume(
+    *, phase: str, app_id: str, user_id: str, workflow_name: str, chat_id: str, **_: Any,
+) -> dict[str, Any]:
+    """Authorize the saved advisor selection before the router permits replay."""
+    if phase != "resume" or not workflow_name:
+        return {}
+    configured = getattr(app.state, "studio_dashboard_advisor_workflow", None)
+    if workflow_name not in ("StudioAdvisor", configured):
+        return {}
+
+    from mozaiksai.core.multitenant import build_app_scope_filter
+    from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+
+    unavailable = ValueError("Advisor conversation is unavailable")
+    if app_id != _dashboard_host_id() or not user_id or user_id in {"anonymous", "system"}:
+        raise unavailable
+    # project_registry_id is a persisted workflow selection, never a trusted
+    # session field. Resolve it from this exact chat on every connection.
+    sessions = await _PERSISTENCE_MANAGER._coll()
+    saved = await sessions.find_one(
+        {"_id": chat_id, **build_app_scope_filter(app_id), "user_id": user_id, "workflow_name": workflow_name},
+        {"project_registry_id": 1},
+    )
+    try:
+        project_id = TypeAdapter(BuildIdentity).validate_python((saved or {}).get("project_registry_id"))
+    except ValidationError:
+        raise unavailable from None
+
+    if workflow_name == "StudioAdvisor":
+        record = (await _get_app_registry_service().get_app_record(
+            owner_user_id=user_id, build_registry_id=project_id,
+        )).get("app")
+        if (not isinstance(record, dict) or record.get("owner_user_id") != user_id
+                or record.get("chat_app_id") != app_id or record.get("build_registry_id") != project_id):
+            raise unavailable
+    else:
+        # A composing host may support an advisor before a Factory build is linked.
+        verify = getattr(app.state, "verify_studio_advisor_owner", None)
+        if not callable(verify) or await verify(
+            host_app_id=app_id, owner_user_id=user_id, dashboard_app_id=project_id,
+        ) is not True:
+            raise unavailable
+    return {}
+
+
 def register_studio_platform_hooks(registry: Any | None = None) -> None:
     """Install Studio's platform extension hooks.
 
@@ -996,7 +1046,8 @@ def register_studio_platform_hooks(registry: Any | None = None) -> None:
     assertable without depending on import side effects surviving a registry
     reset.
     """
-    (registry or get_platform_hooks()).register_bundle(
+    hooks = registry or get_platform_hooks()
+    hooks.register_bundle(
         {
             "chat_session_fields": bind_factory_session,
             "ask_context": studio_ask_context,
@@ -1005,6 +1056,7 @@ def register_studio_platform_hooks(registry: Any | None = None) -> None:
         source="mozaiks.studio",
         prepend=True,
     )
+    hooks.register_bundle({"chat_session_fields": _verify_advisor_resume}, source="mozaiks.studio", prepend=True)
 
 
 register_studio_platform_hooks()
@@ -1380,8 +1432,7 @@ class StudioDashboardBinding(BaseModel):
 
 
 def _dashboard_host_scope(principal: UserPrincipal) -> tuple[str, str]:
-    host_app_id = getattr(app.state, "loaded_app_id", None) or platform_app._resolve_default_app_id()
-    return _resolve_studio_scope(principal, app_id=host_app_id)
+    return _resolve_studio_scope(principal, app_id=_dashboard_host_id())
 
 
 async def _get_owned_dashboard_app_record(principal: UserPrincipal, dashboard_app_id: str) -> dict[str, Any]:
@@ -1421,6 +1472,75 @@ async def _dashboard_record_for_owner(host_app_id: str, user_id: str, dashboard_
     ):
         raise unavailable
     return record
+
+
+@app.get("/api/studio/apps/{dashboard_app_id}/advisor/sessions")
+async def list_studio_advisor_sessions(
+    dashboard_app_id: BuildIdentity, response: Response, principal: UserPrincipal = Depends(require_studio_user),
+) -> dict[str, list[dict[str, str]]]:
+    """List resumable conversations for this dashboard's owner and exact project."""
+    from mozaiksai.core.adapters.ag2_stream_storage import stream_id_for_run
+    from mozaiksai.core.data.persistence.namespaces import RuntimeCollections
+    from mozaiksai.core.multitenant import build_app_scope_filter
+    from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+
+    response.headers["Cache-Control"] = "no-store"
+    record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+    host, owner = _dashboard_host_scope(principal)
+    unavailable = HTTPException(status_code=404, detail="Dashboard app not found")
+    registry_id = record.get("build_registry_id")
+    if (record.get("owner_user_id") != owner or record.get("chat_app_id") != host
+            or not isinstance(registry_id, str) or not registry_id):
+        raise unavailable
+
+    # A composing host can key its advisor by the verified dashboard ID.
+    # Neither the workflow nor the mapping may be selected by the caller.
+    workflow = getattr(app.state, "studio_dashboard_advisor_workflow", None)
+    if getattr(app.state, "list_studio_app_bindings", None) is not None:
+        if not isinstance(workflow, str) or not workflow.strip():
+            raise unavailable
+        registry_id = dashboard_app_id
+    else:
+        if workflow is not None or record.get("app_id") != dashboard_app_id:
+            raise unavailable
+        workflow = "StudioAdvisor"
+
+    sessions = await _PERSISTENCE_MANAGER._coll()
+    scope = build_app_scope_filter(host)
+    rows = await sessions.find(
+        {**scope, "user_id": owner, "workflow_name": workflow,
+         "project_registry_id": registry_id, "status": int(WorkflowStatus.IN_PROGRESS)},
+        {"project_registry_id": 1, "last_updated_at": 1},
+    ).sort("last_updated_at", -1).to_list(length=100)
+    # Mongo equality also matches arrays. A caller-supplied selection must be one scalar.
+    threads = {
+        str(stream_id_for_run(host, row["_id"])): row for row in rows
+        if row.get("project_registry_id") == registry_id
+    }
+    if not threads:
+        return {"sessions": []}
+
+    # ChatSessions stores no workflow messages. Read only the first owner input
+    # per verified AG2 stream, excluding unopened chats and internal agent text.
+    events = sessions.database[RuntimeCollections.AG2_STREAM_EVENTS]
+    first_questions = await events.aggregate([
+        {"$match": {**scope, "stream_id": {"$in": list(threads)}, "event_class": "TextInput",
+                    "event_payload.metadata.source": "workflow_user", "event_payload.metadata.user_id": owner}},
+        {"$sort": {"stream_id": 1, "sequence": 1}},
+        {"$group": {"_id": "$stream_id", "question": {"$first": "$event_payload.content"}}},
+    ]).to_list(length=len(threads))
+    questions = {row["_id"]: row.get("question") for row in first_questions}
+    result = []
+    for stream_id, row in threads.items():
+        question = questions.get(stream_id)
+        updated = _utc_instant(row.get("last_updated_at"))
+        if not isinstance(question, str) or not question.strip() or not updated:
+            continue
+        label = " ".join(question.split())
+        if len(label) > 80:
+            label = label[:79].rstrip() + "\u2026"
+        result.append({"chat_id": row["_id"], "label": label, "updated_at": updated.isoformat()})
+    return {"sessions": result}
 
 
 async def _dashboard_ids_by_target(
@@ -3091,12 +3211,19 @@ async def get_dashboard_app_branding(
     version, resume = await _settings_build_context(record, kind="branding", dashboard_app_id=dashboard_app_id)
     result = {"dashboard_app_id": dashboard_app_id, "app_name": record.get("name") or record["app_id"], **({"resume": resume} if resume else {})}
     if version is None:
+        if not resume and (record.get("current_build_run") or {}).get("phase") == "genesis":
+            captured = await captured_brand(record, get_artifact_store())
+            if captured:
+                return {**result, "status": "no_build", "theme": captured,
+                        "preview_images": await to_thread(preview_images, captured)}
         return {**result, "status": "edit_" + resume["status"] if resume else "no_build"}
     if version.validation_status != ArtifactValidationStatus.PASSED or version.app_validation_status != "passed":
         return {**result, "status": "validation_required"}
+    archive = await _verified_app_bundle(version)
+    theme = _theme_from_archive(archive)
     return {
         **result, "status": "configured", "artifact_version_id": version.id,
-        "theme": await _saved_parent_theme(version),
+        "theme": theme, "preview_images": await to_thread(preview_images, theme, partial(_app_bundle_entries, archive)),
         **await _settings_refinement_projection(record, version, kind="branding", dashboard_app_id=dashboard_app_id),
     }
 
@@ -3485,7 +3612,11 @@ def _app_bundle_entries(zip_source: bytes, paths: set[str]) -> dict[str, bytes]:
 
 async def _saved_parent_theme(version) -> dict[str, Any]:
     """Get visual context from the same verified app archive the owner selected."""
-    entries = _app_bundle_entries(await _verified_app_bundle(version), {APP_THEME_PATH})
+    return _theme_from_archive(await _verified_app_bundle(version))
+
+
+def _theme_from_archive(archive: bytes) -> dict[str, Any]:
+    entries = _app_bundle_entries(archive, {APP_THEME_PATH})
     if APP_THEME_PATH not in entries:
         return {}
     try:
@@ -4740,6 +4871,8 @@ async def _app_contract_revision_inputs(source: BuildRecord, *, user_id: str, bu
 async def _failed_workflow_retry_contribution(
     body: WorkflowTriggerRequest, *, principal: UserPrincipal, app_id: str, user_id: str,
 ) -> TriggerRoutingContribution:
+    from pydantic import JsonValue
+
     from mozaiksai.core.multitenant import build_app_scope_filter
     from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER, validate_context_for_workflow
 
@@ -4753,7 +4886,7 @@ async def _failed_workflow_retry_contribution(
         {"_id": body.source_chat_id, "user_id": user_id, "workflow_name": body.workflow_id,
          **build_app_scope_filter(app_id)},
         {"status": 1, "run_build_binding": 1, "saved_genesis_review": 1, "trigger_meta": 1, "change_request_id": 1,
-         "revision_id": 1, "coding_participation": 1, "workflow_name": 1, "created_at": 1,
+         "revision_id": 1, "coding_participation": 1, "builder_options": 1, "workflow_name": 1, "created_at": 1,
          "session_router_session_id": 1, "journey_position": 1, "journey_key": 1,
          "journey_instance_id": 1, "journey_total_steps": 1, "journey_parent_chat_id": 1, "artifact_version_id": 1,
          "refinement_request_meta": 1, "revision_source_artifact_version_id": 1, "workflow_bundle_artifact_version_id": 1,
@@ -4780,6 +4913,10 @@ async def _failed_workflow_retry_contribution(
             seed["coding_participation"] = TypeAdapter(Literal["guided", "autonomous"]).validate_python(
                 source["coding_participation"],
             )
+        if source.get("builder_options") is not None:
+            seed["builder_options"] = TypeAdapter(
+                dict[str, JsonValue], config=ConfigDict(strict=True, allow_inf_nan=False, hide_input_in_errors=True),
+            ).validate_python(source["builder_options"])
         return TriggerRoutingContribution(
             workflow_id=body.workflow_id, journey_id=trigger_meta.get("journey_id"),
             context_seed=validate_context_for_workflow(body.workflow_id, seed),
@@ -5594,6 +5731,8 @@ async def _open_saved_value_idea(
         if (not idea or idea.host_app_id != app_id or record["owner_user_id"] != user_id
                 or idea.build_registry_id != body.build_registry_id or idea.revision != body.trigger_payload["revision"]):
             raise changed
+        if peer_notes is not None and not idea.description:
+            raise HTTPException(400, "A saved brief is required to attach feedback before the interview.")
         return record, idea
 
     record, idea = await selected()
@@ -5626,7 +5765,8 @@ async def _open_saved_value_idea(
             if await published(record, idea):
                 return result
             model = await select_studio_model(principal, body.refinement_model)
-            seed = {"saved_idea": idea.description}
+            # Leave an empty draft unseeded so the normal Value Engine opener asks for direction.
+            seed = {"saved_idea": idea.description} if idea.description else {}
             if peer_notes is not None:
                 seed["peer_notes"] = peer_notes
             if validate_context_for_workflow("ValueEngine", seed) != seed:
@@ -5645,7 +5785,7 @@ async def _open_saved_value_idea(
                 binding = _document_session_binding(launch.session_fields, record)
                 if (not idea.started or not binding or binding.build_id != record["current_build_run"]["build_id"]
                         or binding.phase != "genesis" or launch.workflow_id != "ValueEngine" or launch.chat_id != chat_id
-                        or launch.validated_context.get("saved_idea") != idea.description
+                        or launch.validated_context.get("saved_idea") != (idea.description or None)
                         or launch.validated_context.get("peer_notes") != peer_notes):
                     raise changed
                 await launch_prepared_workflow(launch)

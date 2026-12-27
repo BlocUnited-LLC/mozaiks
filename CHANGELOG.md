@@ -12,6 +12,38 @@ This project follows a practical pre-1.0 changelog format:
 
 ## Unreleased
 
+### Added
+
+- Every plan button now answers where the person is looking. `PricingCatalog`
+  renders the result its action returns (a panel, a message, an error with
+  Retry, a navigation or a checkout dialog) directly under the clicked card,
+  scrolled into view and focused, and takes optional `entry_line`, `strip`,
+  `faq` and `compare` copy. New `ActionOutcome` and `CheckoutPanel` primitives
+  and billing adapter methods (`startCheckout`, `mountCheckout`,
+  `loadSubscription`, `changePlanHref`, `openPayments`) let a host plug in its
+  own checkout without forking. The MozaiksPay pack's `/pricing` now starts
+  checkout from each plan and marks the signed-in customer's plan; its broken
+  "Manage Billing" button on `/pricing` is gone. A failed action on any schema
+  page now shows a focused alert instead of an unfocused line below the
+  section, and any control (a card, `ActionButton`, `Form` or button) that
+  targets checkout or the payments portal goes through the billing adapter.
+  Pricing groups in `subscriptions.yaml` and page config take the same
+  optional `entry_line`, `strip`, `faq` and `compare` copy, and a new
+  `show_plans: false` marks a tab with no plan cards; an empty `plan_ids`
+  still means every plan. Hosts with a fixed header set `--mozaiks-scroll-offset`.
+  [Every plan action answers visibly](docs/architecture/mozaiksai/subscription-pricing-catalog.md#every-plan-action-answers-visibly).
+- Customers see their subscription on their profile: the MozaiksPay pack's
+  **Plan & billing** page at `/me?tab=billing` (replacing **Billing & usage** at
+  `/me?tab=tokens`, which has no redirect) shows the plan, price, status,
+  renewal or end date and included usage, with Change plan, Manage payments and
+  Cancel plan, using the subscriber's own recorded plan name and allowances
+  even after that offer is retired. `SubscriptionProfileTab` replaces
+  `TokenStatusTab`.
+  [Profile contract](docs/architecture/foundations/profile-panel-contract.md).
+- `web_shell/live-traversal/plan-journey.js` checks any subscription app:
+  `assertEveryControlAnswers`, `runPlanJourney` and `planStateFixtures`. Builds
+  that select the MozaiksPay pack record whether every control on the
+  generated `/pricing` and `/billing` answers.
 
 ### Changed
 
@@ -172,6 +204,24 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Module actions no longer re-read the app's data contract
+  (`app/data/contract.json`) and secret policy (`app/security/secrets.yaml`) on
+  every alias lookup and database handle. Each file is now parsed once per
+  version on disk and re-read when it changes, so edits still apply without a
+  restart. A returned value was read no more than 5 seconds before the call's
+  last filesystem check; the only exception is the uncached fallback when
+  every attempt exceeds that. So a rewrite that keeps the file's size and puts
+  back its old modification time is seen on the next call on Linux and macOS,
+  and within 5 seconds on Windows. Each file has its own lock, so a slow file
+  never holds up reads of another. Environment variables are still read on
+  every call. On a 633 KB
+  contract a lookup drops from 5 to 30 ms, depending on machine load, to about
+  0.3 ms, so a page that fires several actions at once no longer queues them
+  for seconds (App Zero's pricing page showed "Billing status unavailable"
+  because of this).
+  `load_app_data_contract` and `load_secret_contract` now return a shared,
+  read-only `dict`: changing it raises `TypeError`, `copy.deepcopy` gives a
+  mutable copy, and JSON and YAML dump it like a plain `dict`.
 - A workflow run whose agent turn fails now ends on Python 3.11 instead of
   waiting forever. Mozaiks supports Python 3.11, and CI and the app preview
   image (`infra/docker/Dockerfile.preview`) run it; the runtime and
@@ -1808,6 +1858,16 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Security
 
+- The `e2b` extra now requires `e2b` 2.68.1 or later. Every `e2b` release the
+  extra previously allowed (2.44.0 through 2.68.0) requires `wcmatch` below
+  13.0.0, so `mozaiks[e2b]` could install
+  `wcmatch` 12.0.4, which is affected by GHSA-5fhc-4v76-7q52
+  (CVE-2026-141598, medium: slow matching of untrusted paths against patterns
+  with several `**`). `e2b` 2.68.1 no longer depends on `wcmatch`. Upgrading
+  with `pip install -U "mozaiks[e2b]"` now replaces an older `e2b`; remove a
+  leftover `wcmatch` with `pip uninstall wcmatch` if nothing else needs it.
+  The development install now includes the E2B SDK, so the CI dependency
+  audit checks it too.
 - The admin API's stats, runs, sessions and usage reads now honour an
   admin's app binding. An admin whose sign-in token carries an app claim
   (`AUTH_APP_ID_CLAIM` or `KEYCLOAK_APP_ID_CLAIM`) reads only that app: an
