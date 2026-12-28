@@ -1425,10 +1425,22 @@ Missing worker pages fail instead of being synthesized from incomplete hints.
 When an initial task owns just one declarative page and matches its reviewed
 plan, the worker schema requires explicit nulls for `manifest`, `journeys` and
 `custom_route_bundle`. The page primitives, action bindings, theme, shell and
-asset contracts stay available. The live worker and its correction turn use
-the same projection. The runner validates the original response again against
-`AppSchemaOutput` before file admission. Mixed ownership, custom React pages,
-revisions, bundle repairs and standalone generation keep the full schema.
+asset contracts stay available.
+
+For an initial, reviewed task that owns all custom React pages, both registry
+files and no declarative pages, the worker omits the top-level `pages` field.
+It still authors the full `custom_route_bundle`, including JSX, interactions
+and route metadata. When it owns `app.json`, `manifest.pages` still covers
+the whole app's declarative inventory. The task can also own journeys,
+branding, shell settings and assets.
+
+The worker and its correction turn use the same schema. An unexpected
+top-level `pages` field fails the custom task's first validation, even if
+empty. The runner then restores `pages: []` for a valid response and checks
+the canonical `AppSchemaOutput` before recording task completion. A retry
+omits only that restored empty list from its example and preserves the saved
+evidence. Mixed page ownership, ambiguous assignments, revisions, bundle
+repairs and standalone generation keep the full schema.
 
 During a feature revision, a reviewed collection page can retain its accepted
 layout and Create action while adding a result column and a selected-record

@@ -163,7 +163,67 @@ def _matches_action(node, workflow: str, fields: list[str], row_key: str) -> boo
             or names is None or names.type != "array" or _literal(props.get(b"workflow")) != workflow):
         return False
     actual = [_literal(child) for child in names.named_children]
-    return len(actual) == len(fields) and set(actual) == set(fields)
+    return len(actual) == len(fields) and set(actual) == set(fields) and not _hidden_on_restore(node, record.text)
+
+
+def _hidden_on_restore(tag, record: bytes) -> bool:
+    """Detect a restored selection behind an independent create/edit switch."""
+    node = tag
+    modes = set()
+    while node and node.type != "statement_block":
+        parent = node.parent
+        if parent and parent.type in {"ternary_expression", "binary_expression"}:
+            condition = None
+            if parent.type == "ternary_expression" and node == parent.child_by_field_name("consequence"):
+                condition = parent.child_by_field_name("condition")
+            if (parent.type == "binary_expression" and parent.child_by_field_name("operator").text == b"&&"
+                    and node == parent.child_by_field_name("right")):
+                condition = parent.child_by_field_name("left")
+            checks = [condition] if condition else []
+            while checks:
+                test = checks.pop()
+                if test.type == "parenthesized_expression":
+                    checks.extend(test.named_children)
+                    continue
+                if test.type != "binary_expression":
+                    continue
+                op = test.child_by_field_name("operator").text
+                right = test.child_by_field_name("right")
+                if op == b"===" and _literal(right) == "edit":
+                    modes.add(test.child_by_field_name("left").text)
+                if op == b"&&":
+                    checks.extend(test.named_children)
+        node = parent
+    if not node or not modes:
+        return False
+    selected = False
+    setters = set()
+    for statement in node.named_children:
+        if statement.type != "lexical_declaration":
+            continue
+        for decl in statement.named_children:
+            name, value = decl.child_by_field_name("name"), decl.child_by_field_name("value")
+            if (not name or name.type != "array_pattern" or name.named_child_count != 2
+                    or not value or value.type != "call_expression"):
+                continue
+            state, setter = name.named_children
+            fn = value.child_by_field_name("function").text
+            selected |= fn == b"useRecordSelection" and state.text == record
+            if (state.text in modes and fn in {b"useState", b"React.useState"}
+                    and _literal(value.child_by_field_name("arguments").named_child(0)) == "create"):
+                setters.add(setter.text)
+    if not selected or not setters:
+        return False
+    # Leave custom editors with a selection-driven synchronization effect alone.
+    for statement in node.named_children:
+        if statement.type != "expression_statement" or not statement.named_child_count:
+            continue
+        call = statement.named_child(0)
+        fn = call.child_by_field_name("function")
+        if (fn and fn.text.removeprefix(b"React.") in {b"useEffect", b"useLayoutEffect"}
+                and record in call.text and any(setter in call.text for setter in setters)):
+            return False
+    return True
 
 
 def _renders_action(source: str, path: str, workflow: str, fields: list[str], row_key: str) -> bool:
@@ -225,7 +285,9 @@ def validate_page_workflows(files: dict[str, str], workflows: list[dict]) -> lis
                 f"Register the page for {route}, import {{ RecordWorkflowAction }} from '@mozaiks/chat-ui' "
                 f"and render <RecordWorkflowAction workflow={json.dumps(name)} fields={{{json.dumps(fields)}}} "
                 f"record={{selectedRecord}} recordKeyField={json.dumps(row_key)} /> with the saved row. "
-                "Keep the key local. A start receipt is not an answer."
+                "Keep the key local. A start receipt is not an answer. Show the action on a restored record "
+                "without a click. For editable records use useRecordEditor from ../../lib/recordEditor.js "
+                "instead of a separate mode initialized to create."
             ),
         })
     return failures

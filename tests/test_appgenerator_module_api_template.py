@@ -539,7 +539,8 @@ class TestAgentsYamlModuleApiGuidance:
         guidance = _app_schema_agent_section(_agents_text())
         assert "render one page heading" in guidance
         assert "PageHeader" in guidance and "PageFrame" in guidance
-        assert "{ upgradePrompt: true } as the fifth argument for explicit user attempts only" in guidance
+        assert "moduleAction('reports/generate', input, { upgradePrompt: true })` for explicit user attempts only" in guidance
+        assert "moduleAction(moduleId, actionId, input, scope, options)" in guidance
         assert "{ upgradePrompt: false } on background reads" in guidance
         assert "entitlementUpgradePath(err)" not in guidance
         assert "{ upgradePrompt: true }" in _page_bundle_section(_file_contracts_text())

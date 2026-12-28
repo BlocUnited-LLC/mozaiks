@@ -57,6 +57,10 @@ def test_page_author_receives_the_same_record_binding_that_validation_accepts(ag
     assert 'recordKeyField="sample_id"' in author.system_message
     assert 'useRecordSelection(rows, "sample_id", "notes.samples")' in author.system_message
     assert "stable query inputs" in author.system_message
+    assert "visible editor and action from the restored selectedRecord" in author.system_message
+    assert "preserve unsaved edits on list refresh" in author.system_message
+    assert 'useRecordEditor(rows, "sample_id", "notes.samples", emptyDraft)' in author.system_message
+    assert "setSelectedRecord(savedRow)" in author.system_message
     files = _files(f"{IMPORT}\nexport default function Notes({{ row }}) {{ return {TAG}; }}")
     result = validate_workflow_integration_contract(files, _context())
     assert result["passed"], result["failed_tests"]
@@ -112,6 +116,28 @@ def test_missing_or_incorrect_action_routes_back_to_the_real_page(jsx):
     result = validate_workflow_integration_contract(files, _context())
     assert not result["passed"]
     assert [(item["test"], item["path"]) for item in result["failed_tests"]] == [("workflow_page_input", PAGE)]
+
+
+def test_restored_selection_cannot_hide_its_workflow_behind_click_only_edit_mode():
+    source = f"""{IMPORT}
+        export default function Notes() {{
+          const [row, select] = useRecordSelection(rows, 'sample_id', 'notes.samples');
+          const [view, show] = useState('create');
+          return <main><button onClick={{() => show('edit')}}>Edit</button>
+            {{row && view === 'edit' ? <aside>{TAG}</aside> : null}}
+          </main>;
+        }}
+    """
+    result = validate_workflow_integration_contract(_files(source), _context())
+    assert not result["passed"]
+    assert "useRecordEditor" in result["failed_tests"][0]["fix_suggestion"]
+    for guard in ("view === 'edit'", "(view === 'edit' && row)", "row && view === 'edit'"):
+        direct = source.replace(f"row && view === 'edit' ? <aside>{TAG}</aside> : null", f"{guard} && {TAG}")
+        assert not validate_workflow_integration_contract(_files(direct), _context())["passed"]
+    for change in ("const view = row ? 'edit' : 'create';",
+                   "const [view, show] = useState('create'); useEffect(() => { if (row) show('edit') }, [row]);"):
+        valid = source.replace("const [view, show] = useState('create');", change)
+        assert validate_workflow_integration_contract(_files(valid), _context())["passed"]
 
 
 def _validate_loader(body):

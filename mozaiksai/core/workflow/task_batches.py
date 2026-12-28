@@ -1581,12 +1581,12 @@ async def _run_one_task(
             elif last_error:
                 display = rejected_output
                 if scope and display:
-                    # Undo only restored null defaults in the example shown on
+                    # Undo only restored defaults in the example shown on
                     # retry. Never erase a conflicting value or change evidence.
                     candidate = json.loads(display)
                     if isinstance(candidate, dict):
                         for key in registry[agent_name].model_fields.keys() - scope.response_model.model_fields.keys():
-                            if candidate.get(key) is None:
+                            if candidate.get(key) == ([] if key == scope.omitted_list else None):
                                 candidate.pop(key, None)
                         display = json.dumps(candidate, separators=(",", ":"))
                 if display is not None and workflow_name == "AppGenerator" and task.get("task_type") == "business_services":
@@ -1679,7 +1679,15 @@ async def _run_one_task(
                     output, workflow_name=workflow_name, task=task, base_context=base_context,
                     task_context=task_context, retained_ask_callers=retained_ask_callers,
                 )
-                # Check ownership on the same files that assembly and repair will write.
+                # Report React binding, declarative binding, plan and schema errors
+                # together so the page worker sees them all in one correction.
+                page_failures: list[str] = []
+                if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle" and not used_offer:
+                    from factory_app.workflows.AppGenerator.tools.page_module_bindings import (
+                        bind_custom_pages,
+                    )
+
+                    bind_custom_pages(output, task_context, failures=page_failures)
                 extract_files = extract_code_file_map_from_payload
                 if workflow_name == "AppGenerator" and task.get("task_type") in {"api_surface", "refinement_harness"}:
                     from factory_app.workflows.AppGenerator.tools.code_file_utils import (
@@ -1710,9 +1718,6 @@ async def _run_one_task(
                     owned_paths=task.get("owned_paths") or [],
                     subscription_contract=subscription_contract, context_variables=task_context,
                 )
-                # A page task's binding, identity and schema errors are raised
-                # together below, so its one bounded correction sees them all.
-                page_failures: list[str] = []
                 # The selected page compilation already contains resolved action endpoints.
                 # All page files still undergo final endpoint, identity and row-binding validation below.
                 if not (used_offer and task.get("task_type") == "page_bundle"):

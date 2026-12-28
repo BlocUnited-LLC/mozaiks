@@ -5678,7 +5678,7 @@ models:
         description: Contract fields or upstream design references this file satisfies.
       content:
         type: str
-        description: Complete React source for the custom page file.
+        description: Complete React page source. Use direct moduleAction('module_id/action_id', input) references from the approved HTTP inventory. Factory compiles the calls.
 
   AppCustomRouteBundle:
     type: model

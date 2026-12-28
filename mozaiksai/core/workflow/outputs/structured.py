@@ -265,10 +265,10 @@ def _omit_generated_field_titles(schema: dict[str, Any]) -> None:
 
 def task_response_model(
     canonical: type[BaseModel], *, mode: str | None = None, inactive: str | None = None,
-    required_nulls: tuple[str, ...] = (),
+    required_nulls: tuple[str, ...] = (), omit_list: str | None = None,
 ) -> type[BaseModel]:
-    """Project a worker mode or require explicit nulls for unowned nullable fields."""
-    key = (mode, inactive, *required_nulls)
+    """Narrow a worker response to its assigned mode or owned fields."""
+    key = (mode, inactive, omit_list, *required_nulls)
     models = _task_response_models.setdefault(canonical, {})
     cached = models.get(key)
     if cached is not None:
@@ -277,7 +277,14 @@ def task_response_model(
     for name in required_nulls or ((inactive,) if inactive else ()):
         if canonical.model_fields[name].default is not None:
             raise ValueError(f"{canonical.__name__}.{name} no longer defaults to null")
-    if required_nulls:
+    if omit_list is not None:
+        field = canonical.model_fields[omit_list]
+        if mode is not None or inactive is not None or required_nulls:
+            raise ValueError("List omission cannot also select another projection")
+        if not field.is_required() or get_origin(field.annotation) is not list or canonical.model_config.get("extra") != "forbid":
+            raise ValueError(f"{canonical.__name__}.{omit_list} must be a required list on a closed model")
+        del fields[omit_list]
+    elif required_nulls:
         if mode is not None or inactive is not None:
             raise ValueError("Explicit null projection cannot also select a worker mode")
         for name in required_nulls:

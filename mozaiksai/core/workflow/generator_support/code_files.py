@@ -33,6 +33,13 @@ from .subscription_data_contract import ensure_subscription_assignment_stores
 
 logger = logging.getLogger(__name__)
 
+_PAGE_PATCH_OUTPUTS = {
+    "theme_config_patch": "brand/theme_config.json",
+    "shell_config": "config/shell.json",
+    "asset_manifest": "config/asset_manifest.json",
+}
+APP_SCHEMA_JSON_OUTPUTS = {"journeys": "config/journeys.json", **_PAGE_PATCH_OUTPUTS}
+
 _MODULE_CONTRACT_FILENAMES = {
     "admin.yaml",
     "events.yaml",
@@ -383,12 +390,7 @@ def _materialize_app_schema_file_map(
             default_flow_style=False,
         )
 
-    optional_json_outputs = {
-        "theme_config_patch": "brand/theme_config.json",
-        "shell_config": "config/shell.json",
-        "asset_manifest": "config/asset_manifest.json",
-    }
-    for key, path in optional_json_outputs.items():
+    for key, path in _PAGE_PATCH_OUTPUTS.items():
         value = payload.get(key)
         if isinstance(value, dict):
             file_map[path] = json.dumps(value, indent=2, ensure_ascii=False)
@@ -979,12 +981,6 @@ def extract_code_file_entries_from_payload(
 
 
 _FILE_ENTRY_LANES = ("code_files", "python_files", "database_files", "model_files", "js_files")
-_APP_SCHEMA_JSON_OUTPUTS = {
-    "journeys": "config/journeys.json",
-    "theme_config_patch": "brand/theme_config.json",
-    "shell_config": "config/shell.json",
-    "asset_manifest": "config/asset_manifest.json",
-}
 
 
 def discard_pack_owned_outputs(payload: Any, pack_paths: frozenset[str]) -> tuple[Any, list[str]]:
@@ -1043,7 +1039,7 @@ def discard_pack_owned_outputs(payload: Any, pack_paths: frozenset[str]) -> tupl
                 continue
             kept_pages.append(page)
         result["pages"] = kept_pages
-    for key, path in _APP_SCHEMA_JSON_OUTPUTS.items():
+    for key, path in APP_SCHEMA_JSON_OUTPUTS.items():
         if path in pack_paths and result.get(key) is not None:
             result[key] = None
             dropped.add(path)
