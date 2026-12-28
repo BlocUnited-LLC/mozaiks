@@ -66,7 +66,6 @@ async def test_review_is_preserved_across_draft_approval_and_reload(config, revi
 @pytest.mark.parametrize("change", [
     {"alternatives": []}, {"peer_hypotheses": []}, {"peer_hypotheses": [" "]}, {"decision_focus": "other"},
     {"switching_reason": ""}, {"approved": True}, {"observations": ["Unverified"]},
-    {"alternatives": [{**COMPARISON["alternatives"][0], "basis": "app_context"}]},
     {"alternatives": [{**COMPARISON["alternatives"][0], "basis": "verified"}]},
 ])
 async def test_unsupported_evidence_never_becomes_an_opportunity(review, change):
@@ -97,6 +96,66 @@ def market(monkeypatch):
     inline = AsyncMock(return_value=CHOICE)
     monkeypatch.setattr(opportunity_review, "use_ui_tool", inline)
     return SimpleNamespace(hooks=hooks, provider=provider, inline=inline)
+
+
+@pytest.mark.parametrize("select_report", [False, True])
+async def test_unfounded_app_claims_recover_in_one_interview_and_stay_tentative(market, review, select_report):
+    alternative = COMPARISON["alternatives"][0]
+    raw = {**COMPARISON, "alternatives": [
+        {**alternative, "basis": "app_context"},
+        {**alternative, "name": "Call log", "basis": "owner_report"},
+        {**alternative, "name": "Contact list", "basis": "app_context"},
+    ]}
+    review.context.update(existing_experience_summary="  ", app_context_summary={}, saved_idea="Find callers")
+    if not select_report:
+        market.inline.return_value = {"action": "continue", **INVITE}
+    result = await record_opportunity_review(raw["agent_message"], StructuredOutputOverlay(review.context, raw))
+    assert result == {"outcome": "ready"}
+    corrected = review.context["opportunity_review"]
+    assert [a["basis"] for a in corrected["alternatives"]] == ["hypothesis", "owner_report", "hypothesis"]
+    assert raw["alternatives"][0]["basis"] == "app_context"
+    market.inline.assert_awaited_once()
+    payload = market.inline.await_args.args[1]
+    assert payload["unverified_app_context"] is True and payload["opportunity_review"] == corrected
+    assert [call.kwargs["phase"] for call in market.provider.await_args_list] == (
+        ["prepare", "resolve"] if select_report else ["prepare"]
+    )
+    assert all(call.kwargs["opportunity_review"] == corrected for call in market.provider.await_args_list)
+    assert review.context["market_evidence"] == (REPORT if select_report else None)
+    review.store.save_concept.assert_not_awaited()
+
+    comparison = {
+        "current_approach": "Open a directory", "limitation": "Long names require typing",
+        "proposed_difference": "Lookup by number", "outcome_measure": "Seconds to open", "basis": "app_context",
+    }
+    review.context["structured_output"]["comparison"] = comparison
+    review.context["opportunity_outcome"] = "ready"
+    assert (await manifest.save_value_manifest(review.context))["outcome"] == "approved"
+    assert comparison["basis"] == "app_context"
+    saved = review.store.save_concept.await_args.kwargs["concept_record"]["Blueprint"]
+    for view in (saved, review.emitted[0][1]["blueprint"], review.context["value_manifest"]):
+        assert view["opportunity_review"] == corrected
+        assert view["comparison"]["basis"] == "hypothesis"
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("app_intelligence_catalog", {"features": ["Directory"]}), ("app_context_summary", {"version": "one"}),
+    ("existing_experience_summary", "Search the directory"), ("app_intelligence_summary", "Directory indexed"),
+])
+async def test_supplied_context_preserves_app_attribution(market, review, key, value):
+    review.context[key] = value
+    raw = {**COMPARISON, "alternatives": [{**COMPARISON["alternatives"][0], "basis": "app_context"}]}
+    await record_opportunity_review(raw["agent_message"], StructuredOutputOverlay(review.context, raw))
+    assert review.context["opportunity_review"] == raw
+    assert "unverified_app_context" not in market.inline.await_args.args[1]
+
+
+async def test_unverified_app_claim_cannot_recover_a_different_turn(market, review):
+    raw = {**COMPARISON, "alternatives": [{**COMPARISON["alternatives"][0], "basis": "app_context"}]}
+    with pytest.raises(ValueError, match="current research turn"):
+        await record_opportunity_review("Stale", StructuredOutputOverlay(review.context, raw))
+    market.provider.assert_not_awaited()
+    assert "opportunity_review" not in review.context
 
 
 async def test_selected_report_survives_replay_and_approval_without_researching_again(config, market, review):

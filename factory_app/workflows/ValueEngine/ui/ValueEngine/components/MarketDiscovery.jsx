@@ -52,6 +52,9 @@ function Interview({ scope, onResponse }) {
     <p className="text-xs font-medium text-muted-foreground">{review.industry} · Before the first draft</p>
     <h3 className="text-lg font-semibold">{questions[review.decision_focus]}</h3>
     <p>{review.task}</p>
+    {scope.unverified_app_context && <p className="text-muted-foreground">
+      No saved app details were available. Treat assumptions about what the app does today as hypotheses to check.
+    </p>}
     {!showingReport && choice !== 'use_evidence' && <ValueRecommendation concept={{ opportunity_review: review }}/>}
     <details className="space-y-2">
       <summary className="cursor-pointer font-medium">What people might use today</summary>

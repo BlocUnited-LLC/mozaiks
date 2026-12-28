@@ -16,6 +16,7 @@ from factory_app.app.modules.app_registry.backend.service import AppRegistryServ
 from factory_app.workflows._shared.benchmarks import BenchmarkSpec
 from factory_app.workflows._shared.platform.build_target import require_build_binding
 from factory_app.workflows.ValueEngine.tools.opportunity_review import (
+    ground_app_basis,
     validated_market_evidence,
     validated_opportunity,
 )
@@ -204,6 +205,7 @@ async def save_value_manifest(
     if "comparison" in structured_output:
         try:
             validate_comparison(comparison)
+            ground_app_basis(context_variables, comparison)
         except ValueError as exc:
             return {"success": False, "outcome": "blocked", "error": str(exc)}
     validation_plan = structured_output.get("validation_plan")

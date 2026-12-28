@@ -1,6 +1,7 @@
 """Persist the private, pre-concept comparison from one existing research turn."""
 
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from factory_app.workflows._shared.benchmarks import BenchmarkSpec
@@ -44,7 +45,23 @@ def validated_market_evidence(value: Any) -> dict[str, Any]:
     return report
 
 
-async def _selected_report(context: Any, review: dict[str, Any]) -> dict[str, Any] | None:
+def ground_app_basis(context: Any, comparison: dict[str, Any]) -> bool:
+    """Downgrade only an unsupported app attribution in a validated, detached draft."""
+    if comparison["basis"] != "app_context":
+        return False
+    for key in ("app_intelligence_catalog", "app_context_summary"):
+        value = context.get(key)
+        if isinstance(value, Mapping) and value:
+            return False
+    for key in ("existing_experience_summary", "app_intelligence_summary"):
+        value = context.get(key)
+        if isinstance(value, str) and value.strip():
+            return False
+    comparison["basis"] = "hypothesis"
+    return True
+
+
+async def _selected_report(context: Any, review: dict[str, Any], *, corrected: bool) -> dict[str, Any] | None:
     app_id, user_id, chat_id = (context.get(key) for key in ("app_id", "user_id", "chat_id"))
     if context.get("workflow_name") != "ValueEngine" or not all(
         isinstance(value, str) and value.strip() for value in (app_id, user_id, chat_id)
@@ -65,6 +82,8 @@ async def _selected_report(context: Any, review: dict[str, Any]) -> dict[str, An
         return None
     review_id = prepared["review_id"]
     payload = {"chat_id": chat_id, "review_id": review_id, "opportunity_review": detach(review)}
+    if corrected:
+        payload["unverified_app_context"] = True
     tenant, workspace = prepared.get("tenant_id"), prepared.get("workspace_id")
     if tenant is not None or workspace is not None:
         if not all(isinstance(value, str) and re.fullmatch(r"\S{1,256}", value) for value in (tenant, workspace)):
@@ -109,12 +128,11 @@ async def record_opportunity_review(agent_message: str, context_variables: Any =
     review = validated_opportunity(context_variables.get("structured_output"))
     if agent_message != review["agent_message"]:
         raise ValueError("Use the finding from the current research turn")
-    if any(item["basis"] == "app_context" for item in review["alternatives"]) and not any(
-        context_variables.get(key) for key in (
-            "app_intelligence_catalog", "app_context_summary", "existing_experience_summary", "app_intelligence_summary",
-        )
-    ):
-        raise ValueError("A comparison based on the app needs supplied app context")
+    # Use the same attribution for the host's review ID, the owner and replay.
+    corrected = False
+    for item in review["alternatives"]:
+        if ground_app_basis(context_variables, item):
+            corrected = True
     context_variables.set("opportunity_review", review)
-    context_variables.set("market_evidence", await _selected_report(context_variables, review))
+    context_variables.set("market_evidence", await _selected_report(context_variables, review, corrected=corrected))
     return {"outcome": "ready"}
