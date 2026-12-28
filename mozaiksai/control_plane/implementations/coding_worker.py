@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import io
 import logging
 import tempfile
 import uuid
@@ -56,6 +58,7 @@ from mozaiksai.core.artifacts.models import (
     canonical_bundle_archive_path,
     resolve_canonical_bundle_entry,
 )
+from mozaiksai.core.runtime.app.provenance import read_bundle_runtime
 from mozaiksai.core.semantics.implementation_artifacts import (
     ImplementationArtifactError,
     prove_workspace_handler_extension,
@@ -63,10 +66,16 @@ from mozaiksai.core.semantics.implementation_artifacts import (
 from mozaiksai.core.validation.generated_app import validate_generated_app_candidate
 from mozaiksai.core.workflow.generator_support.app_validation_strategy import (
     APP_VALIDATION_STRATEGIES,
+    configured_app_runtime_image_id,
     resolve_app_validation_strategy,
 )
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     SHARED_PACK_OUTPUT_PATHS,
+)
+from mozaiksai.source_revision import (
+    RuntimeRevisionRefused,
+    current_runtime_revision,
+    require_validator_runtime,
 )
 
 _ELIGIBLE_CHANGE_CLASSES = {"patch"}
@@ -726,6 +735,56 @@ TEMPLATE_PACK_OUTPUT_GUIDANCE = (
     "cannot change them: customize the app through its own files (an app-owned page, component or route, or "
     "a pack's app-owned extension file such as a workspace handler), or upgrade the pack"
 )
+
+
+def _refinement_runtime_record(
+    files: dict[str, str | bytes], validation: dict[str, Any], strategy: str,
+) -> dict[str, str]:
+    """Bind export to this validated snapshot, without repinning the parent's files."""
+    if validation.get("validation_status") != "passed":
+        return RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "candidate validation did not pass").record()
+    try:
+        runtime = read_bundle_runtime(files)
+        revision = current_runtime_revision().commit
+        if runtime.source != "pinned" or runtime.revision != revision:
+            raise RuntimeRevisionRefused("RUNTIME_REVISION_MISMATCH", "the edited bundle does not pin Studio's commit")
+
+        from factory_app.workflows.AppGenerator.tools.app_runtime_smoke import (
+            generated_acceptance_scope,
+            generated_smoke_evidence_issue,
+        )
+
+        image_id = configured_app_runtime_image_id()
+        if not image_id:
+            raise RuntimeRevisionRefused("RUNTIME_REVISION_MISMATCH", reason="no_test_image")
+        acceptance = validation["app_bundle_acceptance_result"]
+        smoke = acceptance.get("app_runtime_smoke")
+        load = acceptance.get("app_runtime_load")
+        build = validation["app_validation_result"]
+        # E2B can run the subsequent build. Both strategies require the exact
+        # local image and source observed by the contained acceptance gate.
+        if not (
+            acceptance.get("status") == "passed"
+            and isinstance(smoke, dict) and isinstance(load, dict)
+            and smoke.get("acceptance_scope") == generated_acceptance_scope()
+            and load.get("worker_containment_verified") is True
+            and load.get("validator_image_id") == image_id
+            and load.get("source_content_sha256") == smoke.get("source_content_sha256")
+            and validation.get("validation_strategy") == build.get("validation_strategy") == strategy
+            and strategy in ("docker", "e2b")
+            and build.get("sandbox_provider") == strategy
+            and build.get("sandbox_terminated") is True
+        ):
+            raise RuntimeRevisionRefused("RUNTIME_REVISION_MISMATCH", "candidate validator evidence disagrees")
+        if (strategy == "docker" or "sandbox_image_id" in build) and build.get("sandbox_image_id") != image_id:
+            raise RuntimeRevisionRefused("RUNTIME_REVISION_MISMATCH", "candidate build image differs from acceptance")
+        issue = generated_smoke_evidence_issue(smoke, files, image_id)
+        if issue:
+            raise RuntimeRevisionRefused("RUNTIME_REVISION_MISMATCH", issue)
+        require_validator_runtime(revision, image_id)
+    except RuntimeRevisionRefused as refusal:
+        return refusal.record()
+    return {"status": "pinned", "revision": revision, "validator_image_id": image_id}
 
 
 def resolve_coding_validation_strategy(raw: str | None) -> str:
@@ -1628,20 +1687,29 @@ class ScopedRefinementCodingWorker:
             raise RuntimeError(
                 f"STAGING_VERIFICATION_FAILED: workspace harvest found scope violations: {details}"
             )
+        if any(file.modified for file in harvest.files):
+            raise RuntimeError("STAGING_VERIFICATION_FAILED: files changed after validation")
         verified_manifest = staged_workspace.editable_manifest | staged_workspace.read_only_manifest
+        snapshot: dict[str, str | bytes] = {**merged_files, **(preserved_assets or {})}
+        runtime_record = await asyncio.to_thread(
+            _refinement_runtime_record, snapshot, validation_result, plan.validation_strategy,
+        )
 
         bundle_name = f"refinement_{bundle_token}"
         zip_path = bundle_root / f"{bundle_name}.zip"
         try:
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+            # Archive the exact bytes checked above, never a second read of mutable staging files.
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zipf:
                 for rel_path in sorted(verified_manifest):
-                    zipf.write(workspace_dir / rel_path, arcname=f"{bundle_name}/{rel_path}")
+                    zipf.writestr(f"{bundle_name}/{rel_path}", snapshot[rel_path])
+            zip_bytes = buffer.getvalue()
+            zip_path.write_bytes(zip_bytes)
         except OSError as exc:
             raise RuntimeError(
                 f"ARTIFACT_ZIP_FAILED: could not create artifact bundle at {zip_path} — {exc}"
             ) from exc
 
-        zip_bytes = zip_path.read_bytes()
         zip_sha = hashlib.sha256(zip_bytes).hexdigest()
 
         # Persist to content store if a non-local backend is configured.
@@ -1655,6 +1723,7 @@ class ScopedRefinementCodingWorker:
             "validation_strategy": plan.validation_strategy,
             "validation_status": "",  # filled after status is resolved below
             "validation_result": validation_result,
+            "runtime_revision": runtime_record,
             "app_bundle_acceptance": validation_result["app_bundle_acceptance_result"],
             "validation_evidence": validation_result["app_bundle_acceptance_result"].get("validation_evidence"),
             "app_validation_result": validation_result["app_validation_result"],
@@ -1710,7 +1779,7 @@ class ScopedRefinementCodingWorker:
                 {
                     "path": canonical_bundle_archive_path(bundle_name),
                     "sha256": zip_sha,
-                    "size_bytes": zip_path.stat().st_size,
+                    "size_bytes": len(zip_bytes),
                     "content_type": "application/zip",
                 }
             ],

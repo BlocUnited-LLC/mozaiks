@@ -1210,6 +1210,20 @@ MongoDB record fits its document limit. Oversize inputs fail before capture.
 Version 1 bindings lack this immutable evidence and require a new Factory build;
 existing records are never backfilled or rewritten.
 
+### Downloading an edited app
+
+The worker checks the staged app's existing runtime pin against the running
+Studio commit and the exact image used for the contained load and smoke checks.
+The observer must cover the edited files, including preserved assets. A Docker
+build must also report that image. The worker archives those same bytes and
+records the verified revision and image on the child, or an export refusal if
+it cannot prove the match. It never copies the parent's runtime record or
+changes the pin after validation.
+
+Accepting a patch does not override a refusal. Download still checks the
+published commit and the archive. Rebuild with a matching Studio and validator
+if the existing app pin cannot be verified.
+
 ### What the coding worker does NOT do
 
 - It does not modify the live workspace. All writes go to a staging area.
