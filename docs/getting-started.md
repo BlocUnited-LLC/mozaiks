@@ -3,8 +3,13 @@
 ## Prerequisites
 
 - Python 3.11+
-- Node.js 20.19+ or 22.12+ (required by the Vite 8 frontend toolchain)
-- Docker Desktop — [download here](https://www.docker.com/products/docker-desktop/) if you use the local MongoDB container below; optional with an existing MongoDB server
+- Node.js 20.19+ or 22.12+, with npm (the Studio frontend builds with Vite 8,
+  which requires Node.js `^20.19.0 || >=22.12.0`)
+- Git. Clone the repository rather than downloading a ZIP: Studio reads the
+  checkout's commit to test and export apps.
+- Docker Desktop (Docker Engine on Linux) — [download here](https://www.docker.com/products/docker-desktop/).
+  Studio tests every app it builds in a local Docker image, so app builds need
+  Docker running. Docker can also run the local MongoDB container below.
 
 Mozaiks installs Tree-sitter parser packages with the core framework package so
 Studio can build source-backed App Intelligence for generated and existing
@@ -23,10 +28,55 @@ Follow [Local Setup’s editable install steps](local-setup.md#manual-editable-s
 to create and activate a virtual environment and install the checkout. Keep that
 environment active for the remaining commands.
 
+Then install the Studio frontend's packages. `npm ci` installs the locked
+versions without changing the checkout's lock file; Studio lets you download
+the apps you build only from an unchanged checkout:
+
+```bash
+npm --prefix web_shell ci
+```
+
 The public [PyPI wheel](https://pypi.org/project/mozaiks/) is currently the older
-0.2.0 release from October 2026 and predates the Gemini setup below. Use
+0.2.0 release from October 2026 and predates the Gemini setup below: its builds
+call OpenAI only, with `OPENAI_API_KEY`. Use
 `python -m pip install 'mozaiks==0.2.0'` in a separate environment only if you
-need that release.
+need that release. Until the next release, a source checkout also reports
+version 0.2.0.
+
+### Build the app test image
+
+Studio tests every app it builds inside a local Docker image made from this
+checkout, and `quickstart` does not build that image. Start Docker Desktop,
+then build it from the `mozaiks` folder, with the environment from above still
+active:
+
+=== "Windows"
+
+    ```powershell
+    $rev = python -m mozaiksai.source_revision --clean-head --root .
+    if ($rev) { cmd /d /c "git -c core.autocrlf=false -c core.eol=lf archive --format=tar $rev | docker build -t mozaiks-sandbox:local -f infra/docker/Dockerfile.preview --build-arg MOZAIKS_SOURCE_REVISION=$rev -" }
+    ```
+
+=== "macOS / Linux"
+
+    ```bash
+    rev="$(python -m mozaiksai.source_revision --clean-head --root .)" &&
+    git -c core.autocrlf=false -c core.eol=lf archive --format=tar "$rev" | docker build -t mozaiks-sandbox:local -f infra/docker/Dockerfile.preview --build-arg MOZAIKS_SOURCE_REVISION="$rev" -
+    ```
+
+The first command prints the checkout's commit, which the image records so
+that Studio can let you download the apps it tests. If it prints an error
+instead, check that you are in the `mozaiks` folder. An error that names files
+means a file in one of the Mozaiks folders was changed or added (a stray
+`.DS_Store` counts): undo or remove it, then run both commands again. The first
+build takes several minutes. On macOS and Linux, Studio reaches Docker only
+through its default socket, `/var/run/docker.sock`; an image built through
+another Docker context, Colima or rootless Docker is not visible to it.
+
+Without the image, every app build ends unverified, and you cannot accept,
+activate or download it. You give Studio the image's ID in step 3. After each
+`git pull`, rebuild the image, set its new ID and restart Studio: apps checked
+in an image from an older commit can be accepted but not downloaded.
 
 ## 2. Start MongoDB
 
@@ -55,9 +105,10 @@ selects the database; it does not start one.
     docker run -d --name mozaiks-mongo -p 127.0.0.1:27017:27017 mongo:7
     ```
 
-!!! note "Don't want Docker?"
+!!! note "Prefer a hosted database?"
     Use [MongoDB Atlas](https://www.mongodb.com/atlas) (free tier, cloud-hosted,
-    nothing to install). Set `MONGO_URI` to your Atlas connection string in step 3.
+    nothing to install) instead of this container. Set `MONGO_URI` to your Atlas
+    connection string in step 3. Docker is still needed to test the apps you build.
 
 ## 3. Set environment variables
 
@@ -66,6 +117,7 @@ selects the database; it does not start one.
     ```powershell
     $env:MONGO_URI="mongodb://127.0.0.1:27017/mozaiks"
     $env:GEMINI_API_KEY="your-gemini-api-key"
+    $env:MOZAIKS_APP_RUNTIME_IMAGE_ID=(docker image inspect --format '{{.Id}}' mozaiks-sandbox:local)
     ```
 
 === "macOS / Linux"
@@ -73,11 +125,15 @@ selects the database; it does not start one.
     ```bash
     export MONGO_URI="mongodb://127.0.0.1:27017/mozaiks"
     export GEMINI_API_KEY="your-gemini-api-key"
+    export MOZAIKS_APP_RUNTIME_IMAGE_ID="$(docker image inspect --format '{{.Id}}' mozaiks-sandbox:local)"
     ```
 
 Replace `your-gemini-api-key` with your own key and keep the quotes. PowerShell tries to run
 an unquoted key as a command, producing "not recognized". Do not share your key
-in terminal transcripts or screenshots.
+in terminal transcripts or screenshots. The last line gives Studio the full ID
+(`sha256:...`) of the image you built in step 1; a tag such as
+`mozaiks-sandbox:local` is not accepted. Studio reads these values when it
+starts.
 
 Run the remaining steps in this same terminal: these environment variables last
 only for the current session. In a new terminal, set them again or configure the
@@ -92,11 +148,13 @@ workspace's `.env` privately.
     Change the model behind each choice with
     `MOZAIKS_STUDIO_GEMINI_MODEL` or `MOZAIKS_STUDIO_OPENAI_MODEL`; see
     [Studio models](model-configuration.md#studio-models). Other workflows use
-    the runtime's provider settings. To choose another provider, install its
-    optional package (`mozaiks[anthropic]` or `mozaiks[gemini]`), set
-    `LLM_PRIMARY_API_TYPE=anthropic` or `google`, set `LLM_PRIMARY_MODEL` to
-    your intended model, and supply `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`.
-    `LLM_FALLBACK_ENABLED=false` keeps the configuration to that one model.
+    the runtime's provider settings, which default to Google. To run them on
+    OpenAI, set `LLM_PRIMARY_API_TYPE=openai`, set `LLM_PRIMARY_MODEL` to your
+    intended model, and supply `OPENAI_API_KEY`. For Anthropic, first run
+    `python -m pip install -e ".[anthropic]"` from the `mozaiks` folder, then
+    set `LLM_PRIMARY_API_TYPE=anthropic`, `LLM_PRIMARY_MODEL` and
+    `ANTHROPIC_API_KEY`. `LLM_FALLBACK_ENABLED=false` keeps the configuration
+    to that one model.
 
     Using Atlas? Replace `MONGO_URI` with your Atlas connection string.
 
@@ -125,17 +183,23 @@ On Windows, do not create workspaces under `C:\Windows\System32` or
 
 This scaffolds the workspace, starts the backend and frontend, and opens
 Studio in your browser at `http://127.0.0.1:3000/apps`. While it runs,
-`http://localhost:3000` reaches the same Studio.
+`http://localhost:3000` reaches the same Studio. Both servers keep running in
+the background after the command finishes, even if you close the terminal.
+Keep Docker running while Studio builds apps.
 
 ## 5. Build your first app
 
 1. Click **Create App**
-2. Describe what you want to build in the chat
-3. Follow the workflow — the AI guides you through the build steps
-4. Review the generated app: it is saved as a draft. Accept the draft when
-   it's right, then promote it to make it active
+2. On **Choose Your App Journey**, check the **AI model**, then choose
+   **Build Something New** → **Start Build**
+3. Describe what you want to build in the chat
+4. Follow the workflow — the AI guides you through the build steps
+5. Review the generated app. Once its checks pass, Studio saves it as a draft.
+   Accept the draft when it's right, then activate it to make it the active
+   version in your workspace
 
-In-progress builds stay in **Apps** so you can always pick up where you left off.
+In-progress builds stay under **Builds in progress** on **My Apps**, so you can
+always pick up where you left off.
 
 To see what each agent contributes, which files come from templates and where
 you review the result, read [How the Factory builds your app](getting-started/how-the-factory-builds-your-app.md).
@@ -151,17 +215,15 @@ Mozaiks indexes app source into a `SourceContextBundle`, `AppContextGraph`, and
 or existing-app discovery. This is automatic and uses Tree-sitter-backed parsing
 where supported.
 
-For local quickstarts, graph snapshots are stored with Mozaiks artifacts. For
-team or production deployments with large repositories, plan to run FalkorDB as
-the graph-query mirror for faster multi-hop queries and Studio visualization.
-FalkorDB mirrors canonical AppContext and App Intelligence artifacts; it does
-not replace them.
+Graph snapshots are stored with your Mozaiks build artifacts, so no separate
+graph database is needed.
 
 !!! tip "Coming back to an existing workspace"
 
     === "Windows"
 
         ```powershell
+        & "$env:USERPROFILE\mozaiks\.venv\Scripts\Activate.ps1"   # the environment from step 1
         Set-Location $env:USERPROFILE
         docker start mozaiks-mongo   # bring MongoDB back up if your PC restarted
         python -m mozaiks studio --dir .\my-workspace --open
@@ -170,14 +232,17 @@ not replace them.
     === "macOS / Linux"
 
         ```bash
+        source "$HOME/mozaiks/.venv/bin/activate"   # the environment from step 1
         cd "$HOME"
         docker start mozaiks-mongo   # bring MongoDB back up if your machine restarted
         python -m mozaiks studio --dir ./my-workspace --open
         ```
 
-    Use the same workspace path you chose in step 4 and restore the environment
-    variables from step 3 if this is a new terminal. The `docker start` line is
-    only for the container created in step 2.
+    In a new terminal, first activate the environment from step 1 (adjust the
+    path if you cloned `mozaiks` somewhere other than your user folder), then
+    restore the environment variables from step 3. Use the same workspace path
+    you chose in step 4. The `docker start` line is only for the container
+    created in step 2.
 
 ## Troubleshooting
 
@@ -186,11 +251,14 @@ not replace them.
     folder with `Set-Location $env:USERPROFILE`, then rerun step 4. Do not use
     administrator access to create a workspace inside Windows system folders.
 
-??? "Setup complete, then Backend failed to start"
-    The workspace was created successfully; this message concerns the server
-    process. Keep the workspace. Read the backend error using
-    [Local Setup's diagnostic steps](local-setup.md#backend-failed-to-start),
-    fix that error, then reopen the same workspace with `studio --open`.
+??? "Setup complete, then the backend or frontend did not start"
+    The workspace was created successfully; the message concerns a server
+    process. Keep the workspace. For "Backend failed to start" or "Backend did
+    not become healthy", read the backend error using
+    [Local Setup's diagnostic steps](local-setup.md#backend-failed-to-start).
+    For a frontend error, read `logs/studio-frontend.log` in the workspace;
+    "npm is required" means Node.js is not installed or not on PATH. Fix the
+    error, then reopen the same workspace with `studio --open`.
 
 ??? "MongoDB connection error"
     Make sure Docker is running and the MongoDB container is up:
@@ -215,8 +283,38 @@ not replace them.
     scripts directory to be on PATH, which some systems don't configure automatically.
 
 ??? "Builds fail or hang"
-    Make sure the selected model’s provider key is set in the current shell
-    session. You can open Studio without a key but builds will not run.
+    Studio reads the provider key when its backend starts, from the shell or the
+    workspace's `.env`. You can open Studio without a key but builds will not run.
+    If you set the key after Studio started, restart Studio as shown below.
+
+??? "The app build is unverified"
+    Studio had no app test image, or Docker was not running when the build
+    reached its checks. Build the image as in
+    [step 1](#build-the-app-test-image), set `MOZAIKS_APP_RUNTIME_IMAGE_ID` as in
+    step 3, and restart Studio as shown below. Then click
+    **Retry failed workflow** in the build's chat.
+
+??? "Restart Studio after changing a setting"
+    Studio's servers keep running in the background, and `studio --open` reuses
+    whatever already answers on its ports, so a new key, image ID or `.env` value
+    applies only after you stop them. Mozaiks has no stop command. Stop the
+    processes listening on ports 8000 and 3000 (or the ports you chose), then
+    reopen the workspace as in the tip above:
+
+    === "Windows"
+
+        ```powershell
+        Get-NetTCPConnection -State Listen -LocalPort 8000,3000 | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force }
+        ```
+
+    === "macOS / Linux"
+
+        ```bash
+        kill $(lsof -ti tcp:8000 -sTCP:LISTEN) $(lsof -ti tcp:3000 -sTCP:LISTEN)
+        ```
+
+??? "Studio says an app is not found, or denies access"
+    See [Studio shows 404 or access errors](local-setup.md#studio-shows-404-or-access-errors).
 
 ---
 

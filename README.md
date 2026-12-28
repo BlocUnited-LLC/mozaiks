@@ -9,7 +9,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/BlocUnited-LLC/mozaiks/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)](https://www.python.org/)
-[![AG2](https://img.shields.io/badge/AG2-1.4.1-green)](https://github.com/ag2ai/ag2)
+[![AG2](https://img.shields.io/badge/AG2-1.4.4-green)](https://github.com/ag2ai/ag2)
 [![Discord](https://img.shields.io/badge/Discord-join%20us-5865F2?logo=discord&logoColor=white)](https://discord.gg/Qnsywad9kp)
 
 [![Studio](https://img.shields.io/badge/Studio-management%20interface-7c3aed)](https://docs.mozaiks.ai/studio/)
@@ -61,9 +61,11 @@ Five steps from installation to your first app in Studio.
 - Node.js 20.19+ or 22.12+ (the Studio frontend builds with Vite 8, which
   requires Node.js `^20.19.0 || >=22.12.0`)
 - A reachable MongoDB database for workspace state
+- Git, and Docker for app builds: Studio tests every app it builds in a local
+  Docker image made from your checkout
 
-Docker Desktop is not required; use MongoDB Atlas, a local MongoDB install, or
-Docker only if that is how you prefer to run MongoDB.
+Docker Desktop is not required to run MongoDB; use MongoDB Atlas, a local
+MongoDB install, or Docker only if that is how you prefer to run MongoDB.
 
 Commands below are shown for Windows PowerShell and for macOS / Linux shells
 (bash or zsh) wherever the two differ.
@@ -80,6 +82,12 @@ cd mozaiks
 
 Follow [Local Setup’s editable install steps](https://docs.mozaiks.ai/local-setup/#manual-editable-setup)
 to create and activate a virtual environment and install the checkout.
+
+Then build the app test image once, as shown in
+[Getting Started](https://docs.mozaiks.ai/getting-started/#build-the-app-test-image),
+and set `MOZAIKS_APP_RUNTIME_IMAGE_ID` to its ID in the terminal you use for
+step 4. `quickstart` does not build it, and without it every app build ends
+unverified: you cannot accept, activate or download it.
 
 The public [PyPI wheel](https://pypi.org/project/mozaiks/) is currently the older
 0.2.0 release from October 2026 and predates the Gemini setup below.
@@ -155,7 +163,7 @@ key private when sharing terminal output.
 
 To use OpenAI in Studio, configure `OPENAI_API_KEY`. That choice defaults to
 GPT-6 Luna with the
-Responses API and medium reasoning effort. See [Studio model configuration](docs/model-configuration.md#studio-models)
+Responses API and medium reasoning effort. See [Studio model configuration](https://docs.mozaiks.ai/model-configuration/#studio-models)
 for overrides and how they affect unfinished builds.
 
 Variables set this way last only for the current terminal session. Run
@@ -188,14 +196,17 @@ created later from inside Studio.
 
 ### 5. Start your Genesis Build
 
-In Studio (`http://127.0.0.1:3000/apps`), click `Create App`, then describe
-what you want to build. The workflow walks you through the build steps and saves
-the generated app as a draft for review. In-progress builds stay in **Apps**, so
-you can always pick up where you left off.
+In Studio (`http://127.0.0.1:3000/apps`), click `Create App`. On **Choose Your
+App Journey**, check the **AI model**, choose **Build Something New** →
+**Start Build**, then describe what you want to build. The workflow walks you
+through the build steps and, once the app passes its checks, saves it as a
+draft for review. In-progress builds stay under **Builds in progress** on
+**My Apps**, so you can always pick up where you left off.
 
 Generating and validating the draft does not accept it. Review it, then click
 **Accept this draft** when it is right: that makes it your app's current build.
-**Activate this version** then promotes the accepted build into the running app.
+**Activate this version** then makes that build the active version in your
+workspace.
 After you accept it, describe any later change to start a Refinement Run against
 the app you already have. See [Genesis Builds and Refinement Runs](https://docs.mozaiks.ai/getting-started/genesis-builds-and-refinement-runs/)
 for examples ranging from a typo fix to a major product rethink.
@@ -212,6 +223,9 @@ step 4. Administrator access is not needed. If you see `Setup complete` followed
 by `Backend failed to start`, the workspace was created but the server failed;
 keep the workspace and follow
 [backend startup troubleshooting](https://docs.mozaiks.ai/local-setup/#backend-failed-to-start).
+If a build ends with "The app build is unverified", Studio had no app test
+image: build it and set `MOZAIKS_APP_RUNTIME_IMAGE_ID` as in step 1, then
+restart Studio.
 
 ### Where To Go Next
 

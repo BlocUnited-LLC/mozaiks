@@ -12,43 +12,54 @@ Use one setup path at a time:
 
 | Path | Use When | Environment |
 | --- | --- | --- |
-| Public package install | You need to reproduce the older public release (0.2.0, October 2026) | Install with `python -m pip install 'mozaiks==0.2.0'`, then run `python -m mozaiks quickstart` and `python -m mozaiks studio` |
-| Repo contributor setup (source checkout) | You want current Studio and Factory with Gemini, or are changing Mozaiks itself | `.venv` lives inside the `mozaiks/` repo; run repo scripts like `scripts\run-studio.ps1` |
-| Standalone workspace setup | A generated app workspace is being developed as its own repo | `.venv` lives inside that app workspace; run that workspace's `scripts/run-studio` |
+| Public package install | You need to reproduce the older public release (0.2.0, October 2026) | Install with `python -m pip install 'mozaiks==0.2.0'`, then run `python -m mozaiks quickstart` and `python -m mozaiks studio`. Its builds call OpenAI only, with `OPENAI_API_KEY` |
+| Repo contributor setup (source checkout) | You want current Studio and Factory with Gemini, or are changing Mozaiks itself | `.venv` lives inside the `mozaiks/` repo; run repo scripts like `scripts\run-studio.ps1` (Windows) |
+| Standalone workspace setup | A generated app workspace is being developed as its own repo | `.venv` lives inside that app workspace. Install your `mozaiks` checkout there first (`python -m pip install -e <path-to-mozaiks>`): the workspace's `requirements.txt` pins `mozaiks[gemini]==0.2.0`, which otherwise installs the older public release. Then run `python -m mozaiks studio --dir . --open` there; on Windows, the workspace's `scripts\run-studio.ps1` does the same |
 
 Do not create a shared `.venv` in the parent folder that contains multiple
 repos. Put the environment in the repo or workspace that owns it. For the
-public package path, install Mozaiks into the Python environment you normally
-use for command-line tools. If that environment already has a contributor
-checkout installed, use a separate workspace environment as described under
-[Already satisfied with an editable install](#already-satisfied-with-an-editable-install).
+public package path, install Mozaiks into its own virtual environment, as
+shown under [Already satisfied with an editable install](#already-satisfied-with-an-editable-install).
 
 Studio requires MongoDB at startup. Docker Desktop is not required when you use
-MongoDB Atlas or a native local MongoDB server, but the repo convenience scripts
-start Docker Compose infra by default. If you already have MongoDB available,
-set `MONGO_URI` and launch repo scripts with `-SkipInfra`. Generated apps are
-tested in a local Docker image, so without Docker app builds end unverified and
-cannot be exported.
+MongoDB Atlas or a native local MongoDB server, but `scripts\run-studio.ps1` and
+`scripts\run-backend.ps1` start MongoDB and Keycloak with Docker Compose by
+default. If you already have MongoDB available, set `MONGO_URI` and start them
+with `-SkipInfra`. App builds do need Docker: Studio tests each generated app in
+a local image built from `infra/docker/Dockerfile.preview` and named by
+`MOZAIKS_APP_RUNTIME_IMAGE_ID`. `scripts\run-studio.ps1` builds that image and
+sets the ID; `quickstart`, `studio --open` and the bootstrap script do not (see
+[Build the app test image](getting-started.md#build-the-app-test-image)).
+Without it, app builds end unverified and cannot be accepted, activated or
+downloaded.
 
-!!! tip "Want the full stack — MongoDB + Keycloak + app — all in one command?"
-    Use the Docker Compose stack in `infra/compose/`. See the
+!!! tip "Want MongoDB, Keycloak and the Studio backend in containers?"
+    Use the Docker Compose stack in `infra/compose/`; the browser shell still
+    runs from `web_shell/`. Apps built in that stack cannot be verified or
+    downloaded: its Studio container has no access to Docker and runs the
+    mounted source without a recorded commit. See the
     [Self-Hosting guide](guides/self-hosting.md) for a walkthrough.
 
 ## Prerequisites
 
 - Python 3.11+
-- Node.js 20.19+ or 22.12+ (required by the Vite 8 frontend toolchain)
+- Node.js 20.19+ or 22.12+, with npm (Vite 8 requires Node.js
+  `^20.19.0 || >=22.12.0`)
+- Git: a clone, not a ZIP download, because Studio reads the checkout's commit
+  to test and export apps
 - MongoDB Atlas or a local MongoDB server
-- a credential and installed SDK for the selected LLM provider. In the current source checkout,
-  Studio defaults to Gemini when Gemini is available.
+- Docker, to test generated apps (the repo scripts also use it for MongoDB and
+  Keycloak by default)
+- a credential for the selected LLM provider. In the current source checkout,
+  Studio defaults to Gemini when Gemini is available. The Google and OpenAI
+  SDKs are installed with Mozaiks; Anthropic needs the `anthropic` extra.
 
 Tree-sitter parser packages are installed with Mozaiks itself. They are the
 baseline parser path for source-backed App Intelligence; deterministic
 fallbacks only cover parser-package failures.
 
-FalkorDB is recommended for production or team-scale App Intelligence querying
-and Studio visualization. Local setup can use artifact-backed snapshots until
-you need a shared graph service.
+App Intelligence graph snapshots are stored as Mozaiks artifacts, so no
+separate graph service is needed.
 
 Check local tools:
 
@@ -79,8 +90,17 @@ Use this path when you are changing Mozaiks itself. The bootstrap script creates
     .\scripts\bootstrap-builder.ps1 -Workspace .\mozaiks-workspace
     ```
 
-It installs the local package in editable mode, starts the local Mozaiks
-services, and opens Studio.
+It installs the local package in editable mode in `.venv`, then runs
+`quickstart`, which creates the workspace, starts the Studio backend and
+frontend, and opens Studio. Like `quickstart`, it does not start MongoDB or
+build the image that generated apps are tested in, so start MongoDB first. For
+a contributor setup that does both, use Manual Editable Setup and
+`scripts\run-studio.ps1` below. The bootstrap script runs only on Windows; on
+macOS and Linux, follow Manual Editable Setup.
+
+If PowerShell says running scripts is disabled on this system, allow local
+scripts for your account once with
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, then rerun the command.
 
 ## Manual Editable Setup
 
@@ -104,6 +124,10 @@ From the cloned `mozaiks/` repo, create an isolated environment and install the 
     python -m pip install -e .
     ```
 
+On macOS and Linux, use `python3 -m venv .venv` if your system has no `python`
+command; inside the activated environment, `python` works. To run the tests and
+lint, install the development extras instead: `python -m pip install -e ".[dev]"`.
+
 Set the minimum required environment:
 
 === "Windows"
@@ -126,32 +150,36 @@ Set the minimum required environment:
 
 Studio defaults to Gemini 3.8 Flash when Gemini is available.
 For a free-only setup, configure a [Google AI Studio Free Tier key](https://aistudio.google.com/api-keys)
-and allow only Gemini in Studio's workspace model settings. Supported calls use the
+and leave other provider keys unset: Studio offers only models whose provider
+key is configured. Supported calls use the
 project's model quota. A full build can exceed it. Use a paid project only if you
 accept its charges. See [model configuration and measured build usage](model-configuration.md#local-oss-setup).
 If only OpenAI is configured, Studio offers OpenAI, which defaults to `gpt-6-luna`. Set
 `MOZAIKS_STUDIO_OPENAI_MODEL` or `MOZAIKS_STUDIO_GEMINI_MODEL` to change the model
 behind a Studio choice (see [Studio models](model-configuration.md#studio-models)).
-Other workflows use the runtime's provider settings. For Anthropic or Gemini, install `mozaiks[anthropic]` or
-`mozaiks[gemini]`, set `LLM_PRIMARY_API_TYPE=anthropic` or `google`, and set
-`LLM_PRIMARY_MODEL` with the matching provider credential. The two `AUTH_` settings run
+Other workflows use the runtime's provider settings, which default to Google.
+For OpenAI, set `LLM_PRIMARY_API_TYPE=openai`, `LLM_PRIMARY_MODEL` and
+`OPENAI_API_KEY`. For Anthropic, first run `python -m pip install -e ".[anthropic]"`,
+then set `LLM_PRIMARY_API_TYPE=anthropic`, `LLM_PRIMARY_MODEL` and
+`ANTHROPIC_API_KEY`. The two `AUTH_` settings run
 Studio without sign-in for requests from this machine and give the anonymous
 user the admin role. With no auth setting at all, the backend refuses to start
 and names the settings to choose from.
 
 If the repo also has a `.env`, the backend script loads it too; values set in
 the shell win. Keep the selected provider, model, and credential consistent.
-A `.env` copied from `.env.example` selects Google; override
-`LLM_PRIMARY_API_TYPE=openai` and `LLM_PRIMARY_MODEL` with the intended OpenAI
-model when using the OpenAI setup above. An explicit primary model takes
-precedence over `DEFAULT_LLM_MODEL`.
+A `.env` copied from `.env.example` selects Google with `gemini-3.8-flash`,
+matching the setup above, and also sets `AUTH_ENABLED=false`,
+`AUTH_ANON_ROLES=admin,user` and a local `MONGO_URI`. An explicit primary model
+takes precedence over `DEFAULT_LLM_MODEL`.
 
 Install the frontend dependencies once, from the repo root (the same commands
-in every shell):
+in every shell). `npm ci` installs the locked versions and leaves the tracked
+lock files unchanged:
 
 ```bash
-npm --prefix chat-ui install
-npm --prefix web_shell install
+npm --prefix chat-ui ci
+npm --prefix web_shell ci
 ```
 
 Start the repo development Studio from Windows PowerShell:
@@ -162,7 +190,10 @@ Start the repo development Studio from Windows PowerShell:
 
 The script opens the backend in a separate terminal, waits for
 `http://localhost:8000/api/shell-config`, then starts the Vite frontend in the
-current terminal.
+current terminal. The first start also downloads the MongoDB and Keycloak
+images in the backend terminal. If the script stops with a readiness timeout
+while that terminal is still working, rerun it with
+`-BackendReadyTimeoutSeconds 300`.
 
 Before the backend starts, the script builds the image that generated apps are
 tested in (`infra/docker/Dockerfile.preview`, tagged `mozaiks-sandbox:local`)
@@ -171,13 +202,26 @@ from this checkout and starts the backend with its ID in
 the first after an update, takes several minutes; later starts take seconds. An
 ID already set in your shell or `.env` is used instead, and `-SkipValidatorImage`
 skips the build. Without an image, app builds end unverified and cannot be
-exported.
+accepted, activated or exported.
 
-If Docker Desktop is not running because you are using MongoDB another way:
+Downloads also need a clean checkout on a commit that is on the public `main`
+branch, which Studio confirms on GitHub when you download. With uncommitted
+changes to Mozaiks files, or commits not yet merged, apps can be built and
+tested but not downloaded.
+
+If MongoDB is already running another way (natively, on Atlas, or in the
+`mozaiks-mongo` container from Getting Started), skip the Compose services:
 
 ```powershell
 .\scripts\run-studio.ps1 -SkipInfra
 ```
+
+The repo scripts run only on Windows. On macOS and Linux, start MongoDB, then
+run the backend and frontend commands from the
+[web shell README](https://github.com/BlocUnited-LLC/mozaiks/blob/main/web_shell/README.md#quick-start)
+in two terminals. Build the app test image and set
+`MOZAIKS_APP_RUNTIME_IMAGE_ID` first, as shown in
+[Getting Started](getting-started.md#build-the-app-test-image).
 
 Open:
 
@@ -190,6 +234,10 @@ After Studio starts, run the local smoke from the repo root in a new terminal:
 ```powershell
 .\scripts\smoke-studio-local.ps1
 ```
+
+The browser part builds the web shell and tests it on port 4173 with mocked
+data, so it does not check the Studio you started. It uses Playwright's
+Chromium; install it once with `npm --prefix web_shell run playwright:install`.
 
 For a fast HTTP-only check without opening the browser smoke:
 
@@ -240,9 +288,12 @@ location, use that workspace's absolute path for `--dir` instead.
     python -m mozaiks onboard --dir ./mozaiks-workspace
     ```
 
-`quickstart` is the preferred local command. The lower-level `studio` command is
-mainly useful when you need explicit ports, JSON status output, or process
-debugging.
+Use `quickstart` to create a workspace and open Studio, and `studio --open` to
+reopen it. Running `quickstart` again re-runs onboarding: it rewrites
+`app/app.json` and `app/config/refinement_policy.yaml` (dropping comments) and
+resets the `ask`, `chat` and `workflows` settings in `app/config/ai.json`.
+`studio --json` prints the app's configuration, not server status. Both
+commands accept `--backend-port` and `--frontend-port`.
 
 ## Repo Dev Scripts
 
@@ -263,17 +314,22 @@ For a clean testing restart, use:
 .\scripts\run-studio.ps1 -ForceStop
 ```
 
-That stops existing backend/frontend listeners and clears prior files under
-`logs/logs/` and `logs/agent_outputs/` before the
-new Studio run starts.
+That stops existing backend/frontend listeners before the new Studio run
+starts; without it, a port already in use stops the script. The backend clears
+prior files under `logs/logs/` and `logs/agent_outputs/` on every start, with or
+without `-ForceStop`. To keep them, start the backend with
+`.\scripts\run-backend.ps1 -KeepLogsBetweenRuns -KeepRuntimeArtifactsBetweenRuns`.
 
-If MongoDB is already running outside Docker, use:
+If MongoDB is already running another way (natively, on Atlas, or in the
+`mozaiks-mongo` container), use:
 
 ```powershell
 .\scripts\run-studio.ps1 -SkipInfra
 ```
 
-Or start each service manually in separate terminals:
+Or start each service manually in separate terminals. Each new terminal needs
+the environment from Manual Editable Setup, or a repo `.env`
+(`Copy-Item .env.example .env`, then add your key):
 
 Terminal 1 — backend:
 
@@ -295,7 +351,7 @@ the Studio stack.
 
 For the boundary between repo-local `infra/`, the first-party `factory_app/`
 workspace, and generated app deployment artifacts, see
-`docs/architecture/deployment/oss-infra-and-generated-app-deployment.md`.
+[OSS infra and generated app deployment](architecture/deployment/oss-infra-and-generated-app-deployment.md).
 
 ## Runtime-Only Path
 
@@ -319,15 +375,20 @@ Most new users should use the Studio path instead.
 
 ## Generated Output
 
-Mozaiks writes generated output here before it is copied into an app:
+Mozaiks saves a build that passes its checks here, as a draft, inside the
+workspace you opened with `quickstart` or `studio --open` (inside the repo root
+when you use the repo scripts):
 
 ```text
 generated/apps/{app_id}/{build_id}/app
 ```
 
-Generated output is saved as a draft. Accepting the draft in Studio makes it the
-app's current build; promotion is the explicit step that then copies the accepted
-files into the app.
+Accepting the draft in Studio makes it the app's current build. Activating it
+(**Activate this version**) then copies the accepted files into a separate
+folder for that version, `.local/workspaces/{app_id}/{version_id}`, inside the
+folder Studio's backend was started from, and marks the app active. It never
+changes the workspace's own `app/` folder, and the running Studio does not
+switch to the copy.
 
 ## Troubleshooting
 
@@ -394,14 +455,15 @@ contains an editable install.
     ./.venv-pypi/bin/python -m mozaiks studio --dir . --open
     ```
 
-Use your existing workspace's path and set `MONGO_URI` and your selected provider key in
-this terminal, or in the workspace's `.env`, before launching. If the workspace
-has not been scaffolded yet, use `quickstart --dir .` instead of
+Use your existing workspace's path and set `MONGO_URI` and `OPENAI_API_KEY` in
+this terminal, or in the workspace's `.env`, before launching: 0.2.0 builds call
+OpenAI only and ignore the Gemini settings that current scaffolds write. If the
+workspace has not been scaffolded yet, use `quickstart --dir .` instead of
 `studio --dir . --open`. Calling the environment's Python directly avoids needing
 to activate it or change PowerShell's execution policy.
 
 Installing the package does not rewrite an existing scaffold's app configuration.
-If the workspace was created by an older checkout, also check
+If the workspace was created by a checkout older than 0.2.0, also check
 [Older scaffold configuration](#older-scaffold-configuration).
 
 ### Backend failed to start
@@ -460,9 +522,10 @@ configuration, not a server health check or the backend exception.
 
 ### Older scaffold configuration
 
-An older editable checkout can leave configuration that the published package
-rejects even after you install it into a clean environment. Keep your workspace
-and back up each file before editing it; do not rerun `init` over an existing app.
+A workspace scaffolded by an older checkout can contain configuration that a
+newer Mozaiks rejects, even after you install it into a clean environment. Keep
+your workspace and back up each file before editing it; do not rerun `init`
+over an existing app.
 
 If the traceback contains `SecretContractError: Invalid names-only secret
 contract: missing, model_type`, inspect `app/security/secrets.yaml`. The old
@@ -483,9 +546,11 @@ already declares secrets or a vault provider, preserve those declarations and
 repair their schema instead of replacing them with the empty example.
 
 The same older scaffold may also lack an `appId` in `app/app.json`. If it is
-absent, add a stable lowercase slug for your workspace, such as
-`"appId": "my-app"`, while preserving the other fields. Do not change an existing
-ID: it scopes the app's data and artifacts.
+absent, Studio has been using the app ID `default`. If this workspace already
+has apps, add `"appId": "default"` so their builds stay reachable; otherwise add
+a stable lowercase slug for your workspace, such as `"appId": "my-app"`.
+Preserve the other fields, and do not change an existing ID: it scopes the
+app's data and artifacts.
 
 An older `app/config/refinement_policy.yaml` can also enable `contract_surface`
 without its separate `regeneration_llm_profile`. That prevents Studio from
@@ -497,12 +562,16 @@ policy. For a custom profile, reference the intended declared regeneration
 profile instead. See [Refinement Engine](architecture/workflows/refinement-engine.md#llm-profile-indirection).
 
 For a trusted, single-user local workspace with `AUTH_ENABLED=false`, Studio
-management pages also need the local user's role. Current scaffolds set
-`AUTH_ANON_ROLES=admin,user`; if adopting that setting in an older workspace,
-set `AUTH_ANON_ACCESS=local` and use the published CLI's default loopback binding
-(`127.0.0.1`). This grants administrative access to requests from your computer,
-not a sign-in-protected account; do not use it to expose Studio to a network.
-Keep authenticated deployments' access settings unchanged.
+management pages also need the local user's role. Current scaffolds write
+`AUTH_ANON_ROLES=admin,user` to `.env.example`, which Studio copies to `.env`
+only when `.env` is missing. Without it, Token Usage, Integrations and Support
+show "You do not have access to this page", and app pages report "Admin access
+required". In an older workspace, add `AUTH_ANON_ROLES=admin,user` to the
+workspace's `.env`, leave `AUTH_ANON_ACCESS` unset or `local` (the default), and
+keep the published CLI's default loopback binding (`127.0.0.1`). This grants
+administrative access to requests from your computer, not a sign-in-protected
+account; do not use it to expose Studio to a network. Keep authenticated
+deployments' access settings unchanged.
 
 Stop the Studio processes you launched, then relaunch using the same isolated
 Python environment so configuration changes take effect. Prefer the published
@@ -528,6 +597,29 @@ the repo smoke script: `.\scripts\smoke-studio-local.ps1 -SkipBrowser`.
 The repo smoke script checks `http://localhost:8000/health`, which reports
 platform startup status; `/api/health` checks runtime database connectivity.
 
+### Studio shows 404 or access errors
+
+With `AUTH_ENABLED=false`, Studio serves a browser on this computer as one
+owner, `MOZAIKS_DEFAULT_USER_ID` (default `demo-user`), within the workspace's
+`appId`. Workspaces that use the same MongoDB server list each other's apps for
+that owner.
+
+- `App record not found`, `Dashboard app not found` or `Build target not found`:
+  the app belongs to another workspace or another user, for example one created
+  under a different `MOZAIKS_DEFAULT_USER_ID` or while signed in. Open it from
+  the workspace that created it, with the same settings. Stop a running Studio
+  before you open another workspace: the launcher reuses servers already
+  listening on its ports.
+- A 403 saying the request came from another machine: open Studio on this
+  computer at `http://localhost:3000` or `http://127.0.0.1:3000`.
+- "You do not have access to this page" on Token Usage, Integrations or Support:
+  the workspace's `.env` lacks `AUTH_ANON_ROLES=admin,user`; see
+  [Older scaffold configuration](#older-scaffold-configuration).
+- **AI model settings** says it needs a signed-in workspace administrator: those
+  settings are unavailable while sign-in is off. Studio offers each model whose
+  provider key is configured, so set only the keys you want to use and restart
+  Studio.
+
 ### Mongo connection errors
 
 Confirm local MongoDB is running or `MONGO_URI` points to a valid Atlas
@@ -540,21 +632,27 @@ MongoDB server or an existing remote database.
 
 ### LLM key errors
 
-Check `LLM_PRIMARY_API_TYPE`, `LLM_PRIMARY_MODEL`, and the selected provider's
-credential together. `openai` uses `OPENAI_API_KEY`, `anthropic` uses
-`ANTHROPIC_API_KEY`, and `google` uses `GEMINI_API_KEY` or `GOOGLE_API_KEY`.
-Install the corresponding optional SDK (`mozaiks[anthropic]` or
-`mozaiks[gemini]`) before selecting it. These settings govern both startup
-validation and Factory execution. An existing stored provider configuration
-takes precedence unless `MOZAIKS_LLM_CONFIG_SKIP_MONGO=1` selects environment-only
-configuration.
+Factory builds and refinements started in Studio use the chosen
+[Studio model](model-configuration.md#studio-models) and only its provider key:
+`GEMINI_API_KEY` or `GOOGLE_API_KEY` for Gemini, `OPENAI_API_KEY` for OpenAI.
+`LLM_PRIMARY_API_TYPE` and `LLM_PRIMARY_MODEL` do not change them.
 
-`LLM_MAX_TOKENS` optionally sets a positive provider-native `max_tokens` limit;
-leave it unset to keep the provider default. Anthropic's AG2 default is 4096,
-which may be too small for a full generated design. Choose a limit supported by
-the selected model. Gemini uses `max_output_tokens` instead and rejects this
-`max_tokens` setting; configure its native field through the stored provider
-configuration or explicit LLM config.
+The Ask assistant, other workflow chats and the startup key check use the
+runtime provider. Check `LLM_PRIMARY_API_TYPE`, `LLM_PRIMARY_MODEL`, and the
+selected provider's credential together. `openai` uses `OPENAI_API_KEY`,
+`anthropic` uses `ANTHROPIC_API_KEY`, and `google` uses `GEMINI_API_KEY` or
+`GOOGLE_API_KEY`. The Google and OpenAI SDKs are installed with Mozaiks; install
+the `anthropic` extra before selecting `anthropic`. A provider list stored in
+MongoDB (the first document in the `LLMConfig` collection of the `mozaiksai`
+database) takes precedence for these workflows unless
+`MOZAIKS_LLM_CONFIG_SKIP_MONGO=1` selects environment-only configuration.
+
+`LLM_MAX_TOKENS` optionally limits generated output; leave it unset to keep the
+provider default. It must be a whole number of at least 1. Mozaiks sends it as
+`max_output_tokens` to Gemini and the OpenAI Responses API and as `max_tokens`
+to other APIs; a limit already set on the provider entry in use takes
+precedence. Anthropic's AG2 default is 4096, which may be too small for a full
+generated design. Choose a limit supported by the selected model.
 
 ### Native schema compilation errors
 
@@ -594,4 +692,7 @@ does not prove a complete workflow or generated app.
     python -m mozaiks studio --dir ./mozaiks-workspace --open --backend-port 8001 --frontend-port 3001
     ```
 
-Or stop the existing local process before restarting.
+Or stop the existing process first: `studio --open` reuses a Studio that
+already answers on those ports, even one serving another workspace. Getting
+Started's [troubleshooting](getting-started.md#troubleshooting) shows how to
+stop it.
