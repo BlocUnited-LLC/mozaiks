@@ -86,8 +86,8 @@ Follow [Local Setup’s editable install steps](https://docs.mozaiks.ai/local-se
 to create and activate a virtual environment and install the checkout, up to
 and including `python -m pip install -e .`, then come back here. In Windows
 PowerShell, if activating it says running scripts is disabled on this system,
-run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, then activate
-again.
+run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once (answer Y), then
+activate again.
 
 Then install the Studio frontend's packages (the same in every shell). `npm ci`
 leaves the tracked lock file unchanged, and Studio lets you download apps only
@@ -112,7 +112,8 @@ dependencies with `python -m pip install -e ".[dev]"`.
 
 Profile photo uploads, raster brand previews and new image backgrounds use
 the optional `images` extra. Run `python -m pip install -e ".[images]"` from
-the checkout and restart Studio to enable them. This installs pyvips and
+the checkout and [restart Studio](https://docs.mozaiks.ai/getting-started/#troubleshooting)
+to enable them. This installs pyvips and
 the packaged libvips runtime. The development install includes them for tests.
 Neither install requires Pillow.
 
@@ -242,7 +243,9 @@ by `Backend failed to start`, the workspace was created but the server failed;
 keep the workspace and follow
 [backend startup troubleshooting](https://docs.mozaiks.ai/local-setup/#backend-failed-to-start).
 If a build ends with "The app build is unverified", Studio had no app test
-image: build it as in step 1 and set `MOZAIKS_APP_RUNTIME_IMAGE_ID` as in step 3.
+image or could not reach Docker (see
+[Getting Started's prerequisites](https://docs.mozaiks.ai/getting-started/#prerequisites)):
+build the image as in step 1 and set `MOZAIKS_APP_RUNTIME_IMAGE_ID` as in step 3.
 Then stop the running Studio servers and reopen the workspace, as shown in
 [Getting Started's troubleshooting](https://docs.mozaiks.ai/getting-started/#troubleshooting):
 running `quickstart` again reuses the servers that are already running. Finally,

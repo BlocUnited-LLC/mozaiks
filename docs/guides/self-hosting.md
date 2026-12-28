@@ -50,7 +50,7 @@ docker run -p 127.0.0.1:8000:8000 \
   -e AUTH_ENABLED=false -e AUTH_ANON_ROLES=admin,user \
   -e AUTH_ANON_ACCESS=open \
   -e MONGO_URI="mongodb://your-mongo-host:27017/mozaiks" \
-  -e OPENAI_API_KEY="sk-..." \
+  -e GEMINI_API_KEY="your-gemini-api-key" \
   mozaiks
 ```
 
@@ -65,14 +65,17 @@ every container on the same Docker network still can. On Linux, use Docker
 Engine 28.0 or later: older engines can let a machine on the same network
 reach a container's address directly despite a `127.0.0.1` publish.
 
-!!! note "Using Anthropic instead of OpenAI?"
-    Set `LLM_PRIMARY_API_TYPE=anthropic` and replace `OPENAI_API_KEY` with
-    `ANTHROPIC_API_KEY="sk-ant-..."`. Supply the intended model through
-    `LLM_PRIMARY_MODEL`. Install the `mozaiks[anthropic]` extra in the host
-    environment or image first. An optional positive `LLM_MAX_TOKENS` sets the
-    provider's output limit; leaving it unset preserves its default. Anthropic
-    serves the Ask assistant and workflow chats; Studio's app builds use Gemini
-    or OpenAI only, so keep one of those keys as well.
+!!! note "Using another provider?"
+    Google is the default provider, so the example passes `GEMINI_API_KEY`.
+    For OpenAI, pass `OPENAI_API_KEY` with `LLM_PRIMARY_API_TYPE=openai` and
+    your intended `LLM_PRIMARY_MODEL`. For Anthropic, set
+    `LLM_PRIMARY_API_TYPE=anthropic`, add `ANTHROPIC_API_KEY="sk-ant-..."` and
+    supply the intended model through `LLM_PRIMARY_MODEL`; install the
+    `mozaiks[anthropic]` extra in the host environment or image first.
+    Anthropic serves the Ask assistant and workflow chats; Studio's app builds
+    use Gemini or OpenAI only, so keep one of those keys as well. An optional
+    positive `LLM_MAX_TOKENS` sets the provider's output limit; leaving it unset
+    preserves its default.
 
 For authenticated access, configure the issuer, audience, public browser client,
 and callback described in [Factory security](factory-security.md). The audience
@@ -122,7 +125,7 @@ First, copy your environment file:
 
 ```bash
 cp .env.example .env
-# Edit .env: fill in OPENAI_API_KEY (or ANTHROPIC_API_KEY), then set
+# Edit .env: fill in GEMINI_API_KEY (Google is the default provider), then set
 # AUTH_ENABLED=true and AUTH_AUDIENCE=mozaiks-api.
 # Set AUTH_JWKS_URL=http://keycloak:8080/realms/mozaiks/protocol/openid-connect/certs
 # For browser sign-in, set VITE_OIDC_CLIENT_ID=mozaiks-studio and
@@ -178,7 +181,7 @@ set these values:
 
 | Variable | What it's for |
 | --- | --- |
-| `OPENAI_API_KEY` | Your OpenAI key, or use `ANTHROPIC_API_KEY` instead |
+| `GEMINI_API_KEY` | Your Gemini key for the default provider. For OpenAI, set `OPENAI_API_KEY` with `LLM_PRIMARY_API_TYPE=openai` and `LLM_PRIMARY_MODEL` instead; see the provider note in Option 1. |
 | `AUTH_AUDIENCE` | `mozaiks-api`, the API audience added to access tokens by the included browser client. |
 | `AUTH_JWKS_URL` | `http://keycloak:8080/realms/mozaiks/protocol/openid-connect/certs` lets the backend container fetch Keycloak signing keys on the Compose network. |
 | `VITE_OIDC_CLIENT_ID` | `mozaiks-studio`, the public browser client in the included realm. |
@@ -274,7 +277,7 @@ Required environment variables for production (set these in `.env`):
 
 | Variable | What it's for |
 | --- | --- |
-| `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` | LLM provider key |
+| `GEMINI_API_KEY`, or `OPENAI_API_KEY` with `LLM_PRIMARY_API_TYPE=openai` and `LLM_PRIMARY_MODEL` | Model provider key. Studio builds need Gemini or OpenAI; see the provider note in Option 1 for Anthropic. |
 | `KC_ADMIN_USER` | Keycloak admin username |
 | `KC_ADMIN_PASSWORD` | Keycloak admin password |
 | `KC_DB_PASSWORD` | Password for Keycloak's internal Postgres database |

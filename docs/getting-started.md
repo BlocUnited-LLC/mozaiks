@@ -48,7 +48,8 @@ and including `python -m pip install -e .`, then come back here; the rest of
 that section is a different, script-based setup. Keep that environment active
 for the remaining commands. In Windows PowerShell, if activating it says
 running scripts is disabled on this system, run
-`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, then activate again.
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once (answer Y), then
+activate again.
 
 Then install the Studio frontend's packages. `npm ci` installs the locked
 versions without changing the checkout's lock file; Studio lets you download
@@ -259,7 +260,8 @@ graph database is needed.
         python -m mozaiks studio --dir ./my-workspace --open
         ```
 
-    Start Docker Desktop first. Adjust the first line if you cloned `mozaiks`
+    Make sure Docker is running first (start Docker Desktop on Windows and
+    macOS). Adjust the first line if you cloned `mozaiks`
     somewhere other than your user folder, set the same values as in step 3,
     and use the same workspace path you chose in step 4. The `docker start`
     line is only for the container created in step 2. If Studio is still
@@ -327,7 +329,7 @@ graph database is needed.
     === "Windows"
 
         ```powershell
-        Get-NetTCPConnection -State Listen -LocalPort 8000,3000 | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force }
+        Get-NetTCPConnection -State Listen -LocalPort 8000,3000 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force }
         ```
 
     === "macOS / Linux"

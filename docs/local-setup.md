@@ -88,27 +88,29 @@ Use this path when you are changing Mozaiks itself. The bootstrap script creates
     ```powershell
     git clone https://github.com/BlocUnited-LLC/mozaiks.git
     cd mozaiks
+    npm --prefix web_shell ci
     .\scripts\bootstrap-builder.ps1 -Workspace .\mozaiks-workspace
     ```
 
 It installs the local package in editable mode in `.venv`, then runs
 `quickstart`, which creates the workspace, starts the Studio backend and
 frontend, and opens Studio. Like `quickstart`, it does not start MongoDB or
-build the image that generated apps are tested in, so start MongoDB first, and
-run `npm --prefix web_shell ci` before the script: otherwise `quickstart` runs
-`npm install` in the checkout, which can change the tracked lock file and block
-app downloads. For a contributor setup that does both, use Manual Editable
-Setup and `scripts\run-studio.ps1` below. The bootstrap script runs only on
-Windows; on macOS and Linux, follow Manual Editable Setup. If PowerShell
-refuses to run the script, see the execution-policy note under
-[Manual Editable Setup](#manual-editable-setup).
+build the image that generated apps are tested in, so start MongoDB first. The
+block runs `npm --prefix web_shell ci` before the script: otherwise `quickstart`
+runs `npm install` in the checkout, which can change the tracked lock file and
+block app downloads. For a contributor setup that does both, use Manual
+Editable Setup and `scripts\run-studio.ps1` below. The bootstrap script runs
+only on Windows; on macOS and Linux, follow Manual Editable Setup. If
+PowerShell refuses to run `npm` or the script, see the execution-policy note
+under [Manual Editable Setup](#manual-editable-setup).
 
 ## Manual Editable Setup
 
 From the cloned `mozaiks/` repo, create an isolated environment and install the checkout.
 In Windows PowerShell, if activating it says running scripts is disabled on this
 system, allow local scripts for your account once with
-`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, then activate again:
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` (answer Y), then activate
+again:
 
 === "Windows"
 

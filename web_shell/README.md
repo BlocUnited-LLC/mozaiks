@@ -61,7 +61,10 @@ local authentication.
 
 **macOS / Linux (bash or zsh)**
 
-Terminal 1 — infrastructure and backend:
+Terminal 1 — infrastructure and backend. `run-studio.ps1` also builds the app
+test image; here, build it and set `MOZAIKS_APP_RUNTIME_IMAGE_ID` first, as in
+[Getting Started](../docs/getting-started.md#build-the-app-test-image). Without
+it, app builds end unverified.
 
 ```bash
 # Optional: the services run-backend.ps1 starts by default.
