@@ -447,13 +447,18 @@ A server-assigned alias identifies the reviewed row for custom mutations
 and page selection even when `search_by` is null. The canonical get selector
 does not change. Neither the alias nor the storage ID is a workflow input.
 A declared record precondition must resolve to one versioned collection.
+Once a collection owns the ID, a writable reference with the same name on
+another collection does not compete for it. This includes implicit CRUD
+when `module_writes` is absent or null. An empty list grants no writes.
+Conflicting primary keys, lookups and server-assigned IDs remain ambiguous.
 A request for a matching entity ID without a valid version target fails
 before the handler can write.
 
 Canonical create/update responses declare Mongo `_id` when it is the generated
 ID. Custom writes may return a public ID only. Page admission and final
 validation reject direct checks that throw on an ID absent from the action's
-declared item fields. Use the returned public key or fetch the saved record.
+declared item fields. This includes consecutive guards that check the item
+first and its ID next. Use the returned public key or fetch the saved record.
 Dynamic response transformations still require browser verification.
 
 Custom React workers import the named `moduleAction` from

@@ -140,6 +140,9 @@ def _response_files(guard, *, key="note_id"):
 @pytest.mark.parametrize("guard", [
     "const saved = result?.item; if (!saved?._id) throw new Error('Not saved');",
     "if (!result.item._id) { /* missing */ throw new Error('No record'); }",
+    "if (!result.item) throw Error(); if (!result.item._id) throw Error();",
+    "if (!result.item.note_id) throw Error(); /* also required */ if (!result.item._id) throw Error();",
+    "if (!result.item) { throw Error(); } const saved = result.item; if (!saved?._id) throw Error();",
 ])
 def test_reject_undeliverable_response_identity_on_page_and_assembled_bundle(guard, tmp_path, monkeypatch):
     from tests.test_appgenerator_save_app_schema import (
@@ -166,6 +169,27 @@ def test_reject_undeliverable_response_identity_on_page_and_assembled_bundle(gua
     assert not (tmp_path / page["path"]).exists()
 
 
+def test_consecutive_guards_use_the_action_visible_at_each_call():
+    files = _response_files("")
+    files[PAGE] = """
+        const action = 'list_notes';
+        async function save(note_id, expected_updated_at) {
+            const action = 'approve';
+            const result = await moduleAction('notes', action, {note_id, expected_updated_at});
+            if (!result.item) throw Error();
+            if (!result.item._id) throw Error();
+        }
+        async function read() {
+            const result = await moduleAction('notes', action, {});
+            if (!result.item) throw Error();
+            if (!result.item._id) throw Error();
+        }
+    """
+    errors = validate_module_implementation_contract(files)["failed_tests"]
+    assert [error["test"] for error in errors] == ["page_record_response"]
+    assert "notes.approve does not declare item._id" in errors[0]["error"]
+
+
 def test_response_identity_check_runs_without_any_versioned_action():
     files = _response_files("if (!result.item._id) throw Error();")
     module = yaml.safe_load(files[MANIFEST])
@@ -181,6 +205,9 @@ def test_response_identity_check_runs_without_any_versioned_action():
 @pytest.mark.parametrize(("guard", "key"), [
     ("const saved = result?.item; if (!saved?.note_id) throw Error();", "note_id"),
     ("if (!result?.item?._id) throw Error();", "_id"),
+    ("if (!result.item) throw Error(); if (!result.item.note_id) throw Error();", "note_id"),
+    ("if (!result.item) throw Error(); if (!result.item._id) return refresh();", "note_id"),
+    ("if (!result.item) throw Error(); if (!result.item._id && !result.item.note_id) throw Error();", "note_id"),
     ("if (!result?.item?._id) return refresh();", "note_id"),
     ("if (!result.item._id && !result.item.note_id) throw Error();", "note_id"),
     ("const saved = normalize(result.item); if (!saved._id) throw Error();", "note_id"),
