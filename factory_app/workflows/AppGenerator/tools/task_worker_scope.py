@@ -170,11 +170,17 @@ def _page_scope(
         return None
     if not isinstance(example, dict) or set(example) != set(canonical.model_fields) or not example.get("pages"):
         return None
+    # Filter only the registered pair. Preserve shared guidance and workspace
+    # sections, including overlays with incomplete or ambiguous section IDs.
+    if allowed is not None:
+        ids = [s.get("id") for s in sections]
+        if ids.count("app_schema__declarative") == ids.count("app_schema__react") == 1:
+            unused = "app_schema__declarative" if custom else "app_schema__react"
+            sections = [s for s in sections if s.get("id") != unused]
     if custom:
         if example.get("custom_route_bundle") is not None:
             return None
-        # The Activity example illustrates a declarative page. Keep all other
-        # instructions and hooks, including app-specific design and action rules.
+        # The Activity example illustrates a declarative page.
         boundary = {
             "heading": "[ASSIGNED CUSTOM ROUTES]",
             "content": (

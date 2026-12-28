@@ -198,6 +198,51 @@ def test_unverified_dispatch_never_restricts_optional_companions(registry, secti
             assert scope.response_model.model_fields[key].annotation == canonical.model_fields[key].annotation
 
 
+@pytest.mark.parametrize("custom", [True, False])
+def test_verified_page_instructions_preserve_shared_rules_and_workspace_design(registry, sections, custom):
+    extra = ["app.json", "config/journeys.json", "brand/theme_config.json"]
+    task, ctx = _registered_pages(custom=custom, extra=extra)
+    roster = [*sections[PAGE], {"id": "app_schema__react_studio", "content": "Keep the hand-painted map."}]
+    before = deepcopy(roster)
+    scope = app_worker_scope(_agent(roster), PAGE, registry[PAGE], task, ctx)
+    message = scope.system_message
+    assert roster == before
+    assert "unless you own app.json and config/journeys.json respectively" in message
+    assert "When assigned only a declarative page" not in message
+    assert "meta.ai_context" not in message
+    for rule in (
+        "Keep the hand-painted map.", "captured_theme_config", "design_surface_map", "record version",
+        "APPROVED PAGE ACTION INVENTORY", "entitlement_gate", "RecordWorkflowAction", "meta.routeAuth",
+        "custom route IDs", "journey_id", "subscription_contract", "admin/admin_registry.yaml",
+    ):
+        assert rule in message
+    for rule in ("[CUSTOM REACT IMPLEMENTATION]", "RECORD_CONFLICT", "isInsufficientTokensError",
+                 "meta.nav_group", "meta.requiresRole", "meta.ask_context", "ask_context_safe: true",
+                 "expected_updated_at", "moduleAction('module_id/action_id', input)", "PERMISSION_DENIED"):
+        assert (rule in message) == custom
+    for rule in ("[DECLARATIVE PAGE CONFIGURATION]", "pagination_mode: server", "config.empty.retry_label",
+                 "Set `roles` to null", "Set `navigation`", "Set `shell_mode`",
+                 "initial_values_key: selected_row", "State coverage rules", "action is one of five shapes"):
+        assert (rule in message) != custom
+
+
+@pytest.mark.parametrize("custom", [True, False])
+def test_incomplete_prompt_sections_and_unverified_dispatch_keep_all_guidance(registry, sections, custom):
+    task, ctx = _registered_pages(custom=custom)
+    roster = sections[PAGE]
+    kept = "app_schema__react" if custom else "app_schema__declarative"
+    other = "[DECLARATIVE PAGE CONFIGURATION]" if custom else "[CUSTOM REACT IMPLEMENTATION]"
+    for supplied, context in (
+        (roster, {**ctx, "app_task_batch_items": []}),
+        ([s for s in roster if s["id"] != kept], ctx),
+        ([*roster, {"id": kept, "content": "Extra design instructions."}], ctx),
+    ):
+        scope = app_worker_scope(_agent(supplied), PAGE, registry[PAGE], task, context)
+        assert other in scope.system_message
+    for overrides in ({"bundle_repair_target": PAGE}, {"task_run_mode": False}):
+        assert app_worker_scope(_agent(roster), PAGE, registry[PAGE], task, {**ctx, **overrides}) is None
+
+
 def test_custom_scope_removes_only_declarative_output_and_preserves_design(registry, sections):
     from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import (
         _build_file_contracts_body,

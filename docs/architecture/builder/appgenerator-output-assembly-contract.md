@@ -1443,6 +1443,15 @@ and route metadata. When it owns `app.json`, `manifest.pages` still covers
 the whole app's declarative inventory. The task can also own journeys,
 branding, shell settings and assets.
 
+For a verified initial assignment, AppSchemaAgent gets implementation
+instructions for its approved page format. A React-only task skips the
+declarative configuration reference. A declarative-only task skips the
+React implementation guide. Both retain the design brief, approved actions,
+record and permission rules, workflows, billing boundaries and workspace
+instructions. The filter requires both named sections exactly once. Missing
+or duplicate sections and inconclusive dispatch evidence keep all supplied
+implementation guidance.
+
 The worker and its correction turn use the same schema. An unexpected
 top-level `pages` field fails the custom task's first validation, even if
 empty. The runner then restores `pages: []` for a valid response and checks
