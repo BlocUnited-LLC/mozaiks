@@ -2648,7 +2648,7 @@ async def test_task_batch_interview_retains_the_declared_ag2_pause_graph(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("old_text", [
-    "legacy suggestion",
+    "earlier plain-text reply",
     '{"agent_message":"old","action_id":"manage_customer_plans"}',
     '{"agent_message":"old","action_id":"confirm_recommended_workflow"}',
 ])

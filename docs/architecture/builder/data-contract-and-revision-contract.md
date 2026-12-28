@@ -786,6 +786,15 @@ Default rule:
 
 ## Safe Migration Categories
 
+Before the first dispatch of a new app, plan review can replace `_app_key_`
+with `_app_scoped_` in a draft migration ID for a single unique index on
+`app_id` and a record ID. The app-owned module, collection, ordered keys and
+unique constraint must agree with the approved data contract. Review updates
+the ID, its sole task's filename and assignment together. The MongoDB index
+keeps its original name. Existing migrations, revisions and ambiguous
+ownership are ineligible. All filenames still pass the normal protected-path
+checks before dispatch.
+
 The runtime executes `ensure_collection` and `ensure_index`. Adding an
 optional field to an existing collection only changes `data/contract.json`.
 Stored documents can omit the field. A required backfill needs its own

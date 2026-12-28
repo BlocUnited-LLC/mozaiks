@@ -13,7 +13,7 @@ from factory_app.workflows._shared.workflow_integration import (
     workflow_integration_source_error,
     workflow_integration_source_pin,
 )
-from factory_app.workflows.DesignDocs.tools.page_input import page_record_key
+from factory_app.workflows.DesignDocs.tools.page_input import PAGE_ANSWER_GUIDANCE, page_record_key
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.pack.config import compose_global_pack_graph
 from mozaiksai.core.workflow.pack.registry_context import project_registry_context
@@ -80,7 +80,7 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
                     f"\nOn approved custom_react_page {binding['route']} include a direct workflow_touchpoint "
                     f"for {name} using a saved {collection} record. "
                     f"{module}/module.yaml declares capability {capability_id} targeting {name}. "
-                    "No event, result write or extra module action."
+                    f"No event, result write or extra module action. {PAGE_ANSWER_GUIDANCE}"
                 )
                 if agent.name in {"AppSchemaAgent", "FrontendStubAgent", "AppUIQualityAgent"}:
                     try:
@@ -109,7 +109,8 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
                         f'record={{selectedRecord}} recordKeyField={json.dumps(row_key)} label="Review" />'
                         "\nOn refresh, derive the visible editor and action from the restored selectedRecord. "
                         "Keep the draft with its original version and preserve unsaved edits on list refresh. "
-                        "Never relaunch, cache contents or show the start receipt."
+                        "Let the component restore the answer. Never relaunch, cache contents or show the start receipt. "
+                        "Keep help text consistent with View last answer. Avoid promises about retention."
                     )
         for plan in workflow.get("result_write_plans", []):
             write = plan["result_write"]

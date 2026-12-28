@@ -440,8 +440,10 @@ agents:
         its producer action and committed event when present. Preserve client inputs
         and role grants except for changes the owner requests. When an automatic
         write is approved, route its result through the internal result action.
-      - When a person asks AI about a selected record and wants the answer on
-        screen without saving it, use an app workflow surface with page_input.
+      - For an on-demand answer that leaves the selected record unchanged,
+        use an app workflow surface with page_input. The completed answer
+        can reopen for the same revision in the same tab. Keep this distinct
+        from writing an answer into the app's records.
         Give its exact custom_react_page route, source module_id, collection and
         the smallest complete set of scalar field names. Each must be present
         to run. Use required non-null fields for always-available actions. For

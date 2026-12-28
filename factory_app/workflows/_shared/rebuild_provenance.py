@@ -63,14 +63,28 @@ async def approved_concept(
     return concept, approved
 
 
+async def reviewed_generator_inputs(
+    load: Load, binding: RunBuildBinding, owner: str, *, design_id: str | None, subscription_id: str | None,
+) -> tuple[BuildRecord, BuildRecord, BuildRecord]:
+    """Read the same immutable inputs at retry admission and final rebuild verification."""
+    design = await _owned(load, binding, owner, "design_docs", design_id)
+    verified_design_summary(design, user_id=owner, build_id=binding.build_id)
+    concept, _ = await approved_concept(load, binding, owner, design.canonical_inputs_version.get("concept"))
+    subscription = await _owned(load, binding, owner, "subscription_contract", subscription_id)
+    verified_summary_payload(subscription)
+    if (design.canonical_inputs_version != {"concept": concept.id}
+            or subscription.canonical_inputs_version != {"concept": concept.id, "design_docs": design.id}):
+        raise ValueError("Rebuild inputs do not share the approved concept and design")
+    return concept, design, subscription
+
+
 async def _chain(load: Load, binding: RunBuildBinding, owner: str, refs: dict[str, str], *,
                  archive_sha256: str, source_chat_id: str, theme_absent: bool,
                  export_context: Any = None) -> tuple[dict[str, str], str]:
     """Follow the reviewed design, then require every redundant edge to agree."""
-    design = await _owned(load, binding, owner, "design_docs", refs.get("design_docs"))
-    verified_design_summary(design, user_id=owner, build_id=binding.build_id)
-    concept, _ = await approved_concept(load, binding, owner, design.canonical_inputs_version.get("concept"))
-    subscription = await _owned(load, binding, owner, "subscription_contract", refs.get("subscription_contract"))
+    concept, design, subscription = await reviewed_generator_inputs(
+        load, binding, owner, design_id=refs.get("design_docs"), subscription_id=refs.get("subscription_contract"),
+    )
     workflow = await _owned(load, binding, owner, "workflow_bundle", refs.get("workflow_bundle"))
     require_workflow_bundle_provenance(workflow)
     workflow_meta = workflow.commit_metadata.metadata
@@ -84,10 +98,7 @@ async def _chain(load: Load, binding: RunBuildBinding, owner: str, refs: dict[st
                 or not isinstance(registry, dict) or not registry.get("workflows")
                 or registry_sha256(registry) != workflow_meta.get("workflow_registry_sha256")):
             raise ValueError("Workflow registry or reviewed plan changed")
-    verified_summary_payload(subscription)
-    if (design.canonical_inputs_version != {"concept": concept.id}
-            or subscription.canonical_inputs_version != {"concept": concept.id, "design_docs": design.id}
-            or workflow.canonical_inputs_version != {"design_docs": design.id, "subscription_contract": subscription.id}):
+    if workflow.canonical_inputs_version != {"design_docs": design.id, "subscription_contract": subscription.id}:
         raise ValueError("Rebuild inputs do not share the approved concept and design")
     rows = [concept, design, subscription, workflow]
     if not theme_absent:

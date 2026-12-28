@@ -90,7 +90,7 @@ rerun. Named event triggers carry an explicit capability ID regardless of pricin
 
 ### Selected records and event inputs
 
-For a transient answer requested from a selected record, DesignDocs binds the
+For a read-only answer requested from a selected record, DesignDocs binds the
 workflow surface to one page with `page_input`. Pattern selection requires
 exactly one matching `design_surface_id`. Factory resolves the field types from
 the approved collection in `data_contract`. The worker receives only the selected
@@ -123,6 +123,14 @@ Additional typed output fields and intermediate steps remain available. The
 request requires no extra user turn and grants no record write. The workflow
 catalog carries `page_input` alongside `workflow_name`, `design_surface_id` and
 the compiled `launch_context_variables` type map for AppGenerator.
+
+Describe record writes and answer history separately. The check leaves the
+record unchanged. In the same browser tab, `RecordWorkflowAction` can reopen
+the last answer for the authorized record and revision without running the
+workflow again. Avoid promises of permanent or cross-device access.
+AppGenerator flags adjacent literal help that says the answer is never saved
+and directs the correction to the owning page. Qualified wording such as
+“The answer is not saved to this record” is valid.
 
 For module events, the host supplies the validated `event_payload` object. A
 generated agent that consumes it needs both an explicit view in

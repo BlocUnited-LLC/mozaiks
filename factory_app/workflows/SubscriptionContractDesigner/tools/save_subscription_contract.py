@@ -1035,10 +1035,10 @@ async def _save_contract(
             if concept_id := (pinned.get("canonical_inputs_version") or {}).get("concept"):
                 saved_inputs["concept"] = concept_id
         # Preserve an unbound standalone save. It cannot attest a stock rebuild.
-        legacy = (not revision and app_inputs is None and not (saved_inputs or {}).get("concept")
-                  and not stock_export(context_variables))
+        unbound_save = (not revision and app_inputs is None and not (saved_inputs or {}).get("concept")
+                        and not stock_export(context_variables))
         artifact = await persist_summary_artifact(
-            build_binding=None if legacy else binding,
+            build_binding=None if unbound_save else binding,
             app_id=str(app_id),
             artifact_kind="subscription_contract",
             artifact_key="subscription_contract",
@@ -1047,7 +1047,7 @@ async def _save_contract(
             source_chat_id=str(chat_id) if chat_id else None,
             author_user_id=str(user_id) if user_id else None,
             revision_mode=str(build_mode or "").strip().lower() == "revision",
-            input_artifact_kinds=(("concept",) if design_id else ("concept", "design_docs")) if legacy else (),
+            input_artifact_kinds=(("concept",) if design_id else ("concept", "design_docs")) if unbound_save else (),
             canonical_inputs_version=saved_inputs,
             parent_version_id=parent,
             resolve_current_parent=app_inputs is None,

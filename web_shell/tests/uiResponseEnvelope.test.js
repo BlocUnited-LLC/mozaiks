@@ -584,14 +584,17 @@ test('navigating away clears the revision handoff synchronously', () => {
   const start=chatPage.indexOf('  const setCurrentChatId = useCallback(');
   const end=chatPage.indexOf('  const LOCAL_STORAGE_KEY',start);
   const revisionHandoffRef={current:{chatId:'review-chat'}};
+  const savedAskRef={current:{carrier:'review-chat',id:'saved-ask'}};
   const currentChatIdRef={current:'review-chat'};
   const change=vm.runInNewContext(`${chatPage.slice(start,end)}\nsetCurrentChatId;`,{
-    useCallback:fn=>fn,revisionHandoffRef,currentChatIdRef,reviewContinuationRef:{current:null},_setCurrentChatId(){},
+    useCallback:fn=>fn,revisionHandoffRef,savedAskRef,currentChatIdRef,reviewContinuationRef:{current:null},_setCurrentChatId(){},
   });
   change('review-chat');
   assert.ok(revisionHandoffRef.current);
+  assert.equal(savedAskRef.current.id,'saved-ask');
   change('other-chat');
   assert.equal(revisionHandoffRef.current,null);
+  assert.equal(savedAskRef.current,null);
 });
 
 test('chat refinement patches the existing app artifact without remounting its preview', async () => {

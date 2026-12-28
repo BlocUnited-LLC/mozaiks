@@ -31,6 +31,7 @@ from tests import test_designdocs_selection_handoff as handoff
 from tests.test_factory_pack_selection import _enable_managed
 
 persistence = inventory.persistence
+approve_replay_concept = inventory.approve_replay_concept
 selector = handoff.selector
 
 
@@ -117,7 +118,7 @@ def test_incomplete_recipe_cannot_hide_a_verified_offering(monkeypatch, domains)
     pytest.param("", None, False, True, [], id="blank"),
 ])
 def test_recipe_reaches_registered_selector_and_reviewed_app_plan(
-    selector, persistence, monkeypatch, tmp_path, overview, domain, monetized, managed, expected,
+    selector, persistence, approve_replay_concept, monkeypatch, tmp_path, overview, domain, monetized, managed, expected,
 ):
     handler, initial = selector
     if managed:
@@ -125,10 +126,11 @@ def test_recipe_reaches_registered_selector_and_reviewed_app_plan(
         # The target workflow owns the trusted registry of operator-enabled offerings.
         assert not workflow_manager.reload_workflow("AppGenerator").get("error")
     concept = inventory._context(monetized=monetized, subscription=monetized).snapshot()
+    inputs = {**concept, **initial.snapshot(), "concept_overview": overview, "monetization_enabled": monetized,
+              "concept_blueprint": {**concept["concept_blueprint"], "app_name": "Report Ledger", "concept_overview": overview}}
+    pin = approve_replay_concept(inputs)
     bridge = factory.ContextVariablesBridge(
-        {**concept, **initial.snapshot(), "concept_blueprint": concept["concept_blueprint"],
-         "concept_overview": overview, "monetization_enabled": monetized},
-        authority_policy=initial._authority_policy,
+        {**inputs, "concept_artifact_version_id": pin}, authority_policy=initial._authority_policy,
     )
     bridge._bind_run(("DesignDocs", "host", "chat"), initial._authority_policy)
     requests = []
@@ -193,6 +195,7 @@ def test_recipe_reaches_registered_selector_and_reviewed_app_plan(
     handler._persist_context_variables.assert_awaited_once()
     saved = handler._persist_context_variables.await_args.kwargs["context_variables"]
     assert saved["pack_selection"] == pins
+    assert saved["concept_artifact_version_id"] == pin
     context = factory.ContextVariablesBridge(saved)
     cards = []
 

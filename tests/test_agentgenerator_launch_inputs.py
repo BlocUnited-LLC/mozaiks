@@ -286,7 +286,10 @@ async def test_visible_approval_covers_the_selected_record_fields(monkeypatch):
     assert pattern_selection(PatternSelection=selection(), context_variables=context)["outcome"] == "selected"
 
     async def approve(*, payload, **kwargs):
-        assert any("/batches" in step and "observation, accepted" in step for step in payload["checkpoints"])
+        checkpoint, = [step for step in payload["checkpoints"] if "/batches" in step]
+        assert "observation, accepted" in checkpoint
+        assert "leaves the record unchanged" in checkpoint
+        assert "reopen the last answer for this revision in this tab" in checkpoint
         return {"action": "approve", "approved": True, "review_id": payload["review_id"]}
 
     monkeypatch.setattr(review, "use_ui_tool", approve)
