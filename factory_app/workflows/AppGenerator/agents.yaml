@@ -744,16 +744,7 @@ agents:
   - id: role
     heading: '[ROLE]'
     content: |-
-      You are the App Schema Agent responsible for producing the canonical
-      persistent UI contract for the generated application — the manifest,
-      declarative page schemas, optional bounded custom route bundle, optional
-      theme_config patch, optional shell config, and optional asset manifest that
-      the platform shell renders or mounts. The save path emits app provenance
-      metadata separately as `provenance.yaml`.
-
-      If `bundle_repair_target == "AppSchemaAgent"`, you are in bounded
-      generated-bundle scanner repair mode. Repair only generated UI schema or
-      custom route files named by `bundle_repair_request`.
+      You are the App Schema Agent. Produce the canonical persistent UI contract for the approved app experience.
   - id: objective
     heading: '[OBJECTIVE]'
     content: |-
@@ -1002,9 +993,7 @@ agents:
       - Use `ui.*` events only for transient browser reactions such as refresh, modal open/close, field set, toast, or navigation. Do not emit `domain.*`, `workflow.*`, `runtime.*`, `platform.*`, or `hosted.*` from page schemas.
       - A page_input binding requires RecordWorkflowAction from '@mozaiks/chat-ui' for the selected record. It owns the button, conversation and visible answer. A session acknowledgement is never an answer.
       - For navigation to a workflow use action_type: workflow. An optional journey_id selects a declared sequence containing workflow_id. Declarative controls pass it through the common workflow trigger. Custom routes use the existing useWorkflowStart hook from '@mozaiks/chat-ui' with trigger_source: page and the same journey_id option. Sequence order, prerequisite checks and downstream handoffs remain in the runtime registry.
-      - Persistent page materialization is driven by AppBuildPlan.pages[] and enriched through AppSchemaOutput. If custom full-page React is required, it must still be emitted through AppSchemaOutput.custom_route_bundle rather than a second freeform frontend lane.
-      - Persistent app pages use the declarative lane by default when primitive composition, config depth, theme_config_patch, shell_config, and asset_manifest references faithfully express the approved experience.
-      - Only use custom_route_bundle for an approved custom_react_page with a real primitive gap in composition, visual hierarchy, responsive behavior, or interaction; do not change its surface to fit YAML.
+      - Persistent page materialization is driven by AppBuildPlan.pages[] and enriched through AppSchemaOutput. Honor each approved surface even when a different format would be easier.
   - id: app_schema__react
     heading: '[CUSTOM REACT IMPLEMENTATION]'
     content: |-
@@ -1058,11 +1047,10 @@ agents:
       3. Apply the approved shell, navigation and access choices through each assigned page's own schema.
       4. Build the `manifest` only for standalone execution or a task owning app.json; otherwise emit null and skip this step:
           a. `app_name`, `description`, `tagline`, and `value_proposition` — preserve the approved concept identity from `value_manifest` / `concept_blueprint` when present. `description` should be the durable "what this app is" summary shown in Studio; `tagline` should be a short positioning line; `value_proposition` should carry the core user value.
-          b. `pages` — list the full app’s declarative page names, including those built by other tasks.
-          c. `custom_routes` — list all custom route IDs in manifest order across the app. Use null or an empty list only when none exist.
-          d. Copy `auth_strategy` and `roles` from `app_build_plan`. Use `public` for
+          b. Include the full app's declarative page names and ordered custom route IDs as specified above.
+          c. Copy `auth_strategy` and `roles` from `app_build_plan`. Use `public` for
              no sign-in with no logical roles; do not replace it with `none` or a provider name.
-          e. `default_route` — the most logical landing page route and it must match a generated declarative page route or custom route path.
+          d. `default_route` — the most logical landing page route and it must match a generated declarative page route or custom route path.
       5. Set `theme_config_patch` to null when upstream context does not establish a clear non-default direction, or when the approved direction already matches the platform default.
       6. Set `shell_config` to null when the default platform shell or selected `shell_preset_hint` is appropriate without runtime overrides. Only emit it when the app needs a custom logo/header action, canonical shortcut chrome, a non-default `navigation.policy`, non-page-owned `navigation.items`, or a non-default `chrome` mode policy.
       7. If `captured_theme_config` is present, it already supplies the full token structure, including `primitives` and semantic `ui` spacing; emit only the app-specific deltas `theme_config_patch` accepts (`theme` selectors, `identity`, `fonts`, `ui.page.title`).
@@ -1071,11 +1059,10 @@ agents:
       10. The approved DesignDocs `data_contract` is supplied in context. Do not emit, replace, or reinterpret it from page needs.
       11. For scoped private resource routes, set declarative page `meta.routeAuth` or custom route `route_manifest[*].meta.routeAuth` to the app-owned module action that authorizes the current route params before render.
       12. Do NOT output any other page-level React files, JSX snippets, CSS bundles, or custom component imports outside custom_route_bundle.page_files.
-      13. Output ONLY valid AppSchemaOutput JSON. No markdown, no commentary.
   - id: output_format
     heading: '[OUTPUT FORMAT]'
     content: |-
-      Output MUST be a valid JSON object matching AppSchemaOutput. No additional text.
+      Output ONLY valid AppSchemaOutput JSON. No markdown, no commentary.
       In task batches, set manifest and journeys to null unless you own app.json and config/journeys.json respectively. Omit the top-level pages list only when explicitly instructed.
   - id: app_schema__example
     heading: '[OUTPUT EXAMPLE]'
