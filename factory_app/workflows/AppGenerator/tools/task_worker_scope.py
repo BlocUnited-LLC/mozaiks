@@ -10,8 +10,15 @@ from pydantic import BaseModel
 
 from mozaiksai.core.workflow.agents.factory import _compose_prompt_sections
 from mozaiksai.core.workflow.execution.middleware import TaskWorkerScope
-from mozaiksai.core.workflow.generator_support.code_files import planned_page_path
-from mozaiksai.core.workflow.generator_support.module_action_inventory import is_initial_app_build
+from mozaiksai.core.workflow.generator_support.code_files import (
+    APP_SCHEMA_JSON_OUTPUTS,
+    planned_page_path,
+)
+from mozaiksai.core.workflow.generator_support.module_action_inventory import (
+    SHARED_UI_OUTPUT_PATHS,
+    is_initial_app_build,
+    pack_owned_output_paths,
+)
 from mozaiksai.core.workflow.outputs.structured import task_response_model
 
 from .app_backend_admin_contract import APP_SERVICE_ADMIN_PATHS
@@ -57,16 +64,30 @@ _PAGE_NULLS = ("manifest", "journeys", "custom_route_bundle")
 _ASSIGNMENT_KEYS = ("task_id", "task_type", "initial_agent", "owned_paths", "capability_pack_id", "surface_kind")
 
 
+def _owns_custom_bundle(owned: set[str], pages: list[dict[str, Any]], context: dict[str, Any]) -> bool:
+    """The reviewed worker must own the whole route registry and every authored React file."""
+    if context.get("app_plan_ready") is not True or not SHARED_UI_OUTPUT_PATHS <= owned:
+        return False
+    custom = [p for p in pages if p.get("ui_surface") == "custom_react_page"]
+    if not custom or any(not p.get("name") or not isinstance(p.get("route"), str) or not p["route"].startswith("/") for p in custom):
+        return False
+    if len({p["route"] for p in custom}) != len(custom):
+        return False
+    paths = {planned_page_path(p) for p in custom}
+    authored = owned - SHARED_UI_OUTPUT_PATHS - {"app.json", *APP_SCHEMA_JSON_OUTPUTS.values()}
+    return len(paths) == len(custom) and paths == authored and paths.isdisjoint(pack_owned_output_paths(context))
+
+
 def _page_scope(
     canonical: type[BaseModel], sections: list[dict[str, Any]], task: dict[str, Any], context: dict[str, Any],
 ) -> TaskWorkerScope | None:
-    """Limit only a fresh, single declarative page with matching reviewed ownership."""
+    """Narrow only fresh assignments that agree with the reviewed plan and dispatch."""
     paths = task.get("owned_paths")
     plan = context.get("app_build_plan") or {}
     if (
         canonical.__name__ != "AppSchemaOutput" or task.get("initial_agent") != "AppSchemaAgent"
         or task.get("task_type") != "page_bundle" or not task.get("task_id")
-        or not isinstance(paths, list) or len(paths) != 1 or not isinstance(paths[0], str)
+        or not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths)
         or not isinstance(plan, dict) or not is_initial_app_build(plan, context)
         or task.get("current_build_task_id", task["task_id"]) != task["task_id"]
         or task.get("current_build_task_type", task["task_type"]) != task["task_type"]
@@ -75,16 +96,26 @@ def _page_scope(
         or context.get("current_build_task_type") != task["task_type"]
     ):
         return None
-    owners = [row for row in plan.get("build_tasks") or [] if isinstance(row, dict) and (
-        row.get("task_id") == task["task_id"] or paths[0] in (row.get("owned_paths") or [])
-    )]
+    owned = set(paths)
+    tasks = plan.get("build_tasks")
+    pages = plan.get("pages")
+    if (
+        len(owned) != len(paths) or not isinstance(tasks, list) or not isinstance(pages, list)
+        or not all(isinstance(p, dict) for p in pages)
+        or not all(isinstance(row, dict) and isinstance(row.get("owned_paths"), list) for row in tasks)
+    ):
+        return None
+    owners = [
+        row for row in tasks if row.get("task_id") == task["task_id"] or any(path in row["owned_paths"] for path in paths)
+    ]
     if len(owners) != 1 or any(
         not isinstance(row, dict) or any(row.get(k) != task.get(k) for k in _ASSIGNMENT_KEYS)
         for row in (owners[0], context.get("current_task"), context.get("current_build_task"))
     ):
         return None
-    pages = [p for p in plan.get("pages") or [] if isinstance(p, dict) and planned_page_path(p) == paths[0]]
-    if len(pages) != 1 or pages[0].get("ui_surface") != "declarative_page":
+    custom = _owns_custom_bundle(owned, pages, context)
+    assigned = [p for p in pages if planned_page_path(p) in owned]
+    if not custom and (len(paths) != 1 or len(assigned) != 1 or assigned[0].get("ui_surface") != "declarative_page"):
         return None
 
     # Only the first-party example opts in. Keep the other prompt sections and
@@ -98,6 +129,24 @@ def _page_scope(
         return None
     if not isinstance(example, dict) or set(example) != set(canonical.model_fields) or not example.get("pages"):
         return None
+    if custom:
+        if example.get("custom_route_bundle") is not None:
+            return None
+        # The Activity example illustrates a declarative page. Keep all other
+        # instructions and hooks, including app-specific design and action rules.
+        boundary = {
+            "heading": "[ASSIGNED CUSTOM ROUTES]",
+            "content": (
+                "Emit complete React source and route entries in custom_route_bundle for the assigned paths. "
+                "Omit the top-level pages field. Factory supplies the empty declarative list. "
+                "If you own app.json, still include manifest.pages for the full app's declarative pages "
+                "and manifest.custom_routes for its custom route IDs."
+            ),
+        }
+        scoped = [boundary if s is examples[0] else s for s in sections]
+        model = task_response_model(canonical, omit_list="pages")
+        return TaskWorkerScope(_compose_prompt_sections(scoped), model, omitted_list="pages")
+
     example["agent_message"] = "Generated the assigned page."
     example.update(dict.fromkeys(_PAGE_NULLS))
     scoped = [

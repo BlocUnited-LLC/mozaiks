@@ -51,6 +51,7 @@ class TaskWorkerScope:
 
     system_message: str
     response_model: type[BaseModel]
+    omitted_list: str | None = None
 
 
 class MozaiksActivityMiddleware(BaseMiddleware):
