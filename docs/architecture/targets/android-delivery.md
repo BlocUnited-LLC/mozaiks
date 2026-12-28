@@ -239,8 +239,11 @@ derived from the package identifier and the app's canonical callback route.
 During listener registration, Android can replay a prior sign-out on that same
 URI. Before requesting the browser, the transport ignores a callback with a
 single nonempty state belonging to another attempt. A matching early callback
-can still complete without opening a second tab. Once the browser is requested,
-state mismatches still reach the shared validator and fail the attempt.
+can still complete without opening a second tab. After the browser request
+starts, the transport ignores a foreign state only when the complete callback
+matches the app's last delivery receipt. It processes callbacks and cancellation
+in arrival order while checking that digest. Other state mismatches still reach
+the shared validator and fail the attempt.
 
 The native transport requests closure of the Android browser controller after
 each callback or cancelled attempt before permitting another sign-in. The pinned
