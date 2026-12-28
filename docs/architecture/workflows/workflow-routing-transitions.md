@@ -575,8 +575,8 @@ without another confirmation or implementation vocabulary in the chat.
 
 After a valid research turn, the workflow checks any attribution to saved
 app context. If that context is absent or unavailable, the comparison keeps
-the alternative as an unverified hypothesis and explains the correction
-inline. The host and owner see the same corrected comparison. The same
+the alternative as an unverified hypothesis. When the host offers a report,
+the owner sees the correction inline before choosing. The same
 rule applies to a new concept draft. This requires no additional turn and
 does not repair malformed input or select a report for the owner.
 
