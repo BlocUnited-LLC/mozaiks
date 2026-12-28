@@ -265,10 +265,10 @@ def _omit_generated_field_titles(schema: dict[str, Any]) -> None:
 
 def task_response_model(
     canonical: type[BaseModel], *, mode: str | None = None, inactive: str | None = None,
-    required_nulls: tuple[str, ...] = (), omit_list: str | None = None,
+    required_nulls: tuple[str, ...] = (), omit_list: str | None = None, compact_files: str | None = None,
 ) -> type[BaseModel]:
     """Narrow a worker response to its assigned mode or owned fields."""
-    key = (mode, inactive, omit_list, *required_nulls)
+    key = (mode, inactive, omit_list, compact_files, *required_nulls)
     models = _task_response_models.setdefault(canonical, {})
     cached = models.get(key)
     if cached is not None:
@@ -285,7 +285,24 @@ def task_response_model(
             raise ValueError(f"{canonical.__name__}.{omit_list} must be a required list on a closed model")
         del fields[omit_list]
     # Both constraints belong to one cached model under the canonical owner.
-    if required_nulls:
+    if compact_files:
+        if mode or inactive or omit_list or required_nulls:
+            raise ValueError("File projection requires a standalone response")
+        field = canonical.model_fields[compact_files]
+        item, = get_args(field.annotation)
+        if get_origin(field.annotation) is not list or item.model_config.get("extra") != "forbid":
+            raise ValueError("File projection requires a closed list item")
+        # Keep the complete item available for authored metadata. Cache only
+        # schema shapes, never a particular assignment's paths or defaults.
+        projections = _task_response_models.setdefault(item, {})
+        if ("source",) not in projections:
+            source_fields = {k: (item.model_fields[k].annotation, item.model_fields[k]) for k in ("path", "content")}
+            projections[("source",)] = create_model(
+                f"{item.__name__}Source", __config__=item.model_config, **source_fields,
+            )
+        source = projections[("source",)]
+        fields[compact_files] = (list[source | item], field)  # type: ignore[valid-type]
+    elif required_nulls:
         if mode is not None or inactive is not None:
             raise ValueError("Explicit null projection cannot also select a worker mode")
         for name in required_nulls:

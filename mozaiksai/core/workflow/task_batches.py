@@ -1548,7 +1548,10 @@ async def _run_one_task(
                 app_worker_scope,
             )
 
-            scope = app_worker_scope(agent, agent_name, registry.get(agent_name), task, task_context)
+            scope = app_worker_scope(
+                agent, agent_name, registry.get(agent_name), task, task_context,
+                recovering=recovery_episode or prior_failure is not None,
+            )
         field = batch.worker.prompt_field
         referenced = scope and scope.assignment_view and field == "initial_message" and not (prior_failure or recovery_episode)
         split_brief = (identity or referenced) and field not in identity.values() and prompt == str(task[field]).strip()

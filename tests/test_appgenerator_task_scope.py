@@ -672,7 +672,13 @@ def test_reload_retires_worker_wire_models_without_evicting_other_workflows(monk
         combined = structured.task_response_model(page, omit_list="pages", required_nulls=("journeys",))
         wire = get_provider_response_model(combined)
         assert "pages" not in wire.model_fields and wire.model_fields["journeys"].annotation is type(None)
+        service = get_structured_outputs_for_workflow("AppGenerator")["ServiceAgent"]
+        projected = structured.task_response_model(service, compact_files="python_files")
+        get_provider_response_model(projected)
+        nested = next(m for m in structured._provider_response_model_cache if m.__name__ == "ImplementedPythonStubSource")
         structured.invalidate_workflow_structured_outputs("appgenerator")
+        assert projected not in structured._provider_response_model_cache
+        assert nested not in structured._provider_response_model_cache
         assert page not in structured._task_response_models
         assert combined not in structured._provider_response_model_cache
         assert canonical not in structured._task_response_models

@@ -107,6 +107,20 @@ the assignment envelope retains the full plan. Revisions and recovery retain
 their original instructions. This projection never edits the approved plan,
 the inputs seen by hooks or the saved evidence.
 
+An initial ServiceAgent task for a generated module can inherit file metadata
+from its sole accepted module contract. The plan, dispatch inventory and dependency
+digest must agree. Each authored path needs one matching standard handler,
+service or repository stub. The agent can send `path` and complete `content`
+or include the full item with its own purpose and references. The latter
+must keep the declared kind. A response can mix both forms. Duplicate paths
+and paths outside this assignment fail validation.
+
+Only the request schema and its example change. The runner restores omitted
+metadata and validates the complete `ServiceOutput` before recording completion.
+The schema cache contains no module-specific values. Tasks with custom helper
+paths, missing evidence, revisions or recovery keep the full response contract.
+Policy generation, workspace extensions and service input rules stay the same.
+
 ## Runtime Smoke Fixture Ownership
 
 For a new design, select packs for requested capabilities and their required

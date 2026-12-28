@@ -212,14 +212,22 @@ class AG2TaskBatchRunner:
                     structured_registry=registry,
                 )
                 if scope and validation is not None and validation.validation_passed:
-                    # Restore only the unassigned list after closed-model validation.
-                    # Re-admit the raw fields before task events, persistence and assembly.
-                    canonical_reply = reply
-                    if scope.omitted_list is not None:
-                        canonical_reply = {scope.omitted_list: [], **validation.raw_data}
-                    validation = validate_agent_structured_output(
-                        agent_name=request.agent_name, reply=canonical_reply, structured_registry=request.structured_registry,
-                    )
+                    # Restore reviewed fields only after closed-model validation.
+                    # Re-admit before task events, persistence and assembly.
+                    try:
+                        canonical_reply = reply
+                        if scope.omitted_list is not None:
+                            canonical_reply = {scope.omitted_list: [], **validation.raw_data}
+                        if scope.restore_reply:
+                            canonical_reply = scope.restore_reply(validation.raw_data)
+                    except ValueError as exc:
+                        validation.validation_passed = False
+                        validation.structured_data = None
+                        validation.error = str(exc)
+                    else:
+                        validation = validate_agent_structured_output(
+                            agent_name=request.agent_name, reply=canonical_reply, structured_registry=request.structured_registry,
+                        )
                 if validation is not None:
                     if not validation.validation_passed or validation.structured_data is None:
                         error = (

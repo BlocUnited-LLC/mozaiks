@@ -102,7 +102,9 @@ def _page_assignment_view(display: dict[str, Any], invocation: dict[str, Any]) -
 
     plan = display.get("app_build_plan")
     task = invocation["current_build_task"]
-    rows = plan.get("build_tasks") if isinstance(plan, dict) else None
+    if not isinstance(plan, dict):
+        return display
+    rows = plan.get("build_tasks")
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         return display
     matches = [i for i, row in enumerate(rows) if row.get("task_id") == task.get("task_id")]
@@ -229,10 +231,11 @@ def _page_scope(
 
 def app_worker_scope(
     agent: Any, agent_name: str, canonical: type[BaseModel] | None, task: dict[str, Any], context: dict[str, Any],
+    *, recovering: bool = False,
 ) -> TaskWorkerScope | None:
     if canonical is None or context.get("bundle_repair_target") or context.get("task_run_mode") is not True:
         return None
-    if agent_name not in {"ConfigMiddlewareAgent", "ControllerAgent", "AppSchemaAgent"}:
+    if agent_name not in {"ConfigMiddlewareAgent", "ControllerAgent", "AppSchemaAgent", "ServiceAgent"}:
         return None
     # Reviewed dispatch may also carry the original task. Preserve conflicting
     # evidence for ordinary validation rather than choosing one interpretation.
@@ -247,6 +250,10 @@ def app_worker_scope(
         return None
     if agent_name == "AppSchemaAgent":
         return _page_scope(canonical, sections, task, context)
+    if agent_name == "ServiceAgent":
+        from .service_worker_scope import service_worker_scope
+
+        return None if recovering else service_worker_scope(canonical, sections, task, context)
     mode = _assigned_mode(agent_name, task)
     if not mode:
         return None

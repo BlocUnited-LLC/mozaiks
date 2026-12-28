@@ -262,13 +262,13 @@ class _ServiceInputs(NamedTuple):
     module: dict[str, Any]
     sources: dict[str, str]
     dependency_type: str
+    provider: str | None = None
 
 
-def _service_inputs(agent: Any) -> _ServiceInputs:
+def service_inputs_for_context(context: Any) -> _ServiceInputs:
     """Resolve the same admitted manifest for ownership and advisory guidance."""
     import yaml
 
-    context = getattr(agent, "context_variables", None)
     task = _context_get(context, "current_build_task", {}) or {}
     module = (_context_get(context, "module_contract", {}) or {}).get("module_yaml") or {}
     module_id = task.get("capability_pack_id") or (module.get("module") or {}).get("id")
@@ -312,7 +312,7 @@ def _service_inputs(agent: Any) -> _ServiceInputs:
         and _context_get(context, "task_run_mode") is True and not _context_get(context, "bundle_repair_target")
         and is_initial_app_build(plan, context)
     ):
-        return _ServiceInputs(module, sources, str(identity.get("type") or ""))
+        return _ServiceInputs(module, sources, str(identity.get("type") or ""), providers[0])
     return _ServiceInputs(module, sources, "")
 
 
@@ -527,7 +527,8 @@ def _build_file_contracts_body(
                 )
 
     if agent_name == "ServiceAgent":
-        module, sources, _ = service or _service_inputs(agent)
+        inputs = service or service_inputs_for_context(getattr(agent, "context_variables", None))
+        module, sources = inputs.module, inputs.sources
         baseline_files = detach(_context_get(context, "generated_files", {})) or {}
         revision_paths = scoped_service_revision_paths(context, baseline_files)
         owned_revision_paths = revision_paths.intersection(task.get("owned_paths") or ())
@@ -705,7 +706,7 @@ def _build_module_archetypes_body(
     selected_type = _selected_module_archetype(agent)
     inferred = agent_name == "ServiceAgent" and not selected_type
     if inferred:
-        selected_type = (service or _service_inputs(agent)).dependency_type
+        selected_type = (service or service_inputs_for_context(getattr(agent, "context_variables", None))).dependency_type
     lines = [
         "Module archetypes keep backend layering cookie-cutter across domains.",
         "They guide conventions only; never serialize archetype names into module.yaml or replace owned_paths.",
@@ -844,7 +845,7 @@ def inject_cookie_cutter_contracts_context(agent: Any, messages: list[dict[str, 
         return
 
     try:
-        service = _service_inputs(agent) if agent_name == "ServiceAgent" else None
+        service = service_inputs_for_context(getattr(agent, "context_variables", None)) if agent_name == "ServiceAgent" else None
         file_contracts = _load_yaml(_FILE_CONTRACTS_PATH)
         if file_contracts:
             file_contracts_body = _build_file_contracts_body(agent, file_contracts, service=service)

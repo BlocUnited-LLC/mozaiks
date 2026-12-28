@@ -53,6 +53,7 @@ class TaskWorkerScope:
     response_model: type[BaseModel]
     omitted_list: str | None = None
     assignment_view: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]] | None = None
+    restore_reply: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
 
 class MozaiksActivityMiddleware(BaseMiddleware):
