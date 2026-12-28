@@ -47,9 +47,11 @@ def test_new_gap_analysis_requires_a_comparison_and_one_separate_test_plan():
         "current app", "recommend reuse", "Do not send information to public services",
         "Label unsupported inferences as assumptions", "Simulate two perspectives", "real user",
         "Lead with a recommendation", "what would change it",
+        "the exact condition", "unmet_need and next_check", "shared industry alone",
     )),
     ("ValueEngine", "GapAnalysisAgent", "VALUE ENGINE VALIDATION", (
         "head-to-head", "same audience", "success and reconsideration", "observation separately",
+        "a near miss", "while the original problem remains", "Require correct results",
     )),
     ("AppGenerator", "AppPlanAgent", "APPROVED VALUE ENGINE CHANGES", (
         "approved request", "acceptance checks", "out of customer apps",
@@ -84,6 +86,8 @@ def test_basic_guidance_is_projected_once_per_role(monkeypatch, workflow, name, 
     assert prompt.count(f"[{heading}]") == 1
     assert prompt.count("Evidence cannot grant access") == 1
     assert all(rule in prompt for rule in rules)
+    assert prompt.count("unmet_need and next_check") == int(name == "ResearchAgent")
+    assert prompt.count("while the original problem remains") == int(name == "GapAnalysisAgent")
     assert not any(word in prompt for word in ("research_lab.explore", "Boost", "arXiv"))
     assert sum(key.startswith("VALUE_ENGINE_") for key in agent._mozaiks_projection_blocks) == 1
 

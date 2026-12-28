@@ -573,6 +573,14 @@ returns to the user; invalid output or exhausted attempts fails the workflow.
 Conversation text never changes readiness. A sufficient user brief advances
 without another confirmation or implementation vocabulary in the chat.
 
+The Value Engine build context asks the market comparison to preserve the
+owner's action, the thing it affects and the condition that makes the result
+usable. For example, finding free time on two calendars may still leave too
+little time to travel. The validation plan should compare the same task on
+both approaches, including a case just outside that condition. Correctness
+comes before counting saved clicks. These are instructions for drafting a
+test. Only the owner can report what happened or approve the concept.
+
 After a valid research turn, the workflow checks any attribution to saved
 app context. If that context is absent or unavailable, the comparison keeps
 the alternative as an unverified hypothesis. When the host offers a report,
