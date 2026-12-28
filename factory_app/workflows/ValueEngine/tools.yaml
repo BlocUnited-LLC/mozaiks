@@ -52,6 +52,7 @@ tools:
         chat_id: {type: string}
         review_id: {type: string, pattern: '^[a-f0-9]{64}$'}
         opportunity_review: {type: object}
+        unverified_app_context: {type: boolean}
         tenant_id: {type: string}
         workspace_id: {type: string}
       additionalProperties: false

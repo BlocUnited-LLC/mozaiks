@@ -16,6 +16,7 @@ from factory_app.app.modules.app_registry.backend.service import AppRegistryServ
 from factory_app.workflows._shared.benchmarks import BenchmarkSpec
 from factory_app.workflows._shared.platform.build_target import require_build_binding
 from factory_app.workflows.ValueEngine.tools.opportunity_review import (
+    ground_app_basis,
     validated_market_evidence,
     validated_opportunity,
 )
@@ -26,7 +27,7 @@ from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.ui_tools import use_ui_tool
 
 
-def validate_comparison(comparison: Any) -> None:
+def validate_comparison(comparison: Any) -> dict[str, Any]:
     """Require a complete comparison without inferring that its claims are true."""
     statements = ("current_approach", "limitation", "proposed_difference", "outcome_measure")
     if (not isinstance(comparison, dict) or set(comparison) != {*statements, "basis"}
@@ -41,6 +42,7 @@ def validate_comparison(comparison: Any) -> None:
         if not text or text in seen:
             raise ValueError("Use four distinct, nonempty comparison statements")
         seen.add(text)
+    return comparison
 
 
 class ConceptReviewResponse(BaseModel):
@@ -200,10 +202,11 @@ async def save_value_manifest(
         except ValueError:
             return {"success": False, "outcome": "blocked", "error": "Invalid market evidence"}
         structured_output["market_evidence"] = evidence
-    comparison = structured_output.get("comparison")
+    comparison = None
     if "comparison" in structured_output:
         try:
-            validate_comparison(comparison)
+            comparison = validate_comparison(structured_output["comparison"])
+            ground_app_basis(context_variables, comparison)
         except ValueError as exc:
             return {"success": False, "outcome": "blocked", "error": str(exc)}
     validation_plan = structured_output.get("validation_plan")

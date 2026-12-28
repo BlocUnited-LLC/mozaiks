@@ -236,12 +236,18 @@ def test_foreign_key_on_a_collection_with_its_own_id_does_not_own_the_version(pr
         checked_version_target([pairs, references], [*required, primary_key])
 
 
-@pytest.mark.parametrize("operation", ["create", "update"])
-def test_writable_reference_on_a_mongo_collection_does_not_compete_with_the_version_owner(operation):
+@pytest.mark.parametrize("policy", ["create", "update", "omitted", None])
+def test_writable_reference_on_a_mongo_collection_does_not_compete_with_the_version_owner(policy):
     pairs = dict(collection(), entity="Pair", search_by=None)
     references = dict(collection(), name="references", search_by=None, indexes=[])
-    write = next(w for w in references["lifecycle"]["module_writes"] if w["operation"] == operation)
-    write["fields"].append("pair_id")
+    lifecycle = references["lifecycle"]
+    if policy == "omitted":
+        del lifecycle["module_writes"]
+    elif policy is None:
+        lifecycle["module_writes"] = None
+    else:
+        write = next(w for w in lifecycle["module_writes"] if w["operation"] == policy)
+        write["fields"].append("pair_id")
     required = ["pair_id", "expected_updated_at"]
     for rows in ([pairs, references], [references, pairs]):
         assert checked_version_target(rows, required) == ("pairs", "pair_id")
@@ -255,6 +261,19 @@ def test_writable_reference_on_a_mongo_collection_does_not_compete_with_the_vers
             declared["fields"][0]["default"] = "server-assigned"
         with pytest.raises(DataContractFieldError, match="requires one managed record"):
             checked_version_target([pairs, declared], required)
+
+
+@pytest.mark.parametrize("lifecycle,kind", [
+    ({"write_mode": "module_action", "module_writes": []}, "string"),
+    ({"write_mode": "module_action"}, "object"),
+    ({"write_mode": "workflow_write"}, "string"),
+])
+def test_non_writable_suffix_remains_ambiguous(lifecycle, kind):
+    pairs = dict(collection(), entity="Pair", search_by=None)
+    other = dict(collection(), name="other", search_by=None, indexes=[], lifecycle=lifecycle)
+    other["fields"][0] = {"name": "pair_id", "type": kind}
+    with pytest.raises(DataContractFieldError, match="requires one managed record"):
+        checked_version_target([pairs, other], ["pair_id", "expected_updated_at"])
 
 
 def test_guard_cannot_be_silently_bypassed_with_storage_id_or_ambiguous_alias():
