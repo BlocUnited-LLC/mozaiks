@@ -10,7 +10,7 @@ import secrets
 import shutil
 import socket
 import time
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -24,6 +24,7 @@ from mozaiksai.core.sandbox.preview_store import MongoPreviewStore
 from scripts import journey_provider_meter as meter
 from scripts.reference_lending.browser import Login, run_browser
 from scripts.reference_lending.fixture import APP_ID
+from scripts.reference_lending.journal import PinnedJournal
 
 LOOPBACK = "127.0.0.1"
 REGISTRAR = "lending-preview-registrar"
@@ -173,7 +174,23 @@ def _zero_gateway(path: Path):
 
 @asynccontextmanager
 async def zero_gateway(directory: Path):
-    gateway = _zero_gateway(directory / "fixture.jsonl")
+    directory = directory.absolute()
+    with ExitStack() as stack:
+        pinned = PinnedJournal(stack, directory)
+        gateway = _zero_gateway(directory / "fixture.jsonl")
+        async with gateway.client:
+            approved = {**meter._allowance(gateway.journal, gateway.limits, gateway.pricing_sha256),
+                        "grant_id": gateway.instance}
+            pinned.capture(meter._allowance_path(gateway.journal), json.dumps(approved).encode())
+            pinned.capture(meter._claim_path(gateway.journal), b"claimed\n")
+            pinned.capture(gateway.journal, b"")
+            async with _serve_zero(gateway):
+                yield
+            pinned.verify()
+
+
+@asynccontextmanager
+async def _serve_zero(gateway):
     attempted = 0
     app = meter.make_app(gateway)
 
@@ -206,10 +223,7 @@ async def zero_gateway(directory: Path):
             yield
         finally:
             server.should_exit = True
-            try:
-                await asyncio.wait_for(task, 5)
-            finally:
-                await gateway.client.aclose()
+            await asyncio.wait_for(task, 5)
             if attempted or gateway.attempts or gateway.journal.stat().st_size:
                 raise RuntimeError("Fixture attempted inference")
 

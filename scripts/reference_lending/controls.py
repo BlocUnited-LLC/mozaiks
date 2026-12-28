@@ -79,9 +79,12 @@ def schedules(*, group: str, run: str, started: str, automation: str, link: str,
           "Expected a parameter-free linked cloud job")
     sched = get(automation + "/schedules/" + name)["properties"]
     delete = instant(sched["nextRun"])
+    # Azure deletion is asynchronous. Leave at least one hour to verify absence.
+    deadline = t0 + timedelta(hours=12)
     check(sched["isEnabled"] is True and sched["frequency"] == "OneTime"
-          and delete == instant(sched["startTime"]) and t0 + timedelta(hours=23) <= delete <= t0 + timedelta(hours=24),
-          "Deletion must be scheduled by hour 24")
+          and delete == instant(sched["startTime"])
+          and t0 + timedelta(hours=10) <= delete <= deadline - timedelta(hours=1),
+          "Deletion must be scheduled between hours 10 and 11 from group creation")
     runbook = automation + "/runbooks/" + name
     check(get(runbook)["properties"]["state"] == "Published", "Unpublished cleanup")
     check(hashlib.sha256(read(runbook + "/content", "2024-10-23")).hexdigest() == digest,
@@ -106,10 +109,12 @@ def schedules(*, group: str, run: str, started: str, automation: str, link: str,
     stop = t0.replace(hour=int(hhmm[:2]), minute=int(hhmm[2:]), second=0, microsecond=0)
     if stop <= t0:
         stop += timedelta(days=1)
-    check(current() + timedelta(minutes=90 + 30 + 20) <= stop <= t0 + timedelta(hours=8),
-          "Insufficient time for traversal, witness and cleanup before eight-hour cutoff")
+    guest_halt = t0 + timedelta(hours=7)
+    check(stop <= t0 + timedelta(hours=8) and current() + timedelta(minutes=90 + 30 + 20) <= min(stop, guest_halt),
+          "Insufficient time before guest halt or invalid deallocation time")
     return {"evidence": "schedule_readback_only", "deallocate_by_utc": stop.isoformat(),
-            "delete_scheduled_utc": delete.isoformat(), "controller_sha256": digest,
+            "delete_scheduled_utc": delete.isoformat(), "delete_by_utc": deadline.isoformat(),
+            "controller_sha256": digest,
             "admitted": False, "deleted": False}
 
 

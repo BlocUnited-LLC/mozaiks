@@ -14,10 +14,10 @@ ACCOUNT = ROOT + "disposable-controls/providers/Microsoft.Automation/automationA
 JOB = "11111111-2222-3333-4444-555555555556"
 NAME = "remove-lending-" + RUN
 VM = GROUP + "/providers/Microsoft.Compute/virtualMachines/lending"
-DELETE = "2026-12-29T22:14:00Z"
+DELETE = "2026-12-29T08:15:30Z"
 
 
-def receipt(case):
+def receipt(case, *, delete=DELETE):
     options = dict(group=GROUP, run=RUN, started="2026-12-28T22:15:30Z", automation=ACCOUNT, link=JOB,
                    digest=sha256(b"independently reviewed bytes").hexdigest(),
                    now=controls.instant("2026-12-28T23:10:00Z"))
@@ -25,6 +25,8 @@ def receipt(case):
         options["automation"] = ACCOUNT.replace(ROOT + "disposable-controls", GROUP)
     if case == "late":
         options["now"] = controls.instant("2026-12-29T05:00:00Z")
+    if case == "guestCutoff":
+        options["now"] = controls.instant("2026-12-29T03:00:00Z")
     if case == "path":
         options["group"] += "/../other"
     resources = {
@@ -37,7 +39,7 @@ def receipt(case):
         },
         ACCOUNT + "/schedules/" + NAME: {
             "frequency": "Day" if case == "repeat" else "OneTime", "isEnabled": case != "disabled",
-            "startTime": DELETE, "nextRun": "2026-12-30T00:00:00Z" if case == "over24" else DELETE,
+            "startTime": delete, "nextRun": "2026-12-29T08:16:00Z" if case == "mismatch" else delete,
         },
         ACCOUNT + "/runbooks/" + NAME: {"state": "Edit" if case == "draft" else "Published"},
         VM: {
@@ -71,17 +73,33 @@ def receipt(case):
 def test_midnight_crossover_does_not_authorize_a_run():
     data = receipt("ok")
     assert data["deallocate_by_utc"] == "2026-12-29T06:15:00+00:00"
-    assert data["delete_scheduled_utc"] == "2026-12-29T22:14:00+00:00"
+    assert data["delete_scheduled_utc"] == "2026-12-29T08:15:30+00:00"
+    assert data["delete_by_utc"] == "2026-12-29T10:15:30+00:00"
     assert not data["admitted"] and not data["deleted"]
 
 
 @pytest.mark.parametrize("case", ["shared", "late", "path", "unlinked", "parameter", "hybrid", "repeat", "disabled",
-                                  "over24", "draft", "disk", "over8", "wrongVm", "drift", "reused", "workerIdentity",
+                                  "mismatch", "guestCutoff", "draft", "disk", "over8", "wrongVm", "drift", "reused", "workerIdentity",
                                   "vmFailed", "shutdownFailed", "ambiguous", "suspended"])
 def test_mismatched_cleanup_blocks(case):
     with pytest.raises(ValueError):
         receipt(case)
 
+
+def test_last_allowed_trigger_leaves_an_hour_to_verify_deletion():
+    data = receipt("ok", delete="2026-12-29T09:15:30Z")
+    assert data["delete_scheduled_utc"] == "2026-12-29T09:15:30+00:00"
+    assert data["delete_by_utc"] == "2026-12-29T10:15:30+00:00"
+    assert not data["admitted"] and not data["deleted"]
+
+
+@pytest.mark.parametrize("delete", [
+    "2026-12-29T08:15:29Z", "2026-12-29T09:15:31Z", "2026-12-29T10:15:30Z",
+    "2026-12-29T10:15:31Z", "2026-12-29T22:14:00Z", "2026-12-30T00:00:00Z",
+])
+def test_even_matching_schedule_times_outside_cleanup_window_are_rejected(delete):
+    with pytest.raises(ValueError, match="Deletion"):
+        receipt("ok", delete=delete)
 
 
 def test_az_reader_only_uses_get_and_preserves_raw_published_bytes(monkeypatch):
