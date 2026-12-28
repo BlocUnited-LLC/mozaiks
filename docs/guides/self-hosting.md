@@ -24,6 +24,12 @@ The simplest local setup runs Mozaiks and MongoDB with authentication explicitly
 disabled. Authenticated deployments configure an OIDC provider and a public
 browser client. The included Compose stack provides Keycloak as one option.
 
+!!! warning "Building apps needs Studio outside these containers"
+    Studio running in a container from this guide cannot reach Docker, so the
+    apps it builds end unverified and cannot be accepted, activated or
+    downloaded. To build apps, run Studio from a source checkout as described
+    in [Getting Started](../getting-started.md).
+
 ---
 
 ## Option 1: Single Container (Quickest)
@@ -64,7 +70,9 @@ reach a container's address directly despite a `127.0.0.1` publish.
     `ANTHROPIC_API_KEY="sk-ant-..."`. Supply the intended model through
     `LLM_PRIMARY_MODEL`. Install the `mozaiks[anthropic]` extra in the host
     environment or image first. An optional positive `LLM_MAX_TOKENS` sets the
-    provider's output limit; leaving it unset preserves its default.
+    provider's output limit; leaving it unset preserves its default. Anthropic
+    serves the Ask assistant and workflow chats; Studio's app builds use Gemini
+    or OpenAI only, so keep one of those keys as well.
 
 For authenticated access, configure the issuer, audience, public browser client,
 and callback described in [Factory security](factory-security.md). The audience

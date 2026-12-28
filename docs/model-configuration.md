@@ -27,8 +27,8 @@ and [model lifecycle](https://ai.google.dev/gemini-api/docs/deprecations).
 An eligible Free Tier project can make supported Gemini calls within its quota.
 Google lists standard `gemini-3.8-flash` input and output as free on this tier.
 For a free-only Studio setup, use that project's key and leave `OPENAI_API_KEY`
-unset: Studio offers only models whose provider key is configured. Use a paid
-project only if you accept its usage charges.
+and `LLM_PRIMARY_API_KEY` unset: Studio offers only models whose provider key is
+configured. Use a paid project only if you accept its usage charges.
 Check your [active model limits](https://aistudio.google.com/rate-limit),
 [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash) and
 [Google's billing guide](https://ai.google.dev/gemini-api/docs/billing).
@@ -75,9 +75,10 @@ thinking tokens.
 OpenAI remains available with `LLM_PRIMARY_API_TYPE=openai`, an explicit
 `LLM_PRIMARY_MODEL`, and `OPENAI_API_KEY`. Supported OpenAI models can opt into
 `LLM_USE_RESPONSES_API=true` and `LLM_REASONING_EFFORT=low`; these settings are
-provider-specific and should be omitted for Google. For Anthropic, install
-`mozaiks[anthropic]`, select `anthropic`, and set `ANTHROPIC_API_KEY` with an
-explicit model. Provider/model capabilities must match the workflow's tools and
+provider-specific and should be omitted for Google. For Anthropic, install the
+`anthropic` extra (`python -m pip install -e ".[anthropic]"` in a source
+checkout), select `anthropic`, and set `ANTHROPIC_API_KEY` with an explicit
+model. Provider/model capabilities must match the workflow's tools and
 structured-output requirements.
 
 ### Choosing a model in a workflow chat

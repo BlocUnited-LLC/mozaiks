@@ -28,11 +28,13 @@ shell configuration and a production Vite build.
 
 ## Install Frontend Dependencies
 
-From the repo root. These commands are the same in every shell:
+From the repo root. These commands are the same in every shell. `npm ci`
+installs the locked versions and leaves the tracked lock files unchanged, which
+Studio needs before it lets you download the apps you build:
 
 ```bash
-npm --prefix chat-ui install
-npm --prefix web_shell install
+npm --prefix chat-ui ci
+npm --prefix web_shell ci
 ```
 
 `vite.config.js` resolves shared packages from `chat-ui/node_modules` first,

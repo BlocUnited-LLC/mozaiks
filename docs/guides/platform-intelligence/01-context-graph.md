@@ -72,9 +72,8 @@ Without it, change requests become file guessing. With it, Mozaiks can map a
 request to the exact contracts and files that matter.
 
 Tree-sitter parser packages are installed with Mozaiks and are the baseline
-parser path for source-backed indexing. FalkorDB is recommended for
-production-scale graph querying and Studio visualization, but it mirrors the
-canonical artifacts; it does not become the source of truth.
+parser path for source-backed indexing. Graph snapshots are stored as Mozaiks
+artifacts, so no graph database is needed.
 
 ## Context Given To Agents
 

@@ -27,8 +27,9 @@ MongoDB Atlas or a native local MongoDB server, but `scripts\run-studio.ps1` and
 default. If you already have MongoDB available, set `MONGO_URI` and start them
 with `-SkipInfra`. App builds do need Docker: Studio tests each generated app in
 a local image built from `infra/docker/Dockerfile.preview` and named by
-`MOZAIKS_APP_RUNTIME_IMAGE_ID`. `scripts\run-studio.ps1` builds that image and
-sets the ID; `quickstart`, `studio --open` and the bootstrap script do not (see
+`MOZAIKS_APP_RUNTIME_IMAGE_ID`. The repo's `scripts\run-studio.ps1` builds that
+image and sets the ID; `quickstart`, `studio --open`, the bootstrap script and
+a workspace's own `scripts\run-studio.ps1` do not (see
 [Build the app test image](getting-started.md#build-the-app-test-image)).
 Without it, app builds end unverified and cannot be accepted, activated or
 downloaded.
@@ -73,7 +74,7 @@ Check local tools:
 === "macOS / Linux"
 
     ```bash
-    python --version
+    python3 --version
     node --version
     ```
 
@@ -93,18 +94,21 @@ Use this path when you are changing Mozaiks itself. The bootstrap script creates
 It installs the local package in editable mode in `.venv`, then runs
 `quickstart`, which creates the workspace, starts the Studio backend and
 frontend, and opens Studio. Like `quickstart`, it does not start MongoDB or
-build the image that generated apps are tested in, so start MongoDB first. For
-a contributor setup that does both, use Manual Editable Setup and
-`scripts\run-studio.ps1` below. The bootstrap script runs only on Windows; on
-macOS and Linux, follow Manual Editable Setup.
-
-If PowerShell says running scripts is disabled on this system, allow local
-scripts for your account once with
-`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, then rerun the command.
+build the image that generated apps are tested in, so start MongoDB first, and
+run `npm --prefix web_shell ci` before the script: otherwise `quickstart` runs
+`npm install` in the checkout, which can change the tracked lock file and block
+app downloads. For a contributor setup that does both, use Manual Editable
+Setup and `scripts\run-studio.ps1` below. The bootstrap script runs only on
+Windows; on macOS and Linux, follow Manual Editable Setup. If PowerShell
+refuses to run the script, see the execution-policy note under
+[Manual Editable Setup](#manual-editable-setup).
 
 ## Manual Editable Setup
 
-From the cloned `mozaiks/` repo, create an isolated environment and install the checkout:
+From the cloned `mozaiks/` repo, create an isolated environment and install the checkout.
+In Windows PowerShell, if activating it says running scripts is disabled on this
+system, allow local scripts for your account once with
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, then activate again:
 
 === "Windows"
 
@@ -125,8 +129,9 @@ From the cloned `mozaiks/` repo, create an isolated environment and install the 
     ```
 
 On macOS and Linux, use `python3 -m venv .venv` if your system has no `python`
-command; inside the activated environment, `python` works. To run the tests and
-lint, install the development extras instead: `python -m pip install -e ".[dev]"`.
+command (on Ubuntu, install the `python3-venv` package first); inside the
+activated environment, `python` works. To run the tests and lint, install the
+development extras instead: `python -m pip install -e ".[dev]"`.
 
 Set the minimum required environment:
 
@@ -150,8 +155,8 @@ Set the minimum required environment:
 
 Studio defaults to Gemini 3.8 Flash when Gemini is available.
 For a free-only setup, configure a [Google AI Studio Free Tier key](https://aistudio.google.com/api-keys)
-and leave other provider keys unset: Studio offers only models whose provider
-key is configured. Supported calls use the
+and leave `OPENAI_API_KEY` and `LLM_PRIMARY_API_KEY` unset: Studio offers only
+models whose provider key is configured. Supported calls use the
 project's model quota. A full build can exceed it. Use a paid project only if you
 accept its charges. See [model configuration and measured build usage](model-configuration.md#local-oss-setup).
 If only OpenAI is configured, Studio offers OpenAI, which defaults to `gpt-6-luna`. Set
@@ -221,7 +226,11 @@ run the backend and frontend commands from the
 [web shell README](https://github.com/BlocUnited-LLC/mozaiks/blob/main/web_shell/README.md#quick-start)
 in two terminals. Build the app test image and set
 `MOZAIKS_APP_RUNTIME_IMAGE_ID` first, as shown in
-[Getting Started](getting-started.md#build-the-app-test-image).
+[Getting Started](getting-started.md#build-the-app-test-image). With
+uncommitted changes to Mozaiks files, that build refuses; build from your
+working files instead
+(`docker build -t mozaiks-sandbox:local -f infra/docker/Dockerfile.preview .`),
+and apps can then be tested but not downloaded.
 
 Open:
 
@@ -315,7 +324,9 @@ For a clean testing restart, use:
 ```
 
 That stops existing backend/frontend listeners before the new Studio run
-starts; without it, a port already in use stops the script. The backend clears
+starts. Without it, a busy frontend port stops the script, while a busy backend
+port stops only the new backend window and the script carries on with whatever
+backend already answers on that port. The backend clears
 prior files under `logs/logs/` and `logs/agent_outputs/` on every start, with or
 without `-ForceStop`. To keep them, start the backend with
 `.\scripts\run-backend.ps1 -KeepLogsBetweenRuns -KeepRuntimeArtifactsBetweenRuns`.
@@ -457,7 +468,9 @@ contains an editable install.
 
 Use your existing workspace's path and set `MONGO_URI` and `OPENAI_API_KEY` in
 this terminal, or in the workspace's `.env`, before launching: 0.2.0 builds call
-OpenAI only and ignore the Gemini settings that current scaffolds write. If the
+OpenAI only and ignore the Gemini settings that current scaffolds write. Its
+default model is `gpt-5-nano`; set `DEFAULT_LLM_MODEL` to use another OpenAI
+model. If the
 workspace has not been scaffolded yet, use `quickstart --dir .` instead of
 `studio --dir . --open`. Calling the environment's Python directly avoids needing
 to activate it or change PowerShell's execution policy.
@@ -634,8 +647,9 @@ MongoDB server or an existing remote database.
 
 Factory builds and refinements started in Studio use the chosen
 [Studio model](model-configuration.md#studio-models) and only its provider key:
-`GEMINI_API_KEY` or `GOOGLE_API_KEY` for Gemini, `OPENAI_API_KEY` for OpenAI.
-`LLM_PRIMARY_API_TYPE` and `LLM_PRIMARY_MODEL` do not change them.
+`GEMINI_API_KEY` or `GOOGLE_API_KEY` for Gemini, `OPENAI_API_KEY` for OpenAI, or
+`LLM_PRIMARY_API_KEY` when `LLM_PRIMARY_API_TYPE` names that provider (for
+OpenAI it is checked first). `LLM_PRIMARY_MODEL` does not change them.
 
 The Ask assistant, other workflow chats and the startup key check use the
 runtime provider. Check `LLM_PRIMARY_API_TYPE`, `LLM_PRIMARY_MODEL`, and the

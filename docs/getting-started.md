@@ -7,9 +7,20 @@
   which requires Node.js `^20.19.0 || >=22.12.0`)
 - Git. Clone the repository rather than downloading a ZIP: Studio reads the
   checkout's commit to test and export apps.
-- Docker Desktop (Docker Engine on Linux) — [download here](https://www.docker.com/products/docker-desktop/).
-  Studio tests every app it builds in a local Docker image, so app builds need
-  Docker running. Docker can also run the local MongoDB container below.
+- Docker Desktop on Windows and macOS ([download here](https://www.docker.com/products/docker-desktop/)),
+  or [Docker Engine](https://docs.docker.com/engine/install/) on Linux. Studio
+  tests every app it builds in a local Docker image, so app builds need Docker
+  running. Docker can also run the local MongoDB container below.
+    - Studio reaches Docker only through its default endpoint
+      (`/var/run/docker.sock` on macOS and Linux). On macOS, keep Docker
+      Desktop's **Allow the default Docker socket to be used** setting on
+      (Settings → Advanced). On Linux, add yourself to the `docker` group
+      (`sudo usermod -aG docker "$USER"`, then sign out and back in) and run
+      the Docker commands on this page without `sudo`. Colima, rootless Docker
+      and other Docker contexts are not visible to Studio.
+    - The image is built and tested on x86-64 (Intel or AMD) computers.
+      Building it on an ARM64 computer, such as a Mac with Apple silicon, has
+      not been verified.
 
 Mozaiks installs Tree-sitter parser packages with the core framework package so
 Studio can build source-backed App Intelligence for generated and existing
@@ -24,9 +35,20 @@ git clone https://github.com/BlocUnited-LLC/mozaiks.git
 cd mozaiks
 ```
 
+The public [PyPI wheel](https://pypi.org/project/mozaiks/) is currently the older
+0.2.0 release from October 2026 and predates the Gemini setup below: its builds
+call OpenAI only, with `OPENAI_API_KEY`. Use
+`python -m pip install 'mozaiks==0.2.0'` in a separate environment only if you
+need that release. Until the next release, a source checkout also reports
+version 0.2.0.
+
 Follow [Local Setup’s editable install steps](local-setup.md#manual-editable-setup)
-to create and activate a virtual environment and install the checkout. Keep that
-environment active for the remaining commands.
+to create and activate a virtual environment and install the checkout, up to
+and including `python -m pip install -e .`, then come back here; the rest of
+that section is a different, script-based setup. Keep that environment active
+for the remaining commands. In Windows PowerShell, if activating it says
+running scripts is disabled on this system, run
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, then activate again.
 
 Then install the Studio frontend's packages. `npm ci` installs the locked
 versions without changing the checkout's lock file; Studio lets you download
@@ -35,13 +57,6 @@ the apps you build only from an unchanged checkout:
 ```bash
 npm --prefix web_shell ci
 ```
-
-The public [PyPI wheel](https://pypi.org/project/mozaiks/) is currently the older
-0.2.0 release from October 2026 and predates the Gemini setup below: its builds
-call OpenAI only, with `OPENAI_API_KEY`. Use
-`python -m pip install 'mozaiks==0.2.0'` in a separate environment only if you
-need that release. Until the next release, a source checkout also reports
-version 0.2.0.
 
 ### Build the app test image
 
@@ -64,19 +79,21 @@ active:
     git -c core.autocrlf=false -c core.eol=lf archive --format=tar "$rev" | docker build -t mozaiks-sandbox:local -f infra/docker/Dockerfile.preview --build-arg MOZAIKS_SOURCE_REVISION="$rev" -
     ```
 
-The first command prints the checkout's commit, which the image records so
-that Studio can let you download the apps it tests. If it prints an error
-instead, check that you are in the `mozaiks` folder. An error that names files
-means a file in one of the Mozaiks folders was changed or added (a stray
-`.DS_Store` counts): undo or remove it, then run both commands again. The first
-build takes several minutes. On macOS and Linux, Studio reaches Docker only
-through its default socket, `/var/run/docker.sock`; an image built through
-another Docker context, Colima or rootless Docker is not visible to it.
+The first command stores the checkout's commit and prints nothing when it
+succeeds; the image records that commit so that Studio can let you download the
+apps it tests. If it prints an error instead, check that you are in the
+`mozaiks` folder. An error that names files means a file in one of the Mozaiks
+folders was changed or added (a stray `.DS_Store` counts): undo or remove it,
+then run both commands again. On Windows, keep the second command on one line:
+`cmd` carries the archive to Docker because a PowerShell pipe would corrupt it.
+The first build takes several minutes.
 
 Without the image, every app build ends unverified, and you cannot accept,
 activate or download it. You give Studio the image's ID in step 3. After each
-`git pull`, rebuild the image, set its new ID and restart Studio: apps checked
-in an image from an older commit can be accepted but not downloaded.
+`git pull`, stop Studio, then run `python -m pip install -e .` and
+`npm --prefix web_shell ci` again, rebuild the image, set its new ID and reopen
+Studio: apps checked in an image from an older commit can be accepted but not
+downloaded.
 
 ## 2. Start MongoDB
 
@@ -132,8 +149,9 @@ Replace `your-gemini-api-key` with your own key and keep the quotes. PowerShell 
 an unquoted key as a command, producing "not recognized". Do not share your key
 in terminal transcripts or screenshots. The last line gives Studio the full ID
 (`sha256:...`) of the image you built in step 1; a tag such as
-`mozaiks-sandbox:local` is not accepted. Studio reads these values when it
-starts.
+`mozaiks-sandbox:local` is not accepted. Check it: `$env:MOZAIKS_APP_RUNTIME_IMAGE_ID`
+in PowerShell, or `echo "$MOZAIKS_APP_RUNTIME_IMAGE_ID"` in bash or zsh, prints
+`sha256:` followed by 64 characters. Studio reads these values when it starts.
 
 Run the remaining steps in this same terminal: these environment variables last
 only for the current session. In a new terminal, set them again or configure the
@@ -147,14 +165,11 @@ workspace's `.env` privately.
     If only OpenAI is configured, Studio offers OpenAI, which defaults to `gpt-6-luna`.
     Change the model behind each choice with
     `MOZAIKS_STUDIO_GEMINI_MODEL` or `MOZAIKS_STUDIO_OPENAI_MODEL`; see
-    [Studio models](model-configuration.md#studio-models). Other workflows use
-    the runtime's provider settings, which default to Google. To run them on
-    OpenAI, set `LLM_PRIMARY_API_TYPE=openai`, set `LLM_PRIMARY_MODEL` to your
-    intended model, and supply `OPENAI_API_KEY`. For Anthropic, first run
-    `python -m pip install -e ".[anthropic]"` from the `mozaiks` folder, then
-    set `LLM_PRIMARY_API_TYPE=anthropic`, `LLM_PRIMARY_MODEL` and
-    `ANTHROPIC_API_KEY`. `LLM_FALLBACK_ENABLED=false` keeps the configuration
-    to that one model.
+    [Studio models](model-configuration.md#studio-models). App builds in Studio
+    use Gemini or OpenAI, so set `GEMINI_API_KEY` or `OPENAI_API_KEY`. The Ask
+    assistant and other workflow chats use the runtime's provider settings,
+    which default to Google; to run them on OpenAI or Anthropic, see
+    [Workflow and general assistant requests](model-configuration.md#workflow-and-general-assistant-requests).
 
     Using Atlas? Replace `MONGO_URI` with your Atlas connection string.
 
@@ -224,8 +239,11 @@ graph database is needed.
 
         ```powershell
         & "$env:USERPROFILE\mozaiks\.venv\Scripts\Activate.ps1"   # the environment from step 1
-        Set-Location $env:USERPROFILE
         docker start mozaiks-mongo   # bring MongoDB back up if your PC restarted
+        $env:MONGO_URI="mongodb://127.0.0.1:27017/mozaiks"
+        $env:GEMINI_API_KEY="your-gemini-api-key"
+        $env:MOZAIKS_APP_RUNTIME_IMAGE_ID=(docker image inspect --format '{{.Id}}' mozaiks-sandbox:local)
+        Set-Location $env:USERPROFILE
         python -m mozaiks studio --dir .\my-workspace --open
         ```
 
@@ -233,16 +251,20 @@ graph database is needed.
 
         ```bash
         source "$HOME/mozaiks/.venv/bin/activate"   # the environment from step 1
-        cd "$HOME"
         docker start mozaiks-mongo   # bring MongoDB back up if your machine restarted
+        export MONGO_URI="mongodb://127.0.0.1:27017/mozaiks"
+        export GEMINI_API_KEY="your-gemini-api-key"
+        export MOZAIKS_APP_RUNTIME_IMAGE_ID="$(docker image inspect --format '{{.Id}}' mozaiks-sandbox:local)"
+        cd "$HOME"
         python -m mozaiks studio --dir ./my-workspace --open
         ```
 
-    In a new terminal, first activate the environment from step 1 (adjust the
-    path if you cloned `mozaiks` somewhere other than your user folder), then
-    restore the environment variables from step 3. Use the same workspace path
-    you chose in step 4. The `docker start` line is only for the container
-    created in step 2.
+    Start Docker Desktop first. Adjust the first line if you cloned `mozaiks`
+    somewhere other than your user folder, set the same values as in step 3,
+    and use the same workspace path you chose in step 4. The `docker start`
+    line is only for the container created in step 2. If Studio is still
+    running from before, new values apply only after you restart it (see
+    Troubleshooting).
 
 ## Troubleshooting
 
@@ -288,8 +310,9 @@ graph database is needed.
     If you set the key after Studio started, restart Studio as shown below.
 
 ??? "The app build is unverified"
-    Studio had no app test image, or Docker was not running when the build
-    reached its checks. Build the image as in
+    Studio had no app test image, or it could not reach Docker when the build
+    reached its checks (Docker was stopped, or see the Docker notes under
+    Prerequisites). Build the image as in
     [step 1](#build-the-app-test-image), set `MOZAIKS_APP_RUNTIME_IMAGE_ID` as in
     step 3, and restart Studio as shown below. Then click
     **Retry failed workflow** in the build's chat.
@@ -312,6 +335,9 @@ graph database is needed.
         ```bash
         kill $(lsof -ti tcp:8000 -sTCP:LISTEN) $(lsof -ti tcp:3000 -sTCP:LISTEN)
         ```
+
+    If nothing is running, `kill` reports missing arguments; that is fine. On
+    Linux without `lsof`, use `fuser -k 8000/tcp 3000/tcp`.
 
 ??? "Studio says an app is not found, or denies access"
     See [Studio shows 404 or access errors](local-setup.md#studio-shows-404-or-access-errors).
