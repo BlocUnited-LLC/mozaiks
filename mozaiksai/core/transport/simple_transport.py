@@ -1551,6 +1551,14 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
         if ws_id is None:
             ws_id = self._next_ws_id()
 
+        # A saved Ask socket has a fresh, reserved address. It must never
+        # replace a live connection/alias or drain a preexisting run's queue.
+        if chat_id.startswith("ask-saved-") and (
+            chat_id in self.connections or chat_id in self._pre_connection_buffers
+        ):
+            await websocket.close(code=1008, reason="Invalid Ask attachment")
+            return
+
         # Evict any stale connection for the same chat_id before registering the new one.
         # Without this, the old receive loop's finally block would delete the new connection
         # entry and leave the client in a broken state.

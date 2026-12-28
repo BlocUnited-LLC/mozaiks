@@ -2644,3 +2644,66 @@ async def test_task_batch_interview_retains_the_declared_ag2_pause_graph(
     assert len(network_calls) == 1
     assert network_calls[0]["initial_agent_name"] == "InterviewAgent"
     assert network_calls[0]["transition_rules"][0]["target_agent"] == "user"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("old_text", [
+    "legacy suggestion",
+    '{"agent_message":"old","action_id":"manage_customer_plans"}',
+    '{"agent_message":"old","action_id":"confirm_recommended_workflow"}',
+])
+@pytest.mark.parametrize("valid", [True, False])
+@pytest.mark.parametrize("scoped_store", [False, True])
+async def test_cold_advisor_reopen_treats_prior_replies_as_history(old_text, valid, scoped_store):
+    from mozaiksai.core.workflow.outputs.structured import get_structured_outputs_for_workflow
+    from tests.test_ag2_knowledge_store import _Collection, _store
+
+    old = _DeterministicAgent("AdvisorAgent", old_text)
+    store = _store(_Collection(heads=True), _Collection(), app_id="studio", chat_id="advisor-old") if scoped_store else (
+        MemoryKnowledgeStore()
+    )
+    request = AG2NetworkRunnerRequest(
+        workflow_name="StudioAdvisor", chat_id="advisor-old", app_id="studio", knowledge_store=store,
+        initial_agent_name="AdvisorAgent", initial_message="question", idle_timeout_seconds=4.0,
+        agents={"AdvisorAgent": old},
+        transition_rules=[
+            {"source_agent": "AdvisorAgent", "target_agent": "user", "transition_type": "after_turn"},
+            {"source_agent": "user", "target_agent": "AdvisorAgent", "transition_type": "after_turn"},
+        ],
+    )
+    original = await AG2NetworkRunner().run(request)
+    try:
+        assert original.status is RunStatus.PAUSED
+        assert len(old.ask_calls) == 1
+    finally:
+        await original.live_run.close()
+    answer = '{"agent_message":"fresh","action_id":null}' if valid else '{"unexpected":true}'
+    current = _DeterministicAgent("AdvisorAgent", answer)
+    registry = get_structured_outputs_for_workflow("StudioAdvisor")
+    assert "AdvisorAgent" in registry
+    reopened = await AG2NetworkRunner().run(replace(
+        request, initial_message=None, resume_existing_only=True,
+        agents={"AdvisorAgent": current}, structured_registry=registry,
+    ))
+    try:
+        assert reopened.status is RunStatus.PAUSED, reopened.error
+        assert reopened.channel_id == original.channel_id
+        assert reopened.wal[:len(original.wal)] == original.wal
+        assert not current.ask_calls and not reopened.structured_outputs
+        assert reopened.committed_input_id is None
+        result = await reopened.live_run.continue_with_user_message("another question")
+        if valid and scoped_store:
+            assert result.committed_input_id == result.wal[0]["envelope_id"]
+        else:
+            assert result.committed_input_id is None
+        assert len(current.ask_calls) == 1
+        if valid:
+            assert result.status is RunStatus.PAUSED, result.error
+            assert len(result.structured_outputs) == 1
+            assert "fresh" in str(result.structured_outputs)
+        else:
+            assert result.status is RunStatus.FAILED
+            assert result.error and not result.structured_outputs
+    finally:
+        if reopened.live_run is not None:
+            await reopened.live_run.close()

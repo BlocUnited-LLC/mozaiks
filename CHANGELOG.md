@@ -47,6 +47,14 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Changed
 
+- [Private Overview](docs/studio/private-overview.md#reviewing-a-proposed-change)
+  can show an owner a proposed rebuild when the host explicitly registers
+  an eligible free workflow. The owner can decline or check the result of
+  an interrupted confirmation without starting a second run. The project
+  advisor now returns a typed suggestion alongside its answer. Saved Ask
+  links and the assistant widget reopen the selected conversation without
+  starting a build.
+
 - Customer plans shows each plan's own description beside its price, and the
   subscription chat can now take context from the workspace: a
   `build_context/{name}/context.yaml` that applies to

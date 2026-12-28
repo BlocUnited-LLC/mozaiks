@@ -5,7 +5,7 @@ import json
 import logging
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .models import (
     BuildRecord,
@@ -13,6 +13,9 @@ from .models import (
     BuildRecordValidationStatus,
 )
 from .store import BuildRecordStore, get_artifact_store
+
+if TYPE_CHECKING:
+    from mozaiksai.core.session.build_binding import RunBuildBinding
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +136,7 @@ async def persist_summary_artifact(
     resolve_current_parent: bool = True,
     canonical_inputs_version: Mapping[str, str] | None = None,
     input_artifact_kinds: Iterable[str] | None = None,
+    build_binding: RunBuildBinding | None = None,
     artifact_store: BuildRecordStore | None = None,
 ) -> BuildRecord:
     resolved_app_id = str(app_id or "").strip()
@@ -145,6 +149,8 @@ async def persist_summary_artifact(
     if not resolved_artifact_key:
         raise ValueError("artifact_key is required")
 
+    if build_binding is not None and build_binding.target_app_id != resolved_app_id:
+        raise ValueError("Build binding does not match summary target")
     store = artifact_store or get_artifact_store()
     resolved_parent_version_id = str(parent_version_id or "").strip() or None
     if not resolved_parent_version_id and resolve_current_parent:
@@ -203,6 +209,7 @@ async def persist_summary_artifact(
             "metadata": {
                 "summary_payload": summary_payload,
                 "summary_format": "json",
+                **(build_binding.model_dump() if build_binding is not None else {}),
             },
         },
     )

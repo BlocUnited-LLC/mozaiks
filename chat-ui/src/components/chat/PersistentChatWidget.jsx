@@ -381,6 +381,7 @@ const PersistentChatWidget = ({
     setWsEnabled(true);
   };
 
+  const canLeaveUnavailableHistory = Boolean(activeGeneralChatId) && ['error', 'disconnected'].includes(wsStatus);
   // Start a fresh ask conversation
   const handleNewConversation = () => {
     if (startNewConversation()) {
@@ -768,7 +769,7 @@ const PersistentChatWidget = ({
               <button
                 type="button"
                 onClick={handleNewConversation}
-                disabled={wsStatus !== 'connected' || selectingNew || hasPendingCurrentSends}
+                disabled={(wsStatus !== 'connected' && !canLeaveUnavailableHistory) || selectingNew || hasPendingCurrentSends}
                 className="text-[11px] text-[var(--color-primary-light)] hover:text-[var(--color-text-primary)] transition-colors opacity-60 hover:opacity-100 flex items-center gap-1"
               >
                 <span>+</span>

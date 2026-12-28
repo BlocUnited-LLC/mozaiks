@@ -188,3 +188,56 @@ async def test_non_ask_socket_keeps_workflow_resolution_and_ownership_check(harn
     harness.ordered.assert_called_once()
     harness.create_chat.assert_not_awaited()
     harness.transport.handle_websocket.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["owned", "absent", "ownerless", "other-user", "other-app", "other-chat", "collision"])
+async def test_saved_ask_uses_exact_history_without_creating_a_carrier(harness, monkeypatch, outcome):
+    from mozaiksai.core.transport.general_mode import GeneralModeMixin
+
+    carrier = "ask-saved-" + "1" * 32
+    harness.claims.chat_id = None
+    harness.claims.raw_claims = {"exp": 2000000000}
+    doc = {"chat_id": "saved", "user_id": "user-1", "app_id": "app-1"}
+    doc.update({
+        "ownerless": {"user_id": None}, "other-user": {"user_id": "different"},
+        "other-app": {"app_id": "different"}, "other-chat": {"chat_id": "different"},
+    }.get(outcome, {}))
+    if outcome == "collision":
+        harness.collection.find_one.return_value = {"_id": carrier, "user_id": "user-1"}
+    lookup = AsyncMock(return_value=None if outcome == "absent" else doc)
+    monkeypatch.setattr(harness.host.persistence_manager, "fetch_general_chat_transcript", lookup)
+    websocket, send = _socket()
+    websocket.scope["query_string"] += b"&general_chat_id=saved"
+    await harness.host.websocket_endpoint(
+        websocket, workflow_name="ask", app_id="app-1", chat_id=carrier, user_id="user-1",
+    )
+    harness.create_chat.assert_not_awaited()
+    harness.collection.update_one.assert_not_awaited()
+    harness.prereqs.assert_not_awaited()
+    harness.routed_chat.assert_not_awaited()
+    if outcome != "owned":
+        harness.transport.handle_websocket.assert_not_awaited()
+        assert send.await_args.args[0]["code"] == 1008
+        return
+
+    handoff = harness.transport.handle_websocket.await_args.kwargs
+    assert handoff["token_exp"] == 2000000000
+    assert handoff["suppress_history_replay"] and not handoff["workflow_name"]
+    pm = SimpleNamespace(fetch_general_chat_transcript=lookup, create_general_chat_session=AsyncMock())
+    transport = SimpleNamespace(
+        connections={carrier: handoff}, _get_or_create_persistence_manager=lambda: pm,
+    )
+
+    async def enter(requested):
+        return await GeneralModeMixin._ensure_general_chat_context(
+            transport, chat_id=carrier, requested_general_chat_id=requested,
+        )
+
+    assert (await enter("saved"))["chat_id"] == "saved"
+    with pytest.raises(ValueError, match="does not match"):
+        await enter("substitute")
+    lookup.return_value = None
+    with pytest.raises(ValueError, match="no longer available"):
+        await enter("saved")
+    pm.create_general_chat_session.assert_not_awaited()

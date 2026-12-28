@@ -2,6 +2,14 @@
 # Follows AgentGenerator pattern: definitions[] + agents[]
 
 definitions:
+  concept_artifact_version_id:
+    type: string
+    authority_class: closed_writer_routing_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    model_visible: false
+    description: Exact approved ValueEngine summary for this build.
+    source: {type: state, default: null}
   run_build_binding:
     type: object
     description: Server-verified target and build lineage. Execution app_id remains the host identity.

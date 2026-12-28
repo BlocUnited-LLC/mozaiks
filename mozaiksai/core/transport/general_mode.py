@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import logging
 import os
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,6 +13,33 @@ logger = logging.getLogger("simple_transport.general_mode")
 # live workflow. `completed` sessions retain current_workflow_id on the session
 # document, and `stale` sessions are no longer resumable.
 _INACTIVE_SESSION_STATES = frozenset({"completed", "stale"})
+
+
+def _matches_saved_ask(doc: dict[str, Any] | None, chat_id: str, app_id: str, user_id: str) -> bool:
+    return bool(
+        doc and doc.get("chat_id") == chat_id and doc.get("app_id") == app_id
+        and user_id and doc.get("user_id") == user_id
+    )
+
+
+async def can_reopen_saved_ask(
+    websocket: Any, *, persistence: Any, principal: Any,
+    app_id: str, chat_id: str, workflow_name: str,
+) -> bool:
+    """Authenticate a read-only attachment, never an existing workflow socket."""
+    params = websocket.query_params
+    ids = params.getlist("general_chat_id")
+    if (
+        workflow_name != "ask" or params.getlist("transport_purpose") != ["ask_carrier"]
+        or not re.fullmatch(r"ask-saved-[0-9a-f]{32}", chat_id)
+        or len(ids) != 1 or not ids[0].strip() or not principal.validate_chat_id(ids[0])
+    ):
+        return False
+    doc = await persistence.fetch_general_chat_transcript(general_chat_id=ids[0], app_id=app_id, limit=1)
+    if not _matches_saved_ask(doc, ids[0], app_id, principal.user_id):
+        return False
+    websocket.state.saved_general_chat_id = ids[0]
+    return True
 
 
 def _load_general_agent_service():
@@ -51,7 +79,12 @@ class GeneralModeMixin:
         if not conn:
             raise RuntimeError(f"No active connection metadata for chat {chat_id}")
 
-        if not force_new:
+        socket_state = getattr(conn.get("websocket"), "state", None)
+        saved_id = getattr(socket_state, "saved_general_chat_id", None)
+        if isinstance(saved_id, str) and not force_new:
+            if requested_general_chat_id != saved_id:
+                raise ValueError("Ask conversation does not match the attachment")
+        elif not force_new:
             existing_ctx = conn.get("general_session")
             if isinstance(existing_ctx, dict) and existing_ctx.get("chat_id"):
                 return existing_ctx
@@ -68,6 +101,8 @@ class GeneralModeMixin:
                 app_id=str(app_id),
                 limit=1,
             )
+            if isinstance(saved_id, str) and not _matches_saved_ask(transcript, saved_id, app_id, user_id):
+                raise ValueError("Ask conversation is no longer available")
             if transcript and str(transcript.get("user_id") or "") == str(user_id):
                 general_ctx = {
                     "chat_id": transcript.get("chat_id"),
@@ -97,6 +132,8 @@ class GeneralModeMixin:
             "user_id": str(user_id),
             "created_at": datetime.now(UTC).isoformat(),
         }
+        if force_new and isinstance(saved_id, str):
+            socket_state.saved_general_chat_id = general_ctx["chat_id"]
         conn["general_session"] = general_ctx
         return general_ctx
 

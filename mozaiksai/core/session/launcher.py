@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import os
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -304,6 +305,16 @@ async def create_routed_chat_session(
         extra_fields=extra_fields or None,
         **options,
     )
+    # Creation may return an existing row. Never attach a new build to a
+    # different chat that happened to occupy the preassigned id.
+    writer = getattr(getattr(session_router, "_store", None), "_overview_writer", None)
+    if isinstance(writer, str):
+        chats = await persistence._coll()
+        if not await chats.find_one({
+            "_id": chat_id, "app_id": app_id, "user_id": user_id, "workflow_name": workflow_id,
+            "trigger_meta.overview_attempt_id": writer,
+        }, {"_id": 1}):
+            raise ValueError("Overview launch identity was not persisted")
     server_fields = {key: value for key, value in session_fields.items() if key in SERVER_OWNED_SESSION_FIELDS}
     if server_fields:
         await persistence.persist_server_owned_session_fields(
@@ -362,6 +373,7 @@ async def prepare_routed_workflow_launch(
     refinement_model: RefinementModel | None = None,
     chat_id: str | None = None,
     expected_baseline: ExpectedBuildBaseline | None = None,
+    _before_allocation: Callable[[str], Awaitable[None]] | None = None,
 ) -> PreparedWorkflowLaunch:
     # Reject unsupported individual entry into a parallel phase before host hooks
     # allocate a build. Fan-out belongs to the existing journey advancement owner.
@@ -422,6 +434,12 @@ async def prepare_routed_workflow_launch(
                          journey_id=journey_id, context_variables=context_variables or {}, trigger_payload=trigger_payload or {}),
             contribution=routing_contribution, persist=False,
         )
+        if _before_allocation is not None:
+            # Preflight above is read-only. Fence one winner immediately
+            # before the first hook that can allocate a new build.
+            await _before_allocation(fields["target_app_id"])
+    elif _before_allocation is not None:
+        raise ValueError("An allocation fence requires an exact build baseline")
     baseline_kwargs: dict[str, Any] = {"expected_baseline": expected_baseline} if expected_baseline is not None else {}
     session_fields = await get_platform_hooks().call_chat_session_fields(
         app_id=app_id,

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceManager
 
@@ -10,10 +11,16 @@ from .model import (
     PendingDecisionAction,
     PendingHarnessDecision,
     RevisionEntry,
+    RoutingDecision,
     SequenceStatus,
     SessionLifecycle,
     SessionState,
 )
+
+if TYPE_CHECKING:
+    from mozaiksai.core.dashboard.actions import OverviewScope
+
+    from .overview import OverviewTurn
 
 
 def _coerce_datetime(value: Any, *, fallback: datetime) -> datetime:
@@ -154,6 +161,7 @@ class SessionStateStore:
 
     def __init__(self, persistence: AG2PersistenceManager | None = None) -> None:
         self._persistence = persistence or AG2PersistenceManager()
+        self._overview_writer: str | None = None
 
     @staticmethod
     def session_id_for_scope(app_id: str, user_id: str, target_app_id: str | None = None) -> str:
@@ -204,6 +212,8 @@ class SessionStateStore:
 
         return SessionState(
             session_id=session_id,
+            _read_at=doc.get("updated_at"),
+            _overview_epoch=doc.get("overview_epoch"),
             app_id=str(doc.get("app_id") or app_id),
             user_id=str(doc.get("user_id") or user_id),
             target_app_id=target_app_id,
@@ -241,7 +251,11 @@ class SessionStateStore:
             updated_at=_coerce_datetime(doc.get("updated_at"), fallback=now),
         )
 
-    async def upsert(self, state: SessionState) -> None:
+    async def upsert(
+        self, state: SessionState, *, overview_scope: OverviewScope | None = None,
+        overview_route: RoutingDecision | None = None, overview_prior: dict[str, str | None] | None = None,
+        overview_turn: OverviewTurn | None = None,
+    ) -> None:
         if state.pending_harness_decision is not None:
             # Approval snapshots and atomic consumption must compare the same
             # canonical decision that load() reconstructs from the document.
@@ -253,10 +267,73 @@ class SessionStateStore:
             state.pending_harness_decision = pending
         coll = await self._coll()
         payload: dict[str, Any] = asdict(state)
+        read_at = payload.pop("_read_at")
+        epoch = payload.pop("_overview_epoch")
         payload["_id"] = state.session_id
         payload["lifecycle_state"] = state.lifecycle_state.value
         payload["sequence_status"] = state.sequence_status.value
-        await coll.update_one({"_id": state.session_id}, {"$set": payload}, upsert=True)
+        # Receipts live outside the serialized session. An old whole-state save
+        # cannot restore a consumed decision, even after the guard is released.
+        query: dict[str, Any] = {
+            "_id": state.session_id,
+            "overview_epoch": epoch if epoch else {"$exists": False},
+            "overview_guard": {"$exists": False},
+        }
+        if self._overview_writer:
+            if overview_scope or state.pending_harness_decision or not epoch:
+                raise ValueError("Invalid launch cursor")
+            query["overview_guard"] = {"phase": "claimed", "attempt_id": self._overview_writer}
+        if epoch and state.pending_harness_decision:
+            from .overview import receipt_key
+
+            query[receipt_key(state.pending_harness_decision.decision_id)] = {"$exists": False}
+        if overview_scope is not None:
+            from .overview import proposal_guard
+
+            if overview_route is None or overview_prior is None:
+                raise ValueError("Missing protected route or previous cursor")
+            key, payload["overview_guard"] = await proposal_guard(state, overview_scope, overview_route)
+            payload["overview_guard"]["prior"] = overview_prior
+            if read_at is not None:
+                # This review owns the pending cursor, never the accepted
+                # artifacts or historical sequence stored on an existing row.
+                payload = {name: payload[name] for name in (
+                    "active_revision_id", "active_change_request_id", "lifecycle_state",
+                    "pending_harness_decision", "overview_guard", "updated_at",
+                    "journey_instance_id", "current_chat_id",
+                )}
+            if overview_turn is not None:
+                # Consume the authenticated turn and create its protected proposal
+                # in the same write. A retry cannot mint another decision.
+                pending = state.pending_harness_decision
+                if not pending:
+                    raise ValueError("Missing pending review")
+                digest, proof = overview_turn.seal(
+                    overview_scope, payload["overview_guard"], pending.trigger_payload.get("refinement_request") or {},
+                )
+                payload["overview_guard"]["turn"] = proof
+                if read_at is None:
+                    payload["overview_turns"] = {digest: pending.decision_id}
+                else:
+                    path = "overview_turns." + digest
+                    query[path] = {"$exists": False}
+                    payload[path] = pending.decision_id
+            query.update({"app_id": overview_scope.host_app_id, "user_id": overview_scope.owner_user_id,
+                          "target_app_id": overview_scope.binding.target_app_id,
+                          "pending_harness_decision": None, "pending_transition_id": None,
+                          key: {"$exists": False}, "updated_at": read_at})
+        if epoch or overview_scope:
+            payload["overview_epoch"] = uuid4().hex
+        if overview_scope and read_at is None:
+            inserted = await coll.insert_one(payload)
+            if getattr(inserted, "acknowledged", True) is not True:
+                raise ValueError("Protected proposal was not acknowledged")
+        else:
+            result = await coll.update_one(query, {"$set": payload}, upsert=read_at is None and not epoch)
+            if result is not None and read_at is not None and result.matched_count != 1:
+                raise ValueError("Session changed or reserved by a protected review")
+        state._read_at = state.updated_at
+        state._overview_epoch = payload.get("overview_epoch")
 
     async def restore_failed_stage_cursor(
         self, *, app_id: str, user_id: str, target_app_id: str, change_id: str, revision_id: str,
@@ -268,7 +345,8 @@ class SessionStateStore:
             {"_id": self.session_id_for_scope(app_id, user_id, target_app_id),
              "app_id": app_id, "user_id": user_id, "target_app_id": target_app_id,
              "active_change_request_id": change_id, "active_revision_id": revision_id,
-             "current_workflow_id": workflow_id, "current_chat_id": replacement_chat_id},
+             "current_workflow_id": workflow_id, "current_chat_id": replacement_chat_id,
+             "overview_guard": {"$exists": False}},
             {"$set": {"current_chat_id": failed_chat_id, "updated_at": datetime.now(UTC)}},
         )
 
@@ -286,7 +364,7 @@ class SessionStateStore:
         updates.update(lifecycle_state=state.lifecycle_state.value, sequence_status=state.sequence_status.value)
         result = await coll.update_one(
             {"_id": state.session_id, "app_id": state.app_id, "user_id": state.user_id,
-             "target_app_id": state.target_app_id, **expected},
+             "target_app_id": state.target_app_id, **expected, "overview_guard": {"$exists": False}},
             {"$set": updates}, upsert=False,
         )
         if result.matched_count == 1:
@@ -304,6 +382,7 @@ class SessionStateStore:
         scope = {
             "_id": self.session_id_for_scope(app_id, user_id, target_app_id),
             "app_id": app_id, "user_id": user_id, "target_app_id": target_app_id,
+            "overview_guard": {"$exists": False},
             "journey_key": journey_key, "journey_instance_id": journey_instance_id, "journey_total_steps": journey_total_steps,
             "active_revision_id": None, "active_change_request_id": None,
             "pending_transition_id": None, "pending_harness_decision": None,
@@ -331,6 +410,7 @@ class SessionStateStore:
             return False
         coll = await self._coll()
         now = datetime.now(UTC)
+        epoch = uuid4().hex
         result = await coll.update_one(
             {
                 "_id": self.session_id_for_scope(state.app_id, state.user_id, state.target_app_id),
@@ -341,8 +421,11 @@ class SessionStateStore:
                 "active_revision_id": state.active_revision_id,
                 "active_change_request_id": state.active_change_request_id,
                 "pending_harness_decision": asdict(pending),
+                "overview_guard": {"$exists": False},
+                "overview_epoch": state._overview_epoch if state._overview_epoch else {"$exists": False},
             },
             {"$set": {
+                "overview_epoch": epoch,
                 "pending_harness_decision": None,
                 "lifecycle_state": SessionLifecycle.ACTIVE.value,
                 "last_route_explanation": explanation,
@@ -352,6 +435,8 @@ class SessionStateStore:
         )
         if result.matched_count != 1:
             return False
+        state._overview_epoch = epoch
+        state._read_at = now
         state.pending_harness_decision = None
         state.lifecycle_state = SessionLifecycle.ACTIVE
         state.last_route_explanation = explanation

@@ -472,6 +472,8 @@ class AG2NetworkRunnerResult:
     # Set only after the live channel accepts this specific user message.
     # Run settlement can fail after admission, so status alone is not enough.
     input_accepted: bool | None = None
+    # Never inferred from transcript history, task recovery, or startup.
+    committed_input_id: str | None = None
 
 
 async def _idle_human_turn(hub: Any, channel_id: str, human: str, agent_ids: Sequence[str]) -> bool:
@@ -702,6 +704,8 @@ class AG2NetworkRunner:
                     **{client.agent_id: name for name, client in agent_clients.items()},
                 }
 
+            history_cursor = 0
+
             async def _snapshot_result(
                 *,
                 status: RunStatus,
@@ -726,7 +730,7 @@ class AG2NetworkRunner:
                 )
                 agent_name_by_id = _agent_names()
                 structured_outputs, validation_error = _validate_wal_structured_outputs(
-                    wal=wal,
+                    wal=wal[history_cursor:],
                     agent_name_by_id=agent_name_by_id,
                     structured_registry=request.structured_registry,
                 )
@@ -793,6 +797,12 @@ class AG2NetworkRunner:
                     )
                     paused.input_accepted = False
                     return paused
+                if request.resume_existing_only and request.structured_registry and await _idle_human_turn(
+                    hub, channel_id, initiator.agent_id, [p.agent_id for p in existing_channel.participants],
+                ):
+                    # Settled replies predate this client's schema. Preserve the full
+                    # transcript for transport repair, never promote it to new output.
+                    history_cursor = len(await hub.read_wal(channel_id))
                 try:
                     resumed_pending_turns = await _resume_pending_agent_turns(
                         hub=hub,
@@ -831,6 +841,7 @@ class AG2NetworkRunner:
                     snapshot_result=_snapshot_result,
                     idle_timeout_seconds=idle_timeout_seconds,
                     context_authority_policy=request.context_authority_policy,
+                    knowledge_store=request.knowledge_store,
                 )
                 if resumed_pending_turns:
                     recovered = await live_run._wait_for_settlement(seen_envelope_ids=set())
@@ -959,6 +970,7 @@ class AG2NetworkRunner:
                         snapshot_result=_snapshot_result,
                         idle_timeout_seconds=idle_timeout_seconds,
                         context_authority_policy=request.context_authority_policy,
+                        knowledge_store=request.knowledge_store,
                     ).hand_back(result)
         except TimeoutError as exc:
             wal = await hub.read_wal(channel_id) if channel_id else []
@@ -1144,6 +1156,7 @@ class _AG2LiveWorkflowRun:
         snapshot_result: Callable[..., Awaitable[AG2NetworkRunnerResult]],
         idle_timeout_seconds: float,
         context_authority_policy: ContextAuthorityPolicy | None,
+        knowledge_store: KnowledgeStore | None = None,
     ) -> None:
         self.workflow_name = workflow_name
         self.chat_id = chat_id
@@ -1161,6 +1174,7 @@ class _AG2LiveWorkflowRun:
         self._closed = False
         self._lock = asyncio.Lock()
         self._wal_cursor = 0
+        self._knowledge_store = knowledge_store
         self._context_authority_policy = context_authority_policy
 
     async def can_rebind_model(self) -> bool:
@@ -1232,7 +1246,7 @@ class _AG2LiveWorkflowRun:
             try:
                 if context_updates:
                     await self._apply_context_updates(context_updates)
-                await self._initiator.send(
+                sent_id = await self._initiator.send(
                     self.channel_id,
                     str(message or "."),
                     audience=None,
@@ -1248,6 +1262,15 @@ class _AG2LiveWorkflowRun:
             result.wal = list(result.wal[self._wal_cursor :])
             self._wal_cursor += len(result.wal)
             if result.status is RunStatus.PAUSED:
+                from .ag2_knowledge_store import MongoAG2KnowledgeStore
+
+                store = self._knowledge_store
+                if (isinstance(store, MongoAG2KnowledgeStore)
+                        and store.writable_for(app_id=self.app_id, chat_id=self.chat_id)
+                        and any(e["envelope_id"] == sent_id and e["sender_id"] == self._initiator.agent_id
+                                and e["channel_id"] == self.channel_id and e["event_type"] == EV_TEXT
+                                for e in result.wal)):
+                    result.committed_input_id = sent_id
                 result.live_run = self
             else:
                 await self.close()

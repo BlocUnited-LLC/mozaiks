@@ -143,6 +143,11 @@ export const setStoredActiveChatId = (chatId) => {
   return writeValue(CURRENT_CHAT_ID_KEY, String(chatId));
 };
 
+// Ephemeral socket identity. Never store it as the user's workflow or Ask history.
+export const newSavedAskCarrierId = () => 'ask-saved-' + Array.from(
+  crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0'),
+).join('');
+
 export const getStoredActiveGeneralChatId = () => readValue(ACTIVE_GENERAL_CHAT_ID_KEY);
 
 export const setStoredActiveGeneralChatId = (generalChatId) => {

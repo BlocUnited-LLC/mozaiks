@@ -74,6 +74,9 @@ class MongoAG2KnowledgeStore:
         self._indexes_ready = False
         self._chunk_indexes_ready = False
 
+    def writable_for(self, *, app_id: str, chat_id: str) -> bool:
+        return not self._read_only and (self._app_id, self._chat_id) == (app_id, chat_id)
+
     async def read(self, path: str) -> str | None:
         normalized = _normalize_path(path)
         doc = await (await self._coll()).find_one(self._filter(normalized))

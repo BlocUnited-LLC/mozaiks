@@ -41,6 +41,7 @@ from mozaiksai.core.transport.session_registry import session_registry
 
 if TYPE_CHECKING:
     from mozaiksai.core.data.persistence.persistence_manager import ChatModelPreference
+    from mozaiksai.core.session.overview import OverviewTurn
 
 logger = logging.getLogger("simple_transport.workflow")
 
@@ -114,6 +115,9 @@ class WorkflowBridgeMixin:
     # ==================================================================================
     # API-DRIVEN WORKFLOW EXECUTION
     # ==================================================================================
+
+    # Bound only by an authenticated Studio host, never a model or a workflow file.
+    on_committed_overview_turn: Callable[[OverviewTurn], Awaitable[None]] | None = None
 
     def _spawn_permits(self) -> dict[str, _SpawnPermit]:
         permits = getattr(self, "_spawn_permits_by_chat", None)
@@ -984,6 +988,7 @@ class WorkflowBridgeMixin:
         pm = self._get_or_create_persistence_manager()
         # A channel AG2 closed while it waited cannot take this message. Its
         # outcome was never announced, so settle the run before refusing input.
+        overview_unconfirmed = False
         runner_result = await live_run.end_if_closed()
         if runner_result is None:
             if on_input_admitted is not None:
@@ -1013,6 +1018,25 @@ class WorkflowBridgeMixin:
                 message,
                 context_updates=context_updates,
             )
+            callback = self.on_committed_overview_turn
+            if callback is not None and workflow_name == "StudioAdvisor" and (self, chat_id) in (_turn_pause.get() or {}):
+                from mozaiksai.core.runtime.persistence.distributed_lock import assert_chat_mutable
+                from mozaiksai.core.session.overview import committed_overview_turn
+
+                try:
+                    turn = await committed_overview_turn(
+                        runner_result, app_id=app_id, user_id=user_id, chat_id=chat_id, message=message, persistence=pm,
+                    )
+                    if turn is not None:
+                        assert_chat_mutable(app_id=app_id, chat_id=chat_id)
+                        await callback(turn)
+                except ChatLeaseLostError:
+                    raise
+                except Exception:
+                    # The human turn committed even if the proposal acknowledgment was
+                    # lost. Project the reply, keep the pause and never resubmit it.
+                    overview_unconfirmed = True
+                    logger.warning("OVERVIEW_PROPOSAL_UNCONFIRMED")
         input_refused = (
             runner_result.error == CHANNEL_TERMINAL_ERROR
             and getattr(runner_result, "input_accepted", None) is not True
@@ -1144,6 +1168,7 @@ class WorkflowBridgeMixin:
                 else "Live AG2 workflow channel failed."
             ),
             "route": "live_ag2_network",
+            **({"overview_outcome": "unconfirmed"} if overview_unconfirmed else {}),
             "input_accepted": getattr(runner_result, "input_accepted", None),
             "run_status": (
                 "failed"

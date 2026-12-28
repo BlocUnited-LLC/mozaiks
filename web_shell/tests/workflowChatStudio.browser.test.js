@@ -81,7 +81,12 @@ async function startWorkflowFixture(t, {localCanvas = false, viewport, advisor =
         const [token,setToken]=useState('test-scope');
         window.select=setId; window.rotateToken=setToken;
         const advisor = ${JSON.stringify(advisor)};
-        if (advisor) return <WorkflowChat workflow="StudioAdvisor" appId="studio" userId="owner" freshSession
+        const [pending, setPending] = useState(false);
+        if (advisor) return <WorkflowChat inputBlocked={pending}
+          onTurnSettled={advisor.verify ? scope => {
+            (window.reviewReads ||= []).push(scope); setPending(window.committed === true);
+          } : undefined}
+          onArtifact={advisor.workflow ? ()=>{} : undefined} workflow={advisor.workflow || "StudioAdvisor"} appId="studio" userId="owner" freshSession
           initialContext={{id}} existingChatId={advisor.resume ? id : undefined} initialMessage={advisor.message}
           getAccessToken={()=>token} showHeader={false} presentation="studio" brandName="Studio"
           assistantLabel="Studio" composerLabel="Ask Studio" transcriptLabel="Advisor"/>;
@@ -692,3 +697,175 @@ for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
     assert.deepEqual(errors,[]);
   });
 }
+
+for (const width of [390, 1280]) {
+  test('embedded approvals keep one scoped waiter through history, replay and reconnect at ' + width, async t => {
+    const {page,errors}=await startWorkflowFixture(t,{
+      viewport:{width,height:844},advisor:{workflow:'DesignDocs',resume:true,message:'Do not auto-send.'},
+    });
+    page.setDefaultTimeout(6000);
+    const posts=[];
+    await page.route('**/api/tool-call/respond', route=>{
+      const request=route.request();
+      posts.push({body:request.postDataJSON(),authenticated:request.headers().authorization==='Bearer test-scope'});
+      return request.postDataJSON().event_id==='lost' ? route.fulfill({status:503,json:{}})
+        : route.fulfill({json:{status:'success'}});
+    });
+    const emit=(...frames)=>page.evaluate(events=>{for(const event of events) window.channels.first.onMessage(event)},frames);
+    const tool=(id,extra={})=>({
+      tool_call_id:id,tool_name:'save_design_docs_bundle',component_type:'ApprovalCard',display:'inline',
+      workflow_name:'DesignDocs',awaiting_response:true,response_available:true,
+      payload:{review_id:'review-'+id,title:'Draft '+id,workflow_primitive:'approval_card',actions:[
+        {id:'request_changes',label:'Revise '+id,approved:false,payload:{review_id:'review-'+id}},
+      ]},...extra,
+    });
+    const standalone=(id,extra={})=>({type:'chat.tool_call',data:{...tool(id),corr:id,replay:true,...extra}});
+    const boundary=(tools,start_index=0,scope={})=>({type:'chat.resume_boundary',data:{
+      chat_id:'first',message_count:2,chat_status:'in_progress',ag2_resume:{start_index,events:tools.map(item=>({
+        role:'assistant',metadata:{tool_call:{tool_call_status:'pending',tool_call_completed:false,...item}},
+      }))},...scope,
+    }});
+    const action=id=>page.getByRole('button',{name:'Revise '+id,exact:true});
+    const composer=page.getByRole('textbox',{name:'Ask Studio'});
+    const decision=tool('current');
+    const replay=async()=>{
+      await page.waitForFunction(()=>window.channels?.first);
+      await emit({type:'chat.text',data:{index:1,replay:true,agent:'Designer',content:'Previous answer'}},
+        boundary([decision]),boundary([decision]));
+      await expect(page.getByText('Previous answer',{exact:true})).toHaveCount(1);
+      await expect(action('current')).toHaveCount(1);
+      await expect(composer).toBeDisabled();
+      assert.deepEqual(posts,[]);
+    };
+    await replay();
+    await page.reload();await replay();
+    const rationale=id=>page.locator('section').filter({has:page.getByRole('heading',{name:'Draft '+id,exact:true})})
+      .getByPlaceholder('Add context for your decision.');
+    await rationale('current').fill('Preserve my edits');
+    await emit(boundary([],2),standalone('current'),standalone('current'));
+    await expect(rationale('current')).toHaveValue('Preserve my edits');
+    await expect(composer).toBeDisabled();
+    await emit(boundary([tool('foreign')],0,{user_id:'other'}),boundary([tool('wrongChat')],0,{chat_id:'other'}),
+      boundary([tool('otherApp',{app_id:'other'})],1),standalone('otherWorkflow',{workflow_name:'Other'}),
+      standalone('wrongSession',{chat_id:'other'}),standalone('badPayload',{payload:{...tool('badPayload').payload,app_id:'other'}}),
+      standalone('current',{payload:tool('changed').payload}),
+      boundary([tool('old',{tool_call_completed:true,tool_call_status:'completed'})],1),standalone('old'),
+      standalone('expired',{response_available:false}),standalone('unset',{response_available:undefined}));
+    const inactive = page.getByRole('region',{name:'Inactive saved review'});
+    await expect(inactive).toHaveCount(2);
+    await expect(inactive.locator('[inert] button')).toHaveCount(2);
+    for(const id of ['foreign','wrongChat','otherApp','otherWorkflow','wrongSession','badPayload','changed','old']){
+      await expect(page.getByText('Draft '+id,{exact:true})).toHaveCount(0);
+    }
+    await expect(action('current')).toBeVisible();
+    await action('current').evaluate(el=>{el.click();el.click()});
+    await expect(action('current')).toHaveCount(0);
+    assert.deepEqual(posts,[{authenticated:true,body:{event_id:'current',response_data:{status:'submitted',action:'request_changes',
+      review_id:'review-current',approved:false,rationale:'Preserve my edits',workflow_name:'DesignDocs'}}}]);
+    await emit(standalone('current'),standalone('fresh'));
+    await expect(action('fresh')).toBeVisible();
+    await expect(action('current')).toHaveCount(0);
+    await emit(standalone('fresh',{payload:tool('wrong').payload,tool_call_completed:true}),
+      boundary([tool('fresh',{payload:tool('wrong').payload,tool_call_completed:true})]));
+    await expect(action('fresh')).toBeVisible();
+    await rationale('fresh').fill('Keep this on reconnect');
+    await expect(composer).toBeDisabled();
+    await page.evaluate(()=>window.channels.first.onClose({code:1006}));
+    await page.waitForFunction(()=>window.sockets.length===2);
+    await emit(boundary([],2));
+    await expect(page.getByRole('region',{name:'Inactive saved review'}).filter({hasText:'Draft fresh'})).toBeVisible();
+    await expect(composer).toBeEnabled();
+    await emit(standalone('fresh'));
+    await expect(action('fresh')).toBeVisible();
+    await expect(composer).toBeDisabled();
+    await expect(rationale('fresh')).toHaveValue('Keep this on reconnect');
+    await emit(boundary([tool('fresh',{tool_call_completed:true,tool_call_status:'completed'})]));
+    await expect(action('fresh')).toHaveCount(0);
+    await expect(composer).toBeEnabled();
+    const permissions=id=>({...tool(id).payload,checkpoints:['Roles'],permissions_breakdown:{
+      features:['Report'],access:['Reader reads approved reports.']},
+      actions:[{id:'approve',label:'Review permissions '+id,approved:true,payload:{review_id:'review-'+id}}]});
+    await emit(boundary([tool('live',{payload:permissions('live')})]),
+      standalone('older',{payload:permissions('older'),response_available:false}));
+    await expect(page.getByRole('button',{name:'Review permissions live',exact:true})).toBeVisible();
+    await expect(composer).toBeDisabled();
+    await emit({type:'chat.ui.dismiss',data:{tool_call_id:'live'}});
+    await expect(composer).toBeEnabled();
+    await emit(standalone('lost'));
+    await action('lost').click();
+    await expect(page.getByText(/server did not confirm/).first()).toBeVisible();
+    await expect(composer).toBeDisabled();
+    await page.evaluate(()=>window.select('second'));
+    await page.waitForFunction(()=>window.channels.second && window.closedChats.includes('first'));
+    await emit(standalone('late'));
+    await page.evaluate(frame=>window.channels.second.onMessage(frame),boundary([],0,{chat_id:'second'}));
+    await expect(composer).toBeEnabled();
+    await expect(action('late')).toHaveCount(0);
+    await expect(action('lost')).toHaveCount(0);
+    await page.evaluate(([terminal,stale])=>{
+      const send=window.channels.second.onMessage;
+      send(terminal);send(stale);
+      send({type:'chat.text',data:{agent:'Designer',content:'Final text'}});
+    },[boundary([],0,{chat_id:'second',chat_status:'completed'}),standalone('terminal')]);
+    await expect(page.getByText('Final text',{exact:true})).toBeVisible();
+    await expect(action('terminal')).toHaveCount(0);
+    assert.equal(posts.length,2);
+    assert.deepEqual(await page.evaluate(()=>[window.starts,window.sent]),[[],[]]);
+    assert.deepEqual(errors,[]);
+  });
+}
+
+test('an approval before history holds the initial Overview question until the waiter is released', async t => {
+  const {page,errors}=await startWorkflowFixture(t,{advisor:{workflow:'DesignDocs',message:'Keep this question'}});
+  await page.waitForFunction(()=>window.channels?.['private-first']);
+  const emit = (...events) => page.evaluate(events=>{
+    const send=window.channels['private-first'].onMessage;
+    for (const event of events) send(event);
+  },events);
+  const earlier={type:'chat.tool_call',data:{tool_call_id:'first-review',tool_name:'save_design_docs_bundle',
+    component_type:'ApprovalCard',display:'inline',workflow_name:'DesignDocs',replay:true,response_available:true,
+    awaiting_response:true,payload:{title:'First review',review_id:'review-a',capture_rationale:false}}};
+  await emit({type:'chat.awaiting_reply'},earlier);
+  const composer=page.getByRole('textbox',{name:'Ask Studio'});
+  await expect(page.getByRole('heading',{name:'First review'})).toBeVisible();
+  await expect(composer).toBeDisabled();
+  assert.deepEqual(await page.evaluate(()=>window.sent),[]);
+  await emit({type:'chat.ui.dismiss',data:{tool_call_id:'first-review'}});
+  await expect.poll(()=>page.evaluate(()=>window.sent.map(m=>m.text))).toEqual(['Keep this question']);
+  assert.equal(await page.evaluate(()=>window.starts.length),1);
+  assert.deepEqual(errors,[]);
+});
+
+
+test('a reconnect boundary before commit cannot consume the later live review refresh', async t => {
+  const {page,errors} = await startWorkflowFixture(t,{advisor:{resume:true,verify:true}})
+  await page.waitForFunction(() => window.channels.first)
+  const composer = page.getByRole('textbox',{name:'Ask Studio'})
+  const boundary = () => page.evaluate(() => window.channels.first.onMessage({
+    type:'chat.resume_boundary',data:{chat_id:'first',message_count:2,chat_status:'in_progress'},
+  }))
+  await boundary()
+  await expect(composer).toBeEditable()
+  await composer.fill('Please revise the app')
+  await composer.press('Enter')
+  await page.waitForFunction(() => window.sent.length === 1)
+  await page.evaluate(() => window.channels.first.onClose({code:1006}))
+  await page.waitForFunction(() => window.sockets.length === 2)
+  await boundary()
+  const scope = {chatId:'first',appId:'studio',workflow:'StudioAdvisor'}
+  assert.deepEqual(await page.evaluate(() => window.reviewReads),[scope])
+  await page.evaluate(() => {
+    window.committed = true
+    const waiter = {chat_id:'first',workflow:'StudioAdvisor'}
+    window.channels.first.onMessage({type:'chat.awaiting_reply',data:{...waiter,replay:true}})
+    window.channels.first.onMessage({type:'chat.awaiting_reply',data:{...waiter,chat_id:'other'}})
+  })
+  assert.deepEqual(await page.evaluate(() => window.reviewReads),[scope])
+  await page.evaluate(() => window.channels.first.onMessage({
+    type:'chat.awaiting_reply',data:{chat_id:'first',workflow:'StudioAdvisor'},
+  }))
+  assert.deepEqual(await page.evaluate(() => window.reviewReads),[scope,scope])
+  await expect(composer).toBeDisabled()
+  assert.deepEqual(await page.evaluate(() => [window.starts.length, window.sent.length]),[0,1])
+  assert.deepEqual(errors,[])
+})

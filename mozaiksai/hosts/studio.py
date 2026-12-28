@@ -248,6 +248,7 @@ from mozaiksai.hosts.studio_model_policy import (
     select_studio_model,
     studio_model_options,
 )
+from mozaiksai.hosts.studio_overview import OverviewHost, create_overview_router
 from mozaiksai.hosts.studio_value_engine import (
     OPEN_VALUE_IDEA,
     RecordObservation,
@@ -1328,12 +1329,16 @@ async def get_workspace_apps(
 
     try:
         apps = (await _get_app_registry_service().list_apps(owner_user_id=user_id)).get("apps") or []
-        return build_apps_summary(
+        summary = build_apps_summary(
             app_root,
             surface="shell-apps",
             local_only=True,
             app_records=apps,
         )
+        overview = getattr(app.state, "overview_handoffs", None)
+        if isinstance(overview, OverviewHost):
+            overview.advertise(principal, summary["apps"])
+        return summary
     except HTTPException:
         raise
     except Exception as exc:
@@ -7088,6 +7093,8 @@ async def _resolve_preview_artifact(
     return target_app_id, files
 
 
+overview_router = create_overview_router(require_studio_user)
+app.include_router(overview_router)
 app.include_router(create_sandbox_router(
     resolve_scope=_resolve_studio_preview_scope, resolve_build=_resolve_preview_build,
     resolve_artifact=_resolve_preview_artifact,
