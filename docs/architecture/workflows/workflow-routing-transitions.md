@@ -573,6 +573,13 @@ returns to the user; invalid output or exhausted attempts fails the workflow.
 Conversation text never changes readiness. A sufficient user brief advances
 without another confirmation or implementation vocabulary in the chat.
 
+After a valid research turn, the workflow checks any attribution to saved
+app context. If that context is absent or unavailable, the comparison keeps
+the alternative as an unverified hypothesis and explains the correction
+inline. The host and owner see the same corrected comparison. The same
+rule applies to a new concept draft. This requires no additional turn and
+does not repair malformed input or select a report for the owner.
+
 Readiness starts concept research only. The separate structured concept review
 still requires owner approval before downstream generation. No sequence,
 entrypoint, or app authorization boundary changes with this intake contract.

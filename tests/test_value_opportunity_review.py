@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from jsonschema import Draft7Validator
 
 from factory_app.workflows.ValueEngine.tools import manifest, opportunity_review
 from factory_app.workflows.ValueEngine.tools.opportunity_review import record_opportunity_review
@@ -99,14 +100,18 @@ def market(monkeypatch):
 
 
 @pytest.mark.parametrize("select_report", [False, True])
-async def test_unfounded_app_claims_recover_in_one_interview_and_stay_tentative(market, review, select_report):
+@pytest.mark.parametrize("missing", [{}, {
+    "app_context_summary": {"available": False, "warnings": ["Lookup failed"]},
+    "app_intelligence_catalog": {"present": False, "reason": "missing"},
+}])
+async def test_unfounded_app_claims_recover_in_one_interview_and_stay_tentative(config, market, review, select_report, missing):
     alternative = COMPARISON["alternatives"][0]
     raw = {**COMPARISON, "alternatives": [
         {**alternative, "basis": "app_context"},
         {**alternative, "name": "Call log", "basis": "owner_report"},
         {**alternative, "name": "Contact list", "basis": "app_context"},
     ]}
-    review.context.update(existing_experience_summary="  ", app_context_summary={}, saved_idea="Find callers")
+    review.context.update(existing_experience_summary="  ", saved_idea="Find callers", **missing)
     if not select_report:
         market.inline.return_value = {"action": "continue", **INVITE}
     result = await record_opportunity_review(raw["agent_message"], StructuredOutputOverlay(review.context, raw))
@@ -116,6 +121,8 @@ async def test_unfounded_app_claims_recover_in_one_interview_and_stay_tentative(
     assert raw["alternatives"][0]["basis"] == "app_context"
     market.inline.assert_awaited_once()
     payload = market.inline.await_args.args[1]
+    entry = next(tool for tool in config["tools"] if tool["agent"] == "ResearchAgent")
+    Draft7Validator(entry["ui_contract"]["payload_schema"]).validate(payload)
     assert payload["unverified_app_context"] is True and payload["opportunity_review"] == corrected
     assert [call.kwargs["phase"] for call in market.provider.await_args_list] == (
         ["prepare", "resolve"] if select_report else ["prepare"]
@@ -143,6 +150,7 @@ async def test_unfounded_app_claims_recover_in_one_interview_and_stay_tentative(
     ("existing_experience_summary", "Search the directory"), ("app_intelligence_summary", "Directory indexed"),
 ])
 async def test_supplied_context_preserves_app_attribution(market, review, key, value):
+    review.context.update(app_context_summary={"available": False}, app_intelligence_catalog={"present": False})
     review.context[key] = value
     raw = {**COMPARISON, "alternatives": [{**COMPARISON["alternatives"][0], "basis": "app_context"}]}
     await record_opportunity_review(raw["agent_message"], StructuredOutputOverlay(review.context, raw))

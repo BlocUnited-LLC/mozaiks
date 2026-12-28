@@ -51,7 +51,8 @@ def ground_app_basis(context: Any, comparison: dict[str, Any]) -> bool:
         return False
     for key in ("app_intelligence_catalog", "app_context_summary"):
         value = context.get(key)
-        if isinstance(value, Mapping) and value:
+        if (isinstance(value, Mapping) and value
+                and value.get("available", True) is True and value.get("present", True) is True):
             return False
     for key in ("existing_experience_summary", "app_intelligence_summary"):
         value = context.get(key)
