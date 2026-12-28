@@ -456,6 +456,40 @@ validation reject direct checks that throw on an ID absent from the action's
 declared item fields. Use the returned public key or fetch the saved record.
 Dynamic response transformations still require browser verification.
 
+Custom React workers import the named `moduleAction` from
+`../../lib/moduleApi.js`. During generation the worker may supply a literal
+approved HTTP pair and its custom payload, for example
+`moduleAction('notes/approve', draft, {upgradePrompt: true})`. Page admission
+checks the pair against the same module inventory as declarative pages and
+emits `moduleAction("notes", "approve", draft, {}, {upgradePrompt: true})`.
+The compact form is authoring syntax only. The typed page and assembled
+source contain the same executable call. Unchanged pages are carried forward.
+
+For scoped requests use `moduleAction(moduleId, actionId, input, scope, options)`.
+Only `tenant_id` and `workspace_id` belong in scope. An unscoped literal
+containing only `upgradePrompt` and/or `signal` is placed in argument five.
+Mixed or unknown literal scope keys require correction by the page owner.
+The client validates dynamic scopes and the host still enforces permissions.
+
+For an editable list, import `useRecordEditor` from `../../lib/recordEditor.js`.
+Assembly supplies the hook only to bundles that import it. It uses
+`useRecordSelection` to restore the authorized row and projects only the
+editable keys in the default draft.
+
+```jsx
+const { selectedRecord, setSelectedRecord, mode, draft, setDraft } =
+  useRecordEditor(rows, 'note_id', 'notes.entries', { title: '', text: '' })
+```
+
+Call `setSelectedRecord(savedRow)` on selection or a successful write and
+`setSelectedRecord(null)` on New. The first change via `setDraft` pins the
+displayed row and version with the unsaved input. Render the editor from
+`mode` and pass the saved row to `RecordWorkflowAction`. A selection-only
+page can use `useRecordSelection` or an equivalent route-controlled selection.
+Validation catches a separate create-mode switch hiding the action after
+reload. Test custom interactions in a browser with a nondefault row, a
+full reload and no reselection.
+
 A custom decision using this key and a managed update timestamp must bind both
 from the same setup row. Only the canonical producer's required
 `item.updated_at` can supply a string revision from an untyped storage date.

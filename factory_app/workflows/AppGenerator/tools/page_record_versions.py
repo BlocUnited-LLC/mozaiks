@@ -1,4 +1,4 @@
-"""Check record preconditions and returned identity in direct custom-page calls."""
+"""Check request scope, record preconditions and returned identity in direct custom-page calls."""
 from __future__ import annotations
 
 from factory_app.workflows._shared.generated_ui_contract import jsx_nodes
@@ -82,34 +82,140 @@ def _required_item_id(call) -> str | None:
     return None
 
 
+def _invalid_scope_key(scope) -> str | None:
+    """Match moduleApi.js for explicit keys. Only the runtime can inspect dynamic values."""
+    while scope and scope.type in {"parenthesized_expression", "as_expression", "satisfies_expression"}:
+        scope = next((child for child in scope.named_children if child.type != "comment"), None)
+    if not scope or scope.type != "object":
+        return None
+    for field in scope.named_children:
+        key = field.child_by_field_name("key") or field
+        computed = key.type == "computed_property_name"
+        if computed:
+            key = next((child for child in key.named_children if child.type != "comment"), None)
+            if not key or key.type != "string":
+                continue
+        if key.type not in {"property_identifier", "shorthand_property_identifier", "string"}:
+            continue
+        name: str = key.text.decode()
+        if "\\" in name:
+            continue
+        if key.type == "string":
+            name = name[1:-1]
+        # A literal prototype setter creates no own entry for Object.entries.
+        if name == "__proto__" and field.type == "pair" and not computed:
+            continue
+        if name not in {"tenant_id", "workspace_id"}:
+            return name
+    return None
+
+
+def helper_imports(node, filename: bytes, member: bytes):
+    source = node.child_by_field_name("source")
+    if not source or source.text[1:-1] != b"../../lib/" + filename:
+        return
+    for clause in node.named_children:
+        for names in clause.named_children:
+            if names.type != "named_imports":
+                continue
+            for item in names.named_children:
+                name = item.child_by_field_name("name")
+                if name and name.text == member:
+                    yield (item.child_by_field_name("alias") or name).text
+
+
+def _binding_names(node):
+    """Walk JS/TS binding patterns without mistaking keys, types or defaults for names."""
+    if node.type in {"identifier", "shorthand_property_identifier_pattern"}:
+        yield node.text
+    elif node.type in {"array_pattern", "object_pattern", "formal_parameters", "rest_pattern"}:
+        for item in node.named_children:
+            yield from _binding_names(item)
+    elif child := (node.child_by_field_name("pattern") or node.child_by_field_name("left")
+                   or node.child_by_field_name("value")):
+        yield from _binding_names(child)
+
+
+def module_calls(path: str, source: str):
+    """Share literal resolution between admission and the final assembled-file check."""
+    imports: set[bytes] = set()
+    literals: dict[bytes, str | None] = {}
+    calls = []
+    for node in jsx_nodes(source, tsx=path.endswith((".ts", ".tsx")), kinds=(
+        "import_statement", "variable_declarator", "call_expression", "formal_parameters",
+        "function_declaration", "arrow_function", "catch_clause", "function_expression",
+        "class_declaration", "generator_function_declaration",
+    )):
+        if node.type == "import_statement":
+            imports.update(helper_imports(node, b"moduleApi.js", b"moduleAction"))
+        elif node.type == "call_expression":
+            calls.append(node)
+        else:
+            pattern = (node if node.type == "formal_parameters" else
+                       node.child_by_field_name("parameter") or node.child_by_field_name("name"))
+            if not pattern:
+                continue
+            value = node.child_by_field_name("value")
+            constant = None
+            if (node.type == "variable_declarator" and pattern.type == "identifier" and value
+                    and value.type == "string" and node.parent.type == "lexical_declaration"
+                    and node.parent.child(0).text == b"const"):
+                constant = value.text.decode()[1:-1]
+            for name in _binding_names(pattern):
+                # A second binding anywhere makes a file-wide static substitution unsafe.
+                literals[name] = constant if name not in literals else None
+
+    def literal(node):
+        return node.text.decode()[1:-1] if node.type == "string" else literals.get(node.text)
+
+    for call in calls:
+        callee = call.child_by_field_name("function")
+        if not callee or (callee.text != b"moduleAction" and callee.text not in imports):
+            continue
+        args = [arg for arg in call.child_by_field_name("arguments").named_children if arg.type != "comment"]
+        if args:
+            yield (call, args, callee.text in imports and callee.text not in literals, literal(args[0]),
+                   literal(args[1]) if len(args) >= 2 else None)
+
+
 def check_record_calls(
     files: dict[str, str], modules: ModuleActionIndex, *, guarded: set[tuple[str, str]] | None = None,
 ) -> list[dict[str, str]]:
     """Check statically identified moduleAction calls. Runtime owns the atomic check."""
     failures: list[dict[str, str]] = []
-    if not modules:
-        return failures
     if guarded is None:
         guarded = versioned_actions(modules)
     for path, source in sorted(files.items()):
         if not path.startswith("ui/pages/custom/") or "moduleAction" not in source:
             continue
-        literals: dict[bytes, str | None] = {}
-        calls = []
-        for node in jsx_nodes(source, tsx=path.endswith((".ts", ".tsx")), kinds=("variable_declarator", "call_expression")):
-            if node.type == "variable_declarator":
-                name, value = node.child_by_field_name("name"), node.child_by_field_name("value")
-                if name and value and value.type == "string" and node.parent.type == "lexical_declaration":
-                    literals[name.text] = value.text.decode()[1:-1] if name.text not in literals else None
-            elif (callee := node.child_by_field_name("function")) and callee.text == b"moduleAction":
-                calls.append(node)
-        for call in calls:
-            args = [arg for arg in call.child_by_field_name("arguments").named_children if arg.type != "comment"]
-            if len(args) < 2:
+        for call, args, imported, module, action in module_calls(path, source):
+            if module and "/" in module:
+                failures.append({
+                    "test": "page_module_binding", "path": path,
+                    "error": f"{path}:{call.start_point[0]+1} contains an uncompiled module/action reference.",
+                    "fix_suggestion": "Readmit the custom page with its approved HTTP inventory and named moduleAction import.",
+                })
                 continue
-            module, action = (arg.text.decode()[1:-1] if arg.type == "string" else literals.get(arg.text) for arg in args[:2])
             if not module or not action:
                 continue
+            contract = modules.get(module, {}).get(action)
+            if imported and (contract is None or contract.get("api_surface") in {"internal", "admin_internal"}):
+                failures.append({
+                    "test": "page_module_binding", "path": path,
+                    "error": f"{path}:{call.start_point[0]+1} {module}/{action} is not an approved HTTP action.",
+                    "fix_suggestion": "Use a declared HTTP action from the approved inventory.",
+                })
+                continue
+            if (len(args) >= 4 and action in modules.get(module, {})
+                    and not any(arg.type == "spread_element" for arg in args[:3])
+                    and (invalid := _invalid_scope_key(args[3])) is not None):
+                failures.append({
+                    "test": "page_module_scope", "path": path,
+                    "error": f"{path}:{call.start_point[0]+1} {module}.{action} has invalid request scope key {invalid!r}.",
+                    "fix_suggestion": "Use moduleAction(moduleId, actionId, input, {}, options) for unscoped calls. "
+                                      "Only tenant_id and workspace_id belong in argument four. Keep upgradePrompt "
+                                      "and signal in argument five.",
+                })
             schema = modules.get(module, {}).get(action, {}).get("output_schema")
             props = schema.get("properties") if isinstance(schema, dict) else None
             item = props.get("item") if isinstance(props, dict) else None

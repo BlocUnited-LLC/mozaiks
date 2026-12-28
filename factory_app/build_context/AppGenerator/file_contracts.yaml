@@ -58,6 +58,7 @@ task_contracts:
       - ui/pages/custom/*.jsx
       - ui/index.js
       - ui/lib/moduleApi.js
+      - ui/lib/recordEditor.js
       - brand/theme_config.json
       - dashboard/dashboard.yaml
       - config/shell.json
@@ -101,7 +102,7 @@ task_contracts:
         Simulated reviewers record observations in their study, outside end-user response counts. For feedback on a workflow result, use the outcome_feedback workflow primitive.
       - Custom route error handling must use err.error_code (and err.code) from the caught error object to branch on backend states. The generated moduleApi.js preserves structured error fields on thrown errors. Do not parse raw response text or HTTP status codes to infer error state.
       - Custom routes that launch LLM-backed or token-metered actions/workflows must detect INSUFFICIENT_TOKENS with isInsufficientTokensError(err), call insufficientTokensRecoveryPath(err), and navigate only when it returns a route. If it returns null, stay on the current page with inline administrator-contact guidance. Return without automatically retrying; never navigate to null.
-      - "Explicit user attempts use moduleAction with { upgradePrompt: true } as the fifth argument. Keep drafts and the current route intact when isEntitlementRequiredError(err) is true. ChatUI offers the matching plans. Never redirect or retry automatically."
+      - "Factory compiles moduleAction('module_id/action_id', input, options) against the approved HTTP inventory. Use literal options with signal and/or upgradePrompt. Only explicit user attempts use { upgradePrompt: true }. Keep drafts and the current route intact when isEntitlementRequiredError(err) is true. ChatUI offers the matching plans. Never redirect or retry automatically."
     planning_constraints:
       - *page_default
       - *journey_owner

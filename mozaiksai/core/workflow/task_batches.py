@@ -1680,6 +1680,12 @@ async def _run_one_task(
                     task_context=task_context, retained_ask_callers=retained_ask_callers,
                 )
                 # Check ownership on the same files that assembly and repair will write.
+                if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle" and not used_offer:
+                    from factory_app.workflows.AppGenerator.tools.page_module_bindings import (
+                        bind_custom_pages,
+                    )
+
+                    bind_custom_pages(output, task_context)
                 extract_files = extract_code_file_map_from_payload
                 if workflow_name == "AppGenerator" and task.get("task_type") in {"api_surface", "refinement_harness"}:
                     from factory_app.workflows.AppGenerator.tools.code_file_utils import (
