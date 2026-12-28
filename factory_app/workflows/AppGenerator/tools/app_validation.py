@@ -830,7 +830,7 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
 
         module_reports.append(module_report)
 
-    if page_actions:
+    if page_actions or any(path.startswith("ui/pages/custom/") for path in files):
         from factory_app.workflows.AppGenerator.tools.page_record_versions import check_record_calls
 
         failed_tests.extend(check_record_calls(files, page_actions, guarded=guarded_actions))

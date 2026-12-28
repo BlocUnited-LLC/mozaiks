@@ -92,19 +92,24 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
                         )
                         return
                     block += (
-                        "\nImport { RecordWorkflowAction, useRecordSelection } from '@mozaiks/chat-ui'. "
-                        "For page-owned selection replace useState(null) with this hook. Pass freshly authorized, "
-                        "complete saved rows. Preserve equivalent route-controlled selection. "
-                        "Drive list effects with stable query inputs and scalar keys. Keep the rows and selected "
-                        "objects they replace out of effect and loader dependencies."
-                        f"\nconst [selectedRecord, setSelectedRecord] = useRecordSelection(rows, {json.dumps(row_key)}, "
-                        f"{json.dumps(collection)});"
+                        "\nImport { RecordWorkflowAction } from '@mozaiks/chat-ui'. Pass complete, freshly authorized "
+                        "rows. Replace the rows array only on a completed list read. "
+                        "Drive list effects with stable query inputs, never the returned rows or selected objects."
+                        "\nFor editable records import { useRecordEditor } from '../../lib/recordEditor.js'. "
+                        "Factory supplies the file. Define emptyDraft with only editable field defaults."
+                        "\nconst { selectedRecord, setSelectedRecord, mode, draft, setDraft } = "
+                        f"useRecordEditor(rows, {json.dumps(row_key)}, {json.dumps(collection)}, emptyDraft);"
+                        "\nUse setSelectedRecord(savedRow) on selection/save, null for New. Use setDraft for edits. "
+                        "Render from mode ('create' or 'edit') and draft. Never duplicate mode or reset drafts in effects."
+                        "\nFor selection alone preserve route-controlled selection or import useRecordSelection "
+                        f"from '@mozaiks/chat-ui' and use useRecordSelection(rows, {json.dumps(row_key)}, {json.dumps(collection)})."
                         "\nRender this button with a product-specific label. Keep the literal key on the row, "
                         "never in fields or workflow inputs."
                         f"\n<RecordWorkflowAction workflow={json.dumps(name)} fields={{{json.dumps(binding['fields'])}}} "
                         f'record={{selectedRecord}} recordKeyField={json.dumps(row_key)} label="Review" />'
-                        "\nThese restore selection and answer on refresh without another launch. Never cache "
-                        "record contents or answers, or display the start receipt."
+                        "\nOn refresh, derive the visible editor and action from the restored selectedRecord. "
+                        "Keep the draft with its original version and preserve unsaved edits on list refresh. "
+                        "Never relaunch, cache contents or show the start receipt."
                     )
         for plan in workflow.get("result_write_plans", []):
             write = plan["result_write"]

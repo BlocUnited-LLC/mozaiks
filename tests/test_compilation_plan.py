@@ -113,7 +113,9 @@ _DOCKERIGNORE_PLAN_DIGEST = "4767bd8ff0e0e9a90a49a7a856cf8c3651ab02334e11d94554b
 # The service admin config adds one input gap. All 65 units retain their hashes.
 _ADMIN_CONFIG_PLAN_DIGEST = "bfbed03cfeef560a359c6714541c0b1be8398125741b2750c28fda5537e93110"
 # The module-relative base handler adds one inactive unit in this corpus.
-_GOLDEN_PLAN_DIGEST = "89be0716a427d89030fb0e7fb5c864cbf50d4b4ed164ac5918ffe287d002e5e7"
+_BASE_HANDLER_PLAN_DIGEST = "89be0716a427d89030fb0e7fb5c864cbf50d4b4ed164ac5918ffe287d002e5e7"
+# The optional editor has no declaration in this corpus. All 66 units are unchanged.
+_GOLDEN_PLAN_DIGEST = "a2b7d6d9d3c1399c7d18768c75e431df14daee35f377fc00d8b1c22d91c430fb"
 
 
 def _registry():
@@ -269,7 +271,7 @@ def test_dockerignore_row_adds_only_its_deployment_handoff_unit() -> None:
     from mozaiksai.core.semantics.compilation_plan import snapshot_layout_registry
 
     path = ".dockerignore"
-    current_registry = registry_without_families("services/admin_config.py", "backend/base_handler.py")
+    current_registry = registry_without_families("services/admin_config.py", "backend/base_handler.py", "ui/lib/recordEditor.js")
     previous_registry = registry_without_families(path, registry=current_registry)
     assert len(previous_registry.families) == 137
     assert len(current_registry.families) == 138
@@ -330,7 +332,7 @@ def test_dockerignore_row_adds_only_its_deployment_handoff_unit() -> None:
 
 def test_service_admin_config_adds_only_its_own_input_gap() -> None:
     path = "services/admin_config.py"
-    current = registry_without_families("backend/base_handler.py")
+    current = registry_without_families("backend/base_handler.py", "ui/lib/recordEditor.js")
     previous = registry_without_families(path, registry=current)
     assert len(previous.families) == 138
     assert len(current.families) == 139
@@ -345,7 +347,7 @@ def test_module_relative_base_handler_adds_only_an_inactive_unit() -> None:
     from mozaiksai.core.semantics.compilation_plan import snapshot_layout_registry
 
     path = "backend/base_handler.py"
-    registry = _registry()
+    registry = registry_without_families("ui/lib/recordEditor.js")
     prior = registry_without_families(path, registry=registry)
     assert len(prior.families) == 139
     assert len(registry.families) == 140
@@ -355,7 +357,7 @@ def test_module_relative_base_handler_adds_only_an_inactive_unit() -> None:
     previous = derive_compilation_plan(graph=graph, payloads=payloads, registry=prior)
     current = derive_compilation_plan(graph=graph, payloads=payloads, registry=registry)
     assert previous.plan_digest == _ADMIN_CONFIG_PLAN_DIGEST
-    assert current.plan_digest == _GOLDEN_PLAN_DIGEST
+    assert current.plan_digest == _BASE_HANDLER_PLAN_DIGEST
     assert current.gaps == previous.gaps
     retained = [unit for unit in current.units if unit.family_identity_digest != row.row_digest]
     assert len(retained) == 65
@@ -372,6 +374,19 @@ def test_module_relative_base_handler_adds_only_an_inactive_unit() -> None:
     restored["units"] = [unit.identity_payload for unit in retained]
     assert restored == previous.canonical_payload(include_digest=False)
     assert canonical_digest(restored) == _ADMIN_CONFIG_PLAN_DIGEST
+
+
+def test_optional_record_editor_adds_only_its_own_input_gap() -> None:
+    path = "ui/lib/recordEditor.js"
+    current = _registry()
+    previous = registry_without_families(path, registry=current)
+    assert len(previous.families) == 140
+    assert len(current.families) == 141
+    _assert_isolated_input_gap(
+        previous, current,
+        previous_digest=_BASE_HANDLER_PLAN_DIGEST, current_digest=_GOLDEN_PLAN_DIGEST,
+        path=path, family_kind="app_ui_record_editor", subject=None, unit_count=66,
+    )
 
 
 def test_base_handler_in_either_scope_still_requires_renderer_input() -> None:
