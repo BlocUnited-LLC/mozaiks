@@ -392,19 +392,29 @@ try {
   // Exercise the same permission that was denied while signed out. Compare
   // server-assigned identities in memory and keep them out of the evidence.
   stage('verify-second-session');
-  const second = await action('create_post', { body: 'Android sign-in after logout' });
+  const secondBody = `Android sign-in after logout — ${Date.now()}`;
+  const second = await action('create_post', { body: secondBody });
   assert.equal(second.status, 200);
   assert.equal(second.body.success, true);
   const secondId = second.body.post.post_id;
   assert.ok(secondId && secondId !== postId, 'Expected a new post after sign-in');
-  const removed = await action('delete_post', { post_id: secondId });
-  assert.equal(removed.status, 200);
-  assert.equal(removed.body.success, true);
-  assert.ok(result.post.author_id && second.body.post.author_id === result.post.author_id,
-    'Expected the same author after sign-in');
-  proof.checks.second_session_same_author = true;
-  proof.checks.second_session_create_status = second.status;
-  proof.checks.second_session_delete_status = removed.status;
+  try {
+    const saved = await action('get_post', { post_id: secondId });
+    assert.equal(saved.status, 200);
+    assert.ok(saved.body.post?.post_id === secondId && saved.body.post.body === secondBody,
+      'Expected to read back the new post after sign-in');
+    const author = result.post.author_id;
+    assert.ok(author && second.body.post.author_id === author && saved.body.post.author_id === author,
+      'Expected the same author after sign-in');
+    proof.checks.second_session_same_author = true;
+    proof.checks.second_session_create_status = second.status;
+    proof.checks.second_session_read_status = saved.status;
+  } finally {
+    const removed = await action('delete_post', { post_id: secondId });
+    assert.equal(removed.status, 200);
+    assert.equal(removed.body.success, true);
+    proof.checks.second_session_delete_status = removed.status;
+  }
   proof.status = 'passed';
   stage('complete');
 } catch (error) {
