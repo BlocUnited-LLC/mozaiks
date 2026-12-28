@@ -2,6 +2,7 @@
 
 import io
 import json
+import secrets
 import sys
 from urllib.parse import urlencode
 
@@ -79,11 +80,13 @@ def test_cli_rejects_unknown_issuer_and_duplicate_account_before_docker(
     evidence = tmp_path / "report"
     monkeypatch.setattr(sys, "argv", ["browser", "--sandbox-id", SANDBOX,
                                     "--issuer", issuer, "--evidence-dir", str(evidence)])
-    accounts = {"member": {"username": "same", "password": "redaction-control"},
-                "coordinator": {"username": other, "password": "redaction-control"}}
+    sentinel = secrets.token_hex(16)
+    accounts = {"member": {"username": "same", "password": sentinel},
+                "coordinator": {"username": other, "password": sentinel}}
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(accounts)))
     assert browser.main() == 1
     output = capsys.readouterr()
     assert not output.out and output.err == "Lending browser qualification failed\n"
     assert not evidence.exists()
-    assert "redaction-control" not in repr(browser.Login(**accounts["member"]))
+    for account in accounts.values():
+        assert sentinel not in repr(browser.Login(**account))
