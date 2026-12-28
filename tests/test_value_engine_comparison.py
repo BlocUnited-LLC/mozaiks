@@ -93,6 +93,8 @@ def test_basic_guidance_is_projected_once_per_role(monkeypatch, workflow, name, 
 async def test_comparison_survives_draft_owner_review_and_saved_manifest_reload(review, basis):
     _, example = _prompt_and_example()
     comparison = {**example["comparison"], "basis": basis}
+    if basis == "app_context":
+        review.context["existing_experience_summary"] = comparison["current_approach"]
     review.context["structured_output"] = {**example, "comparison": comparison}
     assert (await manifest.save_value_manifest(review.context))["outcome"] == "approved"
     record = review.store.save_concept.await_args.kwargs["concept_record"]
