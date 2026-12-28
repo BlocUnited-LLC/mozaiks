@@ -236,6 +236,12 @@ Browser source remains intact. The build creates a temporary app view with the
 native browser adapter, which delegates OAuth and PKCE to the shared auth
 implementation. Android opens the system browser and returns to the callback
 derived from the package identifier and the app's canonical callback route.
+During listener registration, Android can replay a prior sign-out on that same
+URI. Before requesting the browser, the transport ignores a callback with a
+single nonempty state belonging to another attempt. A matching early callback
+can still complete without opening a second tab. Once the browser is requested,
+state mismatches still reach the shared validator and fail the attempt.
+
 The native transport requests closure of the Android browser controller after
 each callback or cancelled attempt before permitting another sign-in. The pinned
 Browser plugin resolves that call when it dispatches the close intent; Android
