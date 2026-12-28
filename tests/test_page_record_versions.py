@@ -93,6 +93,20 @@ def test_page_save_rejects_missing_draft_version_before_persistence(tmp_path, mo
     assert not (tmp_path / page["path"]).exists()
 
 
+def test_version_check_uses_the_import_and_target_visible_at_each_call():
+    source = """
+        import {moduleAction as send} from '../../lib/moduleApi.js';
+        const moduleId = 'notes';
+        function local(send) { send(moduleId, 'approve', {note_id}); }
+        function other() { const moduleId = 'media'; send(moduleId, 'approve', {note_id}); }
+        const approve = () => send(moduleId, 'approve', {note_id});
+    """
+    modules = {"notes": {"approve": {}}, "media": {"approve": {}}}
+    errors = check_record_calls({PAGE: source}, modules, guarded={("notes", "approve")})
+    assert [error["test"] for error in errors] == ["page_record_version"]
+    assert f"{PAGE}:6 notes.approve" in errors[0]["error"]
+
+
 def test_unrelated_module_same_action_and_custom_payload_remain_valid():
     source = """
         moduleAction('other', 'approve', {note_id});

@@ -93,7 +93,8 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
                         return
                     block += (
                         "\nImport { RecordWorkflowAction } from '@mozaiks/chat-ui'. Pass complete, freshly authorized "
-                        "rows. Drive list effects with stable query inputs, never the returned rows or selected objects."
+                        "rows. Replace the rows array only on a completed list read. "
+                        "Drive list effects with stable query inputs, never the returned rows or selected objects."
                         "\nFor editable records import { useRecordEditor } from '../../lib/recordEditor.js'. "
                         "Factory supplies the file. Define emptyDraft with only editable field defaults."
                         "\nconst { selectedRecord, setSelectedRecord, mode, draft, setDraft } = "

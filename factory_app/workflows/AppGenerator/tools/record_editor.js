@@ -7,7 +7,7 @@ function editableFields(row, defaults) {
 }
 
 export function useRecordEditor(rows, recordKeyField, collection, emptyDraft) {
-  const [row, select] = useRecordSelection(rows, recordKeyField, collection);
+  const [row, select] = useRecordSelection(rows, recordKeyField, collection, { followList: true });
   const [edit, setEdit] = useState(null);
 
   // The selection callback is scoped to the current viewer, app, route and collection.

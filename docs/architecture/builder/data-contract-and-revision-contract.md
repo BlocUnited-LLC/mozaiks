@@ -464,6 +464,11 @@ checks the pair against the same module inventory as declarative pages and
 emits `moduleAction("notes", "approve", draft, {}, {upgradePrompt: true})`.
 The compact form is authoring syntax only. The typed page and assembled
 source contain the same executable call. Unchanged pages are carried forward.
+Only literal pairs on the imported function qualify. A local parameter or
+loop variable with the same name keeps its own behavior. An interpolated
+pair such as `notes/${action}` requires correction. For dynamic calls pass
+separate module and action arguments. In mixed tasks the correction includes
+both custom call failures and declarative page errors.
 
 For scoped requests use `moduleAction(moduleId, actionId, input, scope, options)`.
 Only `tenant_id` and `workspace_id` belong in scope. An unscoped literal
@@ -484,7 +489,10 @@ const { selectedRecord, setSelectedRecord, mode, draft, setDraft } =
 ```
 
 Call `setSelectedRecord(savedRow)` on selection or a successful write and
-`setSelectedRecord(null)` on New. The first change via `setDraft` pins the
+`setSelectedRecord(null)` on New. Keep the same rows array while a list request
+is pending. The editor opts into `useRecordSelection` with `followList: true`.
+A replacement list updates a clean editor from the one matching authorized
+row and clears a missing or ambiguous selection. The first change via `setDraft` pins the
 displayed row and version with the unsaved input. Render the editor from
 `mode` and pass the saved row to `RecordWorkflowAction`. A selection-only
 page can use `useRecordSelection` or an equivalent route-controlled selection.

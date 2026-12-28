@@ -80,12 +80,55 @@ def test_cannot_invent_or_ambiguously_scope_a_binding(args):
         bind_module_actions(PAGE, IMPORT + f"moduleAction({args})", ACTIONS)
 
 
-def test_missing_or_shadowed_import_cannot_leak_compact_form_to_runtime():
+def test_missing_import_cannot_leak_compact_form_to_runtime():
     source = "moduleAction('notes/read', input)"
-    for prefix in ("", IMPORT + "function other(moduleAction) {};\n"):
-        with pytest.raises(ValueError, match="direct named"):
-            bind_module_actions(PAGE, prefix + source, ACTIONS)
+    with pytest.raises(ValueError, match="direct named"):
+        bind_module_actions(PAGE, source, ACTIONS)
     assert check_record_calls({PAGE: source}, {})[0]["test"] == "page_module_binding"
+
+
+@pytest.mark.parametrize("local", [
+    "function unrelated(send) { CALL }",
+    "for (const send of handlers) CALL",
+    "for (let {send} of handlers) { CALL }",
+    "for (const send in handlers) CALL",
+    "handlers.map(send => CALL)",
+    "const fn = function send() { CALL }",
+    "try {} catch (send) { CALL }",
+    "{ const send = other; CALL }",
+    "function local() { if (ok) { var send = other; } CALL }",
+])
+def test_each_call_resolves_its_own_import_or_local_callback(local):
+    prefix = IMPORT.replace("moduleAction", "moduleAction as send")
+    prefix += local.replace("CALL", "send('notes/read', draft)") + "\n"
+    source = prefix + "const load = () => send('notes/read', input)"
+    expected = prefix + 'const load = () => send("notes", "read", input)'
+    assert bind_module_actions(PAGE, source, ACTIONS) == expected
+    assert not check_record_calls({PAGE: expected}, ACTIONS)
+    for target in ("private", "unknown"):
+        invalid = prefix + f"const load = () => send('notes', '{target}', {{}})"
+        with pytest.raises(ValueError, match="approved HTTP"):
+            bind_module_actions(PAGE, invalid, ACTIONS)
+        assert [e["test"] for e in check_record_calls({PAGE: invalid}, ACTIONS)] == ["page_module_binding"]
+
+
+@pytest.mark.parametrize("target", [
+    "`notes/${editing ? 'approve' : 'read'}`", "`${module}/${action}`", "'notes/' + action",
+    "editing ? 'notes/approve' : 'notes/read'", "(`notes/${action}` as const)",
+])
+def test_dynamic_compact_references_fail_admission_and_final_validation(target):
+    path = PAGE.replace(".jsx", ".tsx")
+    for call in (f"moduleAction({target}, draft)", f"const ref = {target}; moduleAction(ref, draft)"):
+        source = IMPORT + call
+        with pytest.raises(ValueError, match="literal"):
+            bind_module_actions(path, source, ACTIONS)
+        assert [e["test"] for e in check_record_calls({path: source}, ACTIONS)] == ["page_module_binding"]
+
+
+def test_dynamic_canonical_arguments_may_contain_unrelated_separators():
+    canonical = IMPORT + "moduleAction(lookup('/notes') ? `notes_${suffix}` : other, actionId, payload)"
+    assert bind_module_actions(PAGE, canonical, ACTIONS) == canonical
+    assert not check_record_calls({PAGE: canonical}, ACTIONS)
 
 
 @pytest.mark.parametrize("declaration", [
@@ -102,11 +145,12 @@ def test_destructured_or_typed_locals_keep_custom_argument_positions(declaration
     assert bind_module_actions(path, source, ACTIONS) == source
 
 
-def test_variable_and_ambiguous_targets_are_never_treated_as_literal_contracts():
-    for declaration in ("let target = 'notes'; target = choose();",
-                        "const target = 'notes'; function local({target}) {}"):
-        source = IMPORT + declaration + "moduleAction(target, 'read', data, {signal});"
-        assert bind_module_actions(PAGE, source, ACTIONS) == source
+def test_only_a_visible_constant_can_supply_a_literal_target():
+    call = "moduleAction(target, 'read', data, {signal});"
+    prefix = IMPORT + "const target = 'notes'; function local({target}) {" + call + "}"
+    assert bind_module_actions(PAGE, prefix + call, ACTIONS) == prefix + call.replace("{signal}", "{}, {signal}")
+    mutable = IMPORT + "let target = 'notes'; target = choose();" + call
+    assert bind_module_actions(PAGE, mutable, ACTIONS) == mutable
 
 
 def test_alias_and_windows_path_produce_the_same_checked_binding():
@@ -118,8 +162,9 @@ def test_alias_and_windows_path_produce_the_same_checked_binding():
     assert not check_record_calls({PAGE: emitted}, ACTIONS)
     for revised in ({}, {"notes": {"read": {"api_surface": "admin_internal"}}}):
         assert check_record_calls({PAGE: emitted}, revised)[0]["test"] == "page_module_binding"
-    with pytest.raises(ValueError, match="literal"):
-        bind_module_actions(PAGE, IMPORT + "const REF = 'notes/read'; moduleAction(REF, input);", ACTIONS)
+    for ref in ("REF", "(REF)"):
+        with pytest.raises(ValueError, match="literal"):
+            bind_module_actions(PAGE, IMPORT + f"const REF = 'notes/read'; moduleAction({ref}, input);", ACTIONS)
 
 
 def test_admitted_page_readback_is_preserved_and_changed_page_checks_version():
@@ -181,31 +226,30 @@ def test_assembly_owns_the_imported_editor_without_adding_it_to_unrelated_pages(
         assemble({**base, EDITOR_PATH: "export const useRecordEditor = () => null"})
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("reviewed", [False, True])
-async def test_initial_worker_admits_bound_typed_output_and_replays_exact_file(monkeypatch, reviewed):
+def _page_worker(monkeypatch, reviewed, *, mixed=False):
     from mozaiksai.core.workflow.outputs.structured import get_structured_outputs_for_workflow
     from tests.test_appgenerator_task_scope import PAGE as WORKER
-    from tests.test_appgenerator_task_scope import ROOT, _agent, _task
+    from tests.test_appgenerator_task_scope import ROOT, _agent, _page_assignment
+    from tests.test_appschema_scoped_manifest import _page
 
     monkeypatch.setenv("MOZAIKS_WORKFLOWS_PATH", str(ROOT))
     bundle = _custom_route_bundle()
     page = bundle["page_files"][0]
     page["path"] = "ui/pages/custom/deal_room.jsx"
     page["content"] = IMPORT + page["content"] + "\nconst read = () => moduleAction('notes/list_notes', {});"
-    task = _task(WORKER, "page_bundle", [page["path"], "ui/route_manifest.json", "ui/index.js"])
-    plan = {"pages": [{"name": "Deal Room", "route": "/deal-room", "ui_surface": "custom_react_page"}],
-            "build_tasks": [task["current_build_task"]]}
+    task, ctx = _page_assignment(custom=True, extra=["ui/pages/customers.yaml"] if mixed else [])
+    plan = ctx["app_build_plan"]
+    if mixed:
+        plan["pages"].append({"name": "Customers", "route": "/customers", "ui_surface": "declarative_page"})
     model = get_structured_outputs_for_workflow("AppGenerator")[WORKER]
-    payload = model.model_validate({"agent_message": "Done", "pages": [], "custom_route_bundle": bundle})
+    payload = model.model_validate({"agent_message": "Done", "pages": [_page()] if mixed else [], "custom_route_bundle": bundle})
     roster = yaml.safe_load((ROOT / "AppGenerator/agents.yaml").read_text(encoding="utf-8"))
     agent = _agent(next(row["prompt_sections"] for row in roster["agents"] if row["name"] == WORKER))
     reply = payload.model_dump(mode="json")
-    if reviewed:
+    if reviewed and not mixed:
         reply.pop("pages")
-    agent.ask = AsyncMock(return_value=SimpleNamespace(body=json.dumps(reply)))
     batch = task_batches.load_task_batches_config("AppGenerator", workflows_root=ROOT).batches[0]
-    result = await task_batches._run_one_task(
+    return agent, reply, dict(
         workflow_name="AppGenerator", batch=batch, task=task, all_task_items=[task],
         base_context={"app_build_plan": plan, "build_mode": "initial", "app_plan_ready": reviewed,
                       "generated_files": {MANIFEST: _files("")[MANIFEST]}},
@@ -213,6 +257,15 @@ async def test_initial_worker_admits_bound_typed_output_and_replays_exact_file(m
         user_id="owner", semaphore=asyncio.Semaphore(1), fresh_agents_per_task=False,
         agents_factory=None, context_authority_policy=None,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reviewed", [False, True])
+async def test_initial_worker_admits_bound_typed_output_and_replays_exact_file(monkeypatch, reviewed):
+    agent, reply, args = _page_worker(monkeypatch, reviewed)
+    page = reply["custom_route_bundle"]["page_files"][0]
+    agent.ask = AsyncMock(return_value=SimpleNamespace(body=json.dumps(reply)))
+    result = await task_batches._run_one_task(**args)
     assert agent.ask.await_count == 1
     if reviewed:
         assert "pages" not in agent.ask.await_args.kwargs["response_schema"].model_fields
@@ -221,3 +274,26 @@ async def test_initial_worker_admits_bound_typed_output_and_replays_exact_file(m
     assert 'moduleAction("notes", "list_notes", {})' in typed
     assert extract_code_file_map_from_payload(json.loads(json.dumps(result)))[page["path"]] == typed
     assert {entry["filename"]: entry["content"] for entry in result["code_files"]}[page["path"]] == typed
+
+
+@pytest.mark.asyncio
+async def test_mixed_page_worker_gets_both_defects_in_one_correction(monkeypatch):
+    agent, reply, args = _page_worker(monkeypatch, True, mixed=True)
+    invalid = deepcopy(reply)
+    page = invalid["custom_route_bundle"]["page_files"][0]
+    page["content"] = page["content"].replace("notes/list_notes", "notes/missing")
+    invalid["pages"][0]["route"] = "/wrong/customers"
+    agent.ask = AsyncMock(side_effect=[SimpleNamespace(body=json.dumps(data)) for data in (invalid, reply)])
+
+    with pytest.raises(task_batches._TaskRejected) as rejected:
+        await task_batches._run_one_task(**args)
+    failure = rejected.value.evidence
+    assert failure["recoverable"] and failure["attempts"] == 1
+    result = await task_batches._run_one_task(**args, prior_failure=failure, recovery_episode=True)
+    assert agent.ask.await_count == 2
+    message = agent.ask.await_args.args[0].split("[REJECTED TASK OUTPUT]")[0]
+    assert "notes/missing is not an approved HTTP action" in message
+    assert "ui/pages/customers.yaml" in message and "route must preserve approved" in message
+    files = extract_code_file_map_from_payload(result)
+    assert yaml.safe_load(files["ui/pages/customers.yaml"])["route"] == "/customers"
+    assert 'moduleAction("notes", "list_notes", {})' in files[page["path"]]

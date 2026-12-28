@@ -82,10 +82,15 @@ def _required_item_id(call) -> str | None:
     return None
 
 
+def _expression(node):
+    while node and node.type in {"parenthesized_expression", "as_expression", "satisfies_expression"}:
+        node = next((child for child in node.named_children if child.type != "comment"), None)
+    return node
+
+
 def _invalid_scope_key(scope) -> str | None:
     """Match moduleApi.js for explicit keys. Only the runtime can inspect dynamic values."""
-    while scope and scope.type in {"parenthesized_expression", "as_expression", "satisfies_expression"}:
-        scope = next((child for child in scope.named_children if child.type != "comment"), None)
+    scope = _expression(scope)
     if not scope or scope.type != "object":
         return None
     for field in scope.named_children:
@@ -126,7 +131,7 @@ def helper_imports(node, filename: bytes, member: bytes):
 
 def _binding_names(node):
     """Walk JS/TS binding patterns without mistaking keys, types or defaults for names."""
-    if node.type in {"identifier", "shorthand_property_identifier_pattern"}:
+    if node.type in {"identifier", "type_identifier", "shorthand_property_identifier_pattern"}:
         yield node.text
     elif node.type in {"array_pattern", "object_pattern", "formal_parameters", "rest_pattern"}:
         for item in node.named_children:
@@ -137,8 +142,6 @@ def _binding_names(node):
 
 
 def _literal_target(node):
-    while node and node.type in {"parenthesized_expression", "as_expression", "satisfies_expression"}:
-        node = next((child for child in node.named_children if child.type != "comment"), None)
     if not node:
         return None
     if node.type == "string" or (node.type == "template_string" and not any(
@@ -148,46 +151,102 @@ def _literal_target(node):
     return None
 
 
+def _compact_target(node) -> bool:
+    """Recognize a pair separator in the result, never inside a call or condition."""
+    node = _expression(node)
+    if not node:
+        return False
+    if node.type in {"template_string", "string"}:
+        return any(c.type == "string_fragment" and b"/" in c.text for c in node.named_children)
+    if node.type == "binary_expression" and node.child_by_field_name("operator").text == b"+":
+        return any(_compact_target(node.child_by_field_name(field)) for field in ("left", "right"))
+    if node.type == "ternary_expression":
+        return any(_compact_target(node.child_by_field_name(field)) for field in ("consequence", "alternative"))
+    return False
+
+
+_FUNCTION_SCOPES = {
+    "program", "function_declaration", "function_expression", "arrow_function", "method_definition",
+    "generator_function", "generator_function_declaration", "class_static_block",
+}
+_LEXICAL_SCOPES = _FUNCTION_SCOPES | {"statement_block", "for_statement", "for_in_statement", "switch_body"}
+
+
+def _local_bindings(node):
+    """Index declarations at their owning scope, including hoisted var and loop bindings."""
+    scope = node
+    owners = None
+    value = None
+    if node.type == "formal_parameters":
+        pattern = node
+        scope = node.parent
+    elif node.type in {"arrow_function", "catch_clause"}:
+        pattern = node.child_by_field_name("parameter")
+    elif node.type == "for_in_statement":
+        pattern = node.child_by_field_name("left")
+        kind = node.child_by_field_name("kind")
+        if not kind:
+            return
+        if kind.text == b"var":
+            owners = _FUNCTION_SCOPES
+    else:
+        pattern = node.child_by_field_name("name")
+        if node.type.endswith("_declaration") or node.type == "variable_declarator":
+            owners = _FUNCTION_SCOPES if node.parent.type == "variable_declaration" else _LEXICAL_SCOPES
+            scope = node.parent
+        if (node.type == "variable_declarator" and pattern and pattern.type == "identifier"
+                and node.parent.child(0).text == b"const"):
+            value = node.child_by_field_name("value")
+    while owners and scope and scope.type not in owners:
+        scope = scope.parent
+    if pattern and scope:
+        for name in _binding_names(pattern):
+            yield (scope, name), value
+
+
 def module_calls(path: str, source: str):
     """Share literal resolution between admission and the final assembled-file check."""
     imports: set[bytes] = set()
-    literals: dict[bytes, str | None] = {}
+    bindings = {}
     calls = []
     for node in jsx_nodes(source, tsx=path.endswith((".ts", ".tsx")), kinds=(
         "import_statement", "variable_declarator", "call_expression", "formal_parameters",
         "function_declaration", "arrow_function", "catch_clause", "function_expression",
-        "class_declaration", "generator_function_declaration",
+        "class_declaration", "generator_function_declaration", "generator_function", "class", "for_in_statement",
     )):
         if node.type == "import_statement":
             imports.update(helper_imports(node, b"moduleApi.js", b"moduleAction"))
         elif node.type == "call_expression":
             calls.append(node)
         else:
-            pattern = (node if node.type == "formal_parameters" else
-                       node.child_by_field_name("parameter") or node.child_by_field_name("name"))
-            if not pattern:
-                continue
-            value = node.child_by_field_name("value")
-            constant = None
-            if (node.type == "variable_declarator" and pattern.type == "identifier" and value
-                    and node.parent.type == "lexical_declaration"
-                    and node.parent.child(0).text == b"const"):
-                constant = _literal_target(value)
-            for name in _binding_names(pattern):
-                # A second binding anywhere makes a file-wide static substitution unsafe.
-                literals[name] = constant if name not in literals else None
+            bindings.update(_local_bindings(node))
 
-    def literal(node):
-        return literals.get(node.text) if node.type == "identifier" else _literal_target(node)
+    def resolve(node):
+        node = _expression(node)
+        if node and node.type == "identifier":
+            scope = node.parent
+            while scope:
+                key = scope, node.text
+                if key in bindings:
+                    return _expression(bindings[key])
+                scope = scope.parent
+        return node
 
     for call in calls:
-        callee = call.child_by_field_name("function")
-        if not callee or (callee.text != b"moduleAction" and callee.text not in imports):
+        callee = _expression(call.child_by_field_name("function"))
+        if (not callee or (callee.text != b"moduleAction" and callee.text not in imports)
+                or resolve(callee) != callee):
             continue
         args = [arg for arg in call.child_by_field_name("arguments").named_children if arg.type != "comment"]
         if args:
-            yield (call, args, callee.text in imports and callee.text not in literals, literal(args[0]),
-                   literal(args[1]) if len(args) >= 2 else None)
+            target = resolve(args[0])
+            module = _literal_target(target)
+            action = _literal_target(resolve(args[1])) if len(args) >= 2 else None
+            compact = "/" in module if module is not None else _compact_target(target)
+            # A referenced const can identify an uncompiled pair, but only a literal may be rewritten.
+            if compact and target != _expression(args[0]):
+                module = None
+            yield call, args, callee.text in imports, module, action, compact
 
 
 def check_record_calls(
@@ -200,8 +259,8 @@ def check_record_calls(
     for path, source in sorted(files.items()):
         if not path.startswith("ui/pages/custom/") or "moduleAction" not in source:
             continue
-        for call, args, imported, module, action in module_calls(path, source):
-            if module and "/" in module:
+        for call, args, imported, module, action, compact in module_calls(path, source):
+            if compact:
                 failures.append({
                     "test": "page_module_binding", "path": path,
                     "error": f"{path}:{call.start_point[0]+1} contains an uncompiled module/action reference.",

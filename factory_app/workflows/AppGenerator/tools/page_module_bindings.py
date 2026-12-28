@@ -49,18 +49,16 @@ def bind_module_actions(path: str, source: str, modules: ModuleActionIndex) -> s
     if "moduleAction" not in source:
         return source
     edits: list[tuple[int, int, bytes]] = []
-    for call, args, imported, target, action in module_calls(path, source):
-        if not target:
-            continue
-        if "/" in target:
-            if not imported or args[0].type == "identifier":
+    for call, args, imported, target, action, compact in module_calls(path, source):
+        if compact:
+            if not imported or not target:
                 raise ValueError(f"{path}: use the direct named moduleAction import and a literal module/action reference.")
             module, _, action = target.partition("/")
             if (len(args) not in (2, 3) or any(arg.type == "spread_element" for arg in args)
                     or len(args) == 3 and not _options_only(args[2])):
                 raise ValueError(f"{path}: use moduleAction('module/action', input[, {{signal, upgradePrompt}}]).")
             args_offset = 1
-        elif imported and action:
+        elif imported and target and action:
             module = target
             args_offset = 2
         else:

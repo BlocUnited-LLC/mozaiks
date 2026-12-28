@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { authFetch } from '../../adapters/api';
 import { useChatUI } from '../../context/ChatUIContext';
 import { Button } from '../../ui/primitives/Button';
@@ -32,6 +32,13 @@ function sameRecord(a, b) {
   return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameRecord(a[key], b[key]));
 }
 
+function reconcileChoice(choice, rows, field) {
+  const id = savedKey(choice.row, field);
+  const matches = id === null ? null : rows?.filter(row => savedKey(row, field) === id);
+  const fresh = matches?.length === 1 ? matches[0] : null;
+  return sameRecord(fresh, choice.row) ? choice : { ...choice, row: fresh };
+}
+
 // Consume the refresh marker once per document, including when the record
 // disappeared or the next navigation was to a different page.
 const OPEN_ANSWER = 'mozaiks:open-answer';
@@ -48,7 +55,7 @@ let pendingAnswer = takeOpenAnswer();
 
 // Only reselect a row returned by this page's authorized list. Neither the
 // record nor its primary key is a storage value or an input to a new request.
-export function useRecordSelection(rows, recordKeyField, collection) {
+export function useRecordSelection(rows, recordKeyField, collection, { followList = false } = {}) {
   const { appId, userId, loading } = useRecordIdentity();
   const scope = !loading && appId && collection && recordKeyField
     ? JSON.stringify([appId, userId, location.pathname, collection, recordKeyField]) : null;
@@ -60,13 +67,17 @@ export function useRecordSelection(rows, recordKeyField, collection) {
   // Reconcile auto-restored details on subsequent list reads. Keep the same
   // object on identical JSON responses so a selection-dependent load settles.
   if (current?.restored && current.row) {
-    const id = savedKey(current.row, recordKeyField);
-    const matches = rows?.filter(row => savedKey(row, recordKeyField) === id);
-    const fresh = matches?.length === 1 ? matches[0] : null;
-    if (!sameRecord(fresh, current.row)) {
-      setChoice({ scope, row: fresh, restored: true });
-    }
+    const fresh = reconcileChoice(current, rows, recordKeyField);
+    if (fresh !== current) setChoice(fresh);
   }
+
+  // An editor can select a write response before the next authorized read.
+  // Reconcile on list replacement, keeping that response until the read arrives.
+  useLayoutEffect(() => {
+    if (!followList) return;
+    setChoice(last => last?.scope === scope && last.row && !last.restored
+      ? reconcileChoice(last, rows, recordKeyField) : last);
+  }, [followList, scope, rows, recordKeyField]);
 
   const select = useCallback(next => {
     // A page effect can default to rows[0] in the same commit that starts
