@@ -108,6 +108,94 @@ def test_reviewed_custom_plan_dispatch_uses_compact_schema(registry, sections, m
     )
     scope = app_worker_scope(_agent(sections[PAGE]), PAGE, registry[PAGE], task, ctx)
     assert scope is not None and scope.omitted_list == "pages"
+    assert scope.response_model.model_fields["journeys"].annotation is type(None)
+    assert scope.response_model.model_fields["manifest"].annotation == registry[PAGE].model_fields["manifest"].annotation
+
+
+def _registered_pages(*, custom=True, extra=(), foreign=()):
+    task, ctx = _page_assignment(custom=custom, extra=extra)
+    plan = ctx["app_build_plan"]
+    if foreign:
+        plan["pages"].append({"name": "Directory", "route": "/directory", "ui_surface": "declarative_page"})
+        plan["build_tasks"].append({
+            **task["current_build_task"], "task_id": "directory", "owned_paths": ["ui/pages/directory.yaml", *foreign],
+        })
+    ctx["app_task_batch_items"] = [batch_item_for_plan_task(deepcopy(row)) for row in plan["build_tasks"]]
+    return task, ctx
+
+
+@pytest.mark.parametrize("custom", [True, False])
+def test_page_schema_follows_optional_permissions_without_changing_file_ownership(registry, sections, custom):
+    from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import (
+        _build_file_contracts_body,
+    )
+
+    task, ctx = _registered_pages(custom=custom, extra=["brand/theme_config.json"], foreign=["config/shell.json"])
+    before = deepcopy(ctx)
+    agent = _agent(sections[PAGE])
+    canonical = registry[PAGE]
+    scope = app_worker_scope(agent, PAGE, canonical, task, ctx)
+    agent.name, agent.context_variables, agent.worker_scope = PAGE, ctx, scope
+    contract = {"task_contracts": {"page_bundle": {"optional_outputs": [
+        "brand/theme_config.json", "config/asset_manifest.json", "config/shell.json", "config/journeys.json",
+        "provenance.yaml", "app.json",
+    ]}}}
+    original = deepcopy(contract)
+    instructions = _build_file_contracts_body(agent, contract)
+    assert ctx == before and contract == original
+    assert "brand/theme_config.json" in instructions and "config/asset_manifest.json" in instructions
+    assert "config/shell.json" not in instructions and "config/journeys.json" not in instructions
+    model = scope.response_model
+    native = get_provider_response_model(model)
+    prompted = response_schema_to_ag2(model, {"structured_output_mode": "prompted"})
+    for schema in (TypeAdapter(native).json_schema(), json.loads(prompted.system_prompt.split("```json\n")[1].split("\n```")[0])):
+        assert ("pages" in schema["properties"]) != custom
+        assert {"AppJourneySpec", "AppManifest", "AppShellConfigPatch"}.isdisjoint(schema["$defs"])
+        assert {"AppThemeConfigPatch", "AppAssetManifest"} <= schema["$defs"].keys()
+        for name in ("journeys", "manifest", "shell_config"):
+            assert schema["properties"][name]["type"] == "null" and name in schema["required"]
+    payload = _custom_output(canonical) if custom else canonical.model_validate({
+        "agent_message": "Drafted.", "pages": [],
+    }).model_dump(mode="json")
+    if custom:
+        payload.pop("pages")
+    payload.update(theme_config_patch={"identity": {"tagline": "Portraits at dusk"}},
+                   asset_manifest={"version": "1", "assets": []})
+    accepted = model.model_validate(payload).model_dump(mode="json")
+    assert accepted["theme_config_patch"]["identity"]["tagline"] == "Portraits at dusk"
+    assert accepted["asset_manifest"]["assets"] == []
+    for cls in (native, model):
+        with pytest.raises(ValidationError, match="shell_config"):
+            cls.model_validate({**accepted, "shell_config": {}})
+    assert canonical.model_fields["shell_config"].annotation is not type(None)
+
+
+def test_registered_declarative_bundle_preserves_owned_manifest_journeys_and_free_companions(registry, sections):
+    task, ctx = _registered_pages(custom=False, extra=["app.json", "config/journeys.json", "ui/pages/gallery.yaml"])
+    ctx["app_build_plan"]["pages"].append({"name": "Gallery", "route": "/gallery", "ui_surface": "declarative_page"})
+    canonical = registry[PAGE]
+    scope = app_worker_scope(_agent(sections[PAGE]), PAGE, canonical, task, ctx)
+    assert scope.response_model.model_fields["custom_route_bundle"].annotation is type(None)
+    for key in ("manifest", "journeys", "pages", "theme_config_patch", "shell_config", "asset_manifest"):
+        assert scope.response_model.model_fields[key].annotation == canonical.model_fields[key].annotation
+    assert "My App helps operators" in scope.system_message
+    ctx["app_build_plan"]["pages"][1]["ui_surface"] = "custom_react_page"
+    assert app_worker_scope(_agent(sections[PAGE]), PAGE, canonical, task, ctx) is None
+
+
+def test_unverified_dispatch_never_restricts_optional_companions(registry, sections):
+    task, ctx = _registered_pages(foreign=["config/shell.json"])
+    canonical = registry[PAGE]
+    for change in (
+        {"app_task_batch_items": []},
+        {"app_task_batch_items": [task]},
+        {"app_task_batch_items": [task, {**ctx["app_task_batch_items"][1], "depends_on": [None, "bad"]}]},
+        {"app_task_batch_results": {"_meta": {"task_inventory_digest": "stale"}}},
+        {"app_task_batch_items": [{**task, "initial_message": "different"}, ctx["app_task_batch_items"][1]]},
+    ):
+        scope = app_worker_scope(_agent(sections[PAGE]), PAGE, canonical, task, {**ctx, **change})
+        for key in ("manifest", "journeys", "theme_config_patch", "shell_config", "asset_manifest"):
+            assert scope.response_model.model_fields[key].annotation == canonical.model_fields[key].annotation
 
 
 def test_custom_scope_removes_only_declarative_output_and_preserves_design(registry, sections):
@@ -216,7 +304,8 @@ async def test_custom_projection_corrects_and_reopens_canonical_evidence_without
     batch = task_batches.load_task_batches_config("AppGenerator", workflows_root=ROOT).batches[0]
     args = dict(
         workflow_name="AppGenerator", batch=batch, task=task, all_task_items=items,
-        base_context={"app_build_plan": ctx["app_build_plan"], "build_mode": "initial", "app_plan_ready": True,
+        base_context={"app_build_plan": ctx["app_build_plan"], "app_task_batch_items": items,
+                      "build_mode": "initial", "app_plan_ready": True,
                       "build_timestamp": "2026-12-20T00:00:00Z"},
         completed_task_outputs={}, current_batch_outputs={}, agents={PAGE: agent}, chat_id="scope", app_id="scope",
         user_id="owner", semaphore=asyncio.Semaphore(1), fresh_agents_per_task=False,
@@ -225,6 +314,7 @@ async def test_custom_projection_corrects_and_reopens_canonical_evidence_without
     admitted = await task_batches._run_one_task(**args)
     assert agent.ask.await_count == twin.ask.await_count == 1
     assert agent.ask.await_args.kwargs["response_schema"] is twin.ask.await_args.kwargs["response_schema"]
+    assert agent.ask.await_args.kwargs["response_schema"].model_fields["journeys"].annotation is type(None)
     assert admitted["_ag2_task_lifecycle"]["events"][-1]["result"] == original
     expected = extract_code_file_map_from_payload(original, build_timestamp=args["base_context"]["build_timestamp"])
     assert {f["filename"]: f["content"] for f in admitted["code_files"]} == expected
@@ -476,7 +566,13 @@ def test_reload_retires_worker_wire_models_without_evicting_other_workflows(monk
         second = app_worker_scope(agent, CONFIG, canonical, task, {"task_run_mode": True})
         assert first.response_model is second.response_model
         get_provider_response_model(first.response_model)
+        page = get_structured_outputs_for_workflow("AppGenerator")[PAGE]
+        combined = structured.task_response_model(page, omit_list="pages", required_nulls=("journeys",))
+        wire = get_provider_response_model(combined)
+        assert "pages" not in wire.model_fields and wire.model_fields["journeys"].annotation is type(None)
         structured.invalidate_workflow_structured_outputs("appgenerator")
+        assert page not in structured._task_response_models
+        assert combined not in structured._provider_response_model_cache
         assert canonical not in structured._task_response_models
         assert first.response_model not in structured._provider_response_model_cache
         assert get_provider_response_model(other) is other_wire

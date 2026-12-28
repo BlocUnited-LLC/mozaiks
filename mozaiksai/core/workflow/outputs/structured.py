@@ -279,17 +279,18 @@ def task_response_model(
             raise ValueError(f"{canonical.__name__}.{name} no longer defaults to null")
     if omit_list is not None:
         field = canonical.model_fields[omit_list]
-        if mode is not None or inactive is not None or required_nulls:
-            raise ValueError("List omission cannot also select another projection")
+        if mode is not None or inactive is not None or omit_list in required_nulls:
+            raise ValueError("List omission cannot select a mode or require the omitted field")
         if not field.is_required() or get_origin(field.annotation) is not list or canonical.model_config.get("extra") != "forbid":
             raise ValueError(f"{canonical.__name__}.{omit_list} must be a required list on a closed model")
         del fields[omit_list]
-    elif required_nulls:
+    # Both constraints belong to one cached model under the canonical owner.
+    if required_nulls:
         if mode is not None or inactive is not None:
             raise ValueError("Explicit null projection cannot also select a worker mode")
         for name in required_nulls:
             fields[name] = (type(None), Field(...))
-    else:
+    elif omit_list is None:
         field = canonical.model_fields["mode"]
         allowed = field.annotation
         if not isinstance(allowed, type) or not issubclass(allowed, Enum) or mode not in {v.value for v in allowed}:
