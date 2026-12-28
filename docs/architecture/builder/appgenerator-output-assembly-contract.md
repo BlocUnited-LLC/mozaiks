@@ -1427,12 +1427,30 @@ plan, the worker schema requires explicit nulls for `manifest`, `journeys` and
 `custom_route_bundle`. The page primitives, action bindings, theme, shell and
 asset contracts stay available.
 
+When the task also matches the registered dispatch and approved inventory,
+the Factory restricts unavailable fields to explicit nulls. This applies to
+declarative-only bundles of one or more pages and to complete custom React
+bundles. Manifest and journey output require their respective paths. Theme,
+shell and asset patches are optional companions. They retain their full
+schemas unless a different task owns the file. The worker's file list reflects
+the same restrictions. This changes neither the approved plan nor the final
+file admission checks.
+
 For an initial, reviewed task that owns all custom React pages, both registry
 files and no declarative pages, the worker omits the top-level `pages` field.
 It still authors the full `custom_route_bundle`, including JSX, interactions
 and route metadata. When it owns `app.json`, `manifest.pages` still covers
 the whole app's declarative inventory. The task can also own journeys,
 branding, shell settings and assets.
+
+For a verified initial assignment, AppSchemaAgent gets implementation
+instructions for its approved page format. A React-only task skips the
+declarative configuration reference. A declarative-only task skips the
+React implementation guide. Both retain the design brief, approved actions,
+record and permission rules, workflows, billing boundaries and workspace
+instructions. The filter requires both named sections exactly once. Missing
+or duplicate sections and inconclusive dispatch evidence keep all supplied
+implementation guidance.
 
 The worker and its correction turn use the same schema. An unexpected
 top-level `pages` field fails the custom task's first validation, even if

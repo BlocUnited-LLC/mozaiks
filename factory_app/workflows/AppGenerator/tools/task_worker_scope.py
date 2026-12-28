@@ -61,7 +61,37 @@ _INACTIVE_FIELD = {
 }
 _SECTION_OWNERS = {*_INACTIVE_FIELD, "full", "repair", "managed_client", "module_route"}
 _PAGE_NULLS = ("manifest", "journeys", "custom_route_bundle")
+_PAGE_JSON_PATHS = {"manifest": "app.json", **APP_SCHEMA_JSON_OUTPUTS}
 _ASSIGNMENT_KEYS = ("task_id", "task_type", "initial_agent", "owned_paths", "capability_pack_id", "surface_kind")
+
+
+def inactive_page_outputs(model: type[BaseModel]) -> set[str]:
+    """Keep the file catalog in sync with the worker's null-only fields."""
+    inactive = {key for key, field in model.model_fields.items() if field.annotation is type(None)}
+    paths = {path for key, path in _PAGE_JSON_PATHS.items() if key in inactive}
+    if "manifest" in inactive:
+        paths.add("provenance.yaml")
+    if "custom_route_bundle" in inactive:
+        paths.update((*SHARED_UI_OUTPUT_PATHS, "ui/pages/custom/*.jsx"))
+    return paths
+
+
+def _reviewed_page_paths(task: dict[str, Any], context: dict[str, Any]) -> set[str] | None:
+    """Only a matching dispatch can exclude another worker's optional outputs."""
+    from .reviewed_result_module_task import require_reviewed_build_task
+    from .task_integrity import approved_task_inventory, task_allowed_paths
+
+    items = context.get("app_task_batch_items")
+    if context.get("app_plan_ready") is not True or not isinstance(items, list) or not items:
+        return None
+    if any(not isinstance(item, dict) or not isinstance(item.get("owned_paths"), list) for item in items):
+        return None
+    try:
+        require_reviewed_build_task(task, context)
+        return task_allowed_paths(task, approved_task_inventory(context))
+    except (TypeError, ValueError):
+        # A prompt optimization cannot resolve conflicting evidence for admission.
+        return None
 
 
 def _owns_custom_bundle(owned: set[str], pages: list[dict[str, Any]], context: dict[str, Any]) -> bool:
@@ -74,7 +104,7 @@ def _owns_custom_bundle(owned: set[str], pages: list[dict[str, Any]], context: d
     if len({p["route"] for p in custom}) != len(custom):
         return False
     paths = {planned_page_path(p) for p in custom}
-    authored = owned - SHARED_UI_OUTPUT_PATHS - {"app.json", *APP_SCHEMA_JSON_OUTPUTS.values()}
+    authored = owned - SHARED_UI_OUTPUT_PATHS - set(_PAGE_JSON_PATHS.values())
     return len(paths) == len(custom) and paths == authored and paths.isdisjoint(pack_owned_output_paths(context))
 
 
@@ -115,11 +145,22 @@ def _page_scope(
         return None
     custom = _owns_custom_bundle(owned, pages, context)
     assigned = [p for p in pages if planned_page_path(p) in owned]
-    if not custom and (len(paths) != 1 or len(assigned) != 1 or assigned[0].get("ui_surface") != "declarative_page"):
-        return None
+    allowed = _reviewed_page_paths(task, context)
+    if not custom:
+        authored = owned - set(_PAGE_JSON_PATHS.values())
+        if (
+            not assigned or (allowed is None and len(paths) != 1) or len(assigned) != len(authored)
+            or any(p.get("ui_surface") != "declarative_page" for p in assigned)
+            or {planned_page_path(p) for p in assigned} != authored
+            or not authored.isdisjoint(pack_owned_output_paths(context))
+        ):
+            return None
+    # Absence from owned_paths alone does not prohibit theme, shell or asset patches.
+    inactive = tuple(
+        key for key, path in _PAGE_JSON_PATHS.items() if allowed is not None and path not in allowed
+    )
 
-    # Only the first-party example opts in. Keep the other prompt sections and
-    # all page, theme, shell and asset definitions from the registered worker.
+    # Only the first-party example opts in. Keep the registered worker unchanged.
     examples = [s for s in sections if s.get("id") == "app_schema__example"]
     if len(examples) != 1:
         return None
@@ -129,11 +170,17 @@ def _page_scope(
         return None
     if not isinstance(example, dict) or set(example) != set(canonical.model_fields) or not example.get("pages"):
         return None
+    # Filter only the registered pair. Preserve shared guidance and workspace
+    # sections, including overlays with incomplete or ambiguous section IDs.
+    if allowed is not None:
+        ids = [s.get("id") for s in sections]
+        if ids.count("app_schema__declarative") == ids.count("app_schema__react") == 1:
+            unused = "app_schema__declarative" if custom else "app_schema__react"
+            sections = [s for s in sections if s.get("id") != unused]
     if custom:
         if example.get("custom_route_bundle") is not None:
             return None
-        # The Activity example illustrates a declarative page. Keep all other
-        # instructions and hooks, including app-specific design and action rules.
+        # The Activity example illustrates a declarative page.
         boundary = {
             "heading": "[ASSIGNED CUSTOM ROUTES]",
             "content": (
@@ -144,15 +191,17 @@ def _page_scope(
             ),
         }
         scoped = [boundary if s is examples[0] else s for s in sections]
-        model = task_response_model(canonical, omit_list="pages")
+        model = task_response_model(canonical, omit_list="pages", required_nulls=inactive)
         return TaskWorkerScope(_compose_prompt_sections(scoped), model, omitted_list="pages")
 
-    example["agent_message"] = "Generated the assigned page."
-    example.update(dict.fromkeys(_PAGE_NULLS))
+    inactive = (*inactive, "custom_route_bundle") if allowed is not None else _PAGE_NULLS
+    if "manifest" in inactive:
+        example["agent_message"] = "Generated the assigned page."
+    example.update(dict.fromkeys(inactive))
     scoped = [
         {**s, "content": json.dumps(example, separators=(",", ":"))} if s is examples[0] else s for s in sections
     ]
-    model = task_response_model(canonical, required_nulls=_PAGE_NULLS)
+    model = task_response_model(canonical, required_nulls=inactive)
     return TaskWorkerScope(_compose_prompt_sections(scoped), model)
 
 
