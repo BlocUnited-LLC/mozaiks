@@ -300,6 +300,44 @@ test('a retained external logout during registration cannot consume the next sig
   assert.equal(host.removed, 6);
 });
 
+for (const mode of ['replayed logout', 'unknown callback', 'cancel after replay']) {
+  test(`native sign-in after Browser.open handles ${mode} in delivery order`, async () => {
+    discovery.end_session_endpoint = `${issuer}/logout`;
+    const host = nativeHost();
+    const first = await createNativeAppAuthAdapter(options(), host.dependencies);
+    await first.login();
+    await first.logout();
+    const logout = host.callback;
+    const { App, Browser } = host.dependencies;
+    const { addListener } = App;
+    const { open } = Browser;
+    let deliver;
+    App.addListener = (name, listener) => {
+      deliver = listener;
+      return addListener(name, listener);
+    };
+    Browser.open = request => {
+      deliver({ url: mode === 'unknown callback' ? `${logout}&unexpected=1` : logout });
+      host.cancel = mode === 'cancel after replay';
+      return open(request);
+    };
+    const second = await createNativeAppAuthAdapter(options(), host.dependencies);
+    if (mode === 'replayed logout') {
+      await second.login();
+      assert.equal(second.getAccessToken(), 'fixture-native-access-token');
+      assert.equal(storage.get(receiptKey), digest(host.callback));
+    } else {
+      await assert.rejects(second.login(), mode === 'cancel after replay' ? /cancelled/ : /Invalid sign-in callback state/);
+      assert.equal(second.getAccessToken(), null);
+    }
+    assert.equal(requests.filter(request => request.method === 'POST').length, mode === 'replayed logout' ? 2 : 1);
+    assert.equal(second.hasPendingAuthorization(), false);
+    assert.equal(host.opens, 3);
+    assert.equal(host.closes, 3);
+    assert.equal(host.removed, 6);
+  });
+}
+
 test('a wrong state from the opened native browser still fails sign-in before token exchange', async () => {
   const host = nativeHost();
   const { addListener } = host.dependencies.App;

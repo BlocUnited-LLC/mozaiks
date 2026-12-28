@@ -75,6 +75,8 @@ These APKs are disposable test artifacts.
 3. UI post creation, backend read, WebView reload, and author deletion.
 4. External-browser logout, rejected anonymous writes, and a fresh credential prompt
    after a second Android browser launch.
+5. The same member signs in again through that prompt, returns to the native
+   app, creates another post, reads it back, and deletes it.
 
 The workflow retains sanitized proof, screenshots, packaging receipts, service
 provenance, and the exact APK identified by the device proof's SHA-256 digest.
@@ -85,7 +87,8 @@ credentials, and browser traces are excluded from uploaded evidence.
 
 Android receives the reverse-domain scheme; the shared adapter checks the exact
 callback URI and transaction. Callback delivery stores only a SHA-256 receipt
-to prevent replay of a retained launch intent after WebView reload. A process
+to recognize a retained launch intent after WebView reload or a late duplicate
+of the previous callback during the next login. A process
 restart that loses the pending transaction requires fresh sign-in. Bootstrap
 reads a retained native callback only when the shared adapter has a surviving
 PKCE transaction; a post-logout launch intent cannot delay sign-in readiness.

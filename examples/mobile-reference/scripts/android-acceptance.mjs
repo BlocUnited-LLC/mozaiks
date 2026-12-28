@@ -44,7 +44,7 @@ function safeFailureMessage(error, privateValues) {
 }
 
 // Observe the second sign-in without taking over the bridge or reading callbacks.
-// All probes are optional. Only the original Chrome request and prompt gates decide success.
+// The probes are diagnostic only. The browser and WebView assertions decide success.
 function observeSecondSignIn({ page, browser, device, issuer }) {
   const start = Date.now();
   let priorState;
@@ -266,6 +266,17 @@ try {
     return found;
   }
 
+  async function completeSignIn(identity) {
+    await identity.getByLabel('Username or email', { exact: true }).fill(member.username);
+    await identity.getByLabel('Password', { exact: true }).fill(member.password);
+    await identity.getByRole('button', { name: 'Sign In', exact: true }).click();
+    await expect.poll(() => page.evaluate(async () => Boolean(
+      (await window.mozaiksAuth?.getCurrentUser())?.id && await window.mozaiksAuth?.getAccessToken()
+    )), { timeout: 45_000 }).toBe(true);
+    await expect(page.getByLabel('What would you like to share?', { exact: true })).toBeVisible();
+    assert.equal(new URL(page.url()).origin, origin);
+  }
+
   stage('anonymous-create-rejected');
   const anonymous = await action('create_post', { body: 'Anonymous native acceptance probe' }, false);
   assert.equal(anonymous.status, 403);
@@ -276,13 +287,8 @@ try {
   const identity = await identityPage();
   await expect(identity.getByLabel('Username or email', { exact: true })).toBeVisible();
   await identity.screenshot({ path: path.join(evidence, '02-external-keycloak.png') });
-  await identity.getByLabel('Username or email', { exact: true }).fill(member.username);
-  await identity.getByLabel('Password', { exact: true }).fill(member.password);
-  await identity.getByRole('button', { name: 'Sign In', exact: true }).click();
-  await expect.poll(() => page.evaluate(async () => Boolean((await window.mozaiksAuth?.getCurrentUser())?.id && await window.mozaiksAuth?.getAccessToken())), { timeout: 45_000 }).toBe(true);
-  await expect(page.getByLabel('What would you like to share?', { exact: true })).toBeVisible();
+  await completeSignIn(identity);
   assert.ok(observed.authorizations > 0);
-  assert.equal(new URL(page.url()).origin, origin);
   proof.checks.external_browser_sign_in = true;
   proof.checks.native_callback_returned_to_app = true;
 
@@ -372,10 +378,43 @@ try {
     secondSignInProbe.stop();
   }
   const nextIdentity = await identityPage();
+  assert.ok(priorAuthorizationState && latestAuthorizationState && latestAuthorizationState !== priorAuthorizationState,
+    'Expected a fresh authorization after logout');
   await expect(nextIdentity.getByLabel('Username or email', { exact: true })).toBeVisible();
   await expect(nextIdentity.getByLabel('Password', { exact: true })).toBeVisible();
   proof.checks.provider_logout_requires_credentials_again = true;
   proof.checks.external_browser_logout = true;
+
+  stage('sign-in-after-logout');
+  await completeSignIn(nextIdentity);
+  proof.checks.second_sign_in_returned_to_app = true;
+
+  // Exercise the same permission that was denied while signed out. Compare
+  // server-assigned identities in memory and keep them out of the evidence.
+  stage('verify-second-session');
+  const secondBody = `Android sign-in after logout — ${Date.now()}`;
+  const second = await action('create_post', { body: secondBody });
+  assert.equal(second.status, 200);
+  assert.equal(second.body.success, true);
+  const secondId = second.body.post.post_id;
+  assert.ok(secondId && secondId !== postId, 'Expected a new post after sign-in');
+  try {
+    const saved = await action('get_post', { post_id: secondId });
+    assert.equal(saved.status, 200);
+    assert.ok(saved.body.post?.post_id === secondId && saved.body.post.body === secondBody,
+      'Expected to read back the new post after sign-in');
+    const author = result.post.author_id;
+    assert.ok(author && second.body.post.author_id === author && saved.body.post.author_id === author,
+      'Expected the same author after sign-in');
+    proof.checks.second_session_same_author = true;
+    proof.checks.second_session_create_status = second.status;
+    proof.checks.second_session_read_status = saved.status;
+  } finally {
+    const removed = await action('delete_post', { post_id: secondId });
+    assert.equal(removed.status, 200);
+    assert.equal(removed.body.success, true);
+    proof.checks.second_session_delete_status = removed.status;
+  }
   proof.status = 'passed';
   stage('complete');
 } catch (error) {

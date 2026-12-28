@@ -28,7 +28,11 @@ export async function createNativeAppAuthAdapter(options, { App, Browser, create
     ...options,
     authorizationTransport: {
       async open(request) {
-        const callback = await transport.open(request);
+        const previous = window.sessionStorage.getItem(receiptKey);
+        const callback = await transport.open({
+          ...request,
+          wasDelivered: async url => previous !== null && previous === await digest(url),
+        });
         // A digest prevents redelivery of Android's retained launch intent after
         // a WebView reload. It contains no code/token and grants no identity.
         window.sessionStorage.setItem(receiptKey, await digest(callback));
