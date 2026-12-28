@@ -20,14 +20,19 @@ market:
   - id: focus
     label: What could this app do that existing solutions can't?
     generator_notes: >-
-      For a new app, assess audience demand against alternatives in the same industry.
+      For a new app, assess audience demand against ways people do the same job.
       For an existing app, start with discovery and look for a specific unmet need.
       For a feature, compare the same task with and without it. Would the benefit
       justify the extra steps, adoption cost and complexity?
   - id: baseline
     label: Look for a solution that already works
     generator_notes: >-
-      Pick one user and one difficult task. Compare the strongest alternative, including
+      Pick one user and one difficult task. In task, keep the owner's action, its
+      object and the exact condition that makes the result usable. Preserve numbers,
+      exceptions and who must agree. Saving a result is often just a final step.
+      Carry that condition into unmet_need and next_check. If unclear, label the
+      assumption and test it. A shared industry alone cannot qualify an alternative.
+      Compare the strongest alternative, including
       the current app, a reusable module or workflow, another tool, a manual workaround
       or doing nothing. Explain what each relevant feature solves and where it falls short.
       State the evidence behind each finding. Label unsupported inferences as assumptions.
@@ -65,6 +70,10 @@ validation:
     generator_notes: >-
       Identify the audience and riskiest assumption. Use a small head-to-head experiment
       with a mock-up or manual service, equivalent tasks, the same audience and constraints.
+      Use next_check to design one valid case and a near miss that changes only the
+      decisive condition. Say what must happen in each. Could success_criteria pass
+      while the original problem remains? If so, rewrite them. Require correct results
+      before crediting speed, fewer steps or preference unless that is the goal.
       Alternate the order where practical. Set observable success and reconsideration
       criteria over a time window. Preserve stated thresholds or propose them and leave
       room for inconclusive results. The owner records the observation separately.
