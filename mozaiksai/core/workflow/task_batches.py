@@ -1629,7 +1629,8 @@ async def _run_one_task(
                     runner_result = await run_source_choice(request, source_candidate, source_offer)
                 else:
                     runner_result = await AG2TaskBatchRunner().run(request)
-            if runner_result.status is not RunStatus.COMPLETED:
+            rejected_candidate = runner_result.status is RunStatus.FAILED and runner_result.close_reason == "output_rejected"
+            if runner_result.status is not RunStatus.COMPLETED and not rejected_candidate:
                 last_error = runner_result.error or runner_result.status.value
                 # A provider refusal (no credits, rejected key, denied model)
                 # fails every further attempt the same way until the operator acts.
@@ -1647,6 +1648,9 @@ async def _run_one_task(
             rendered_failures: list[str] = []
             try:
                 selection = runner_result.output
+                if rejected_candidate:
+                    candidate_json = json.dumps(selection, separators=(",", ":"), default=str)
+                    raise ValueError(runner_result.error or "Rejected task output")
                 used_offer = isinstance(selection, ReviewedTaskFiles)
                 if used_offer:
                     if source_offer is None or last_error:

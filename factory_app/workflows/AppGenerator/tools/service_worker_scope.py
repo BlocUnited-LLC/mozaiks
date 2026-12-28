@@ -115,7 +115,7 @@ def service_worker_scope(
         # An incomplete dependency or a different workspace example keeps the full contract.
         return None
 
-    sample["python_files"] = [{"path": file["path"], "content": file["content"]} for file in files]
+    sample["python_files"] = [{"content": file["content"], "path": file["path"]} for file in files]
     instructions = (
         "Use path and content to inherit kind, purpose and contract_refs from the accepted module stub. "
         "For custom descriptions or references, supply all five fields with the same kind."

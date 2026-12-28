@@ -113,7 +113,8 @@ digest must agree. Each authored path needs one matching standard handler,
 service or repository stub. The agent can send `path` and complete `content`
 or include the full item with its own purpose and references. The latter
 must keep the declared kind. A response can mix both forms. Duplicate paths
-and paths outside this assignment fail validation.
+and paths outside this assignment fail validation. An assignment conflict
+retains the rejected response for bounded recovery without an immediate replay.
 
 Only the request schema and its example change. The runner restores omitted
 metadata and validates the complete `ServiceOutput` before recording completion.

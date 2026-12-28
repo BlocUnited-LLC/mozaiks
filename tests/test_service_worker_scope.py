@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from copy import deepcopy
 from types import SimpleNamespace
@@ -18,8 +19,12 @@ from mozaiksai.core.adapters.ag2_task_batch_runner import (
     AG2TaskBatchRunnerRequest,
 )
 from mozaiksai.core.ports.orchestration import RunStatus
+from mozaiksai.core.workflow import task_batches
 from mozaiksai.core.workflow.generator_support.module_write_actions import close_module_actions
-from mozaiksai.core.workflow.outputs.structured import get_structured_outputs_for_workflow
+from mozaiksai.core.workflow.outputs.structured import (
+    get_provider_response_model,
+    get_structured_outputs_for_workflow,
+)
 from mozaiksai.core.workflow.task_batches import task_evidence_digest, task_inventory_digest
 from tests.test_appgenerator_task_scope import ROOT, _agent
 from tests.test_business_services_handler_split import (
@@ -117,14 +122,40 @@ async def test_mixed_authored_and_inherited_metadata_reaches_canonical_task_even
 ])
 async def test_compact_reply_rejects_unknown_or_conflicting_files_before_completion(worker, files):
     result = await _run(worker, *_assignment(), files)
-    assert result.status is RunStatus.FAILED and result.close_reason == "structured_output_validation_failed"
-    assert result.output is None
+    assert result.status is RunStatus.FAILED
+    assert not any(e["event"] == "TaskCompleted" for e in result.lifecycle_events)
+
+
+@pytest.mark.parametrize("entry", [SOURCE, CUSTOM])
+async def test_foreign_file_defers_one_recovery_without_replaying_the_worker(worker, entry):
+    task, ctx = _assignment()
+    agent, _ = worker
+    foreign = "modules/other/backend/service.py"
+    payload = {"python_files": [{**entry, "path": foreign}], "agent_message": "Implemented."}
+    agent.ask = AsyncMock(return_value=SimpleNamespace(body=json.dumps(payload)))
+    batch = task_batches.load_task_batches_config("AppGenerator", workflows_root=ROOT).batches[0]
+    with pytest.raises(task_batches._TaskRejected) as rejected:
+        await task_batches._run_one_task(
+            workflow_name="AppGenerator", batch=batch, task=task, all_task_items=ctx["app_task_batch_items"],
+            base_context=ctx, completed_task_outputs=ctx["dependency_task_outputs"],
+            current_batch_outputs=ctx["app_task_batch_results"], agents={WORKER: agent}, chat_id="test", app_id="app",
+            user_id="owner", semaphore=asyncio.Semaphore(1), fresh_agents_per_task=False,
+            agents_factory=None, context_authority_policy=None,
+        )
+    evidence = rejected.value.evidence
+    assert agent.ask.await_count == evidence["attempts"] == 1
+    assert evidence["failure_kind"] == "output_rejected" and evidence["recoverable"] is True
+    assert foreign in evidence["error"] and evidence["rejected_output"] == payload
 
 
 def test_only_schema_is_shared_between_assignments(worker):
     first = _scope(worker, *_assignment("First purpose"))
     second = _scope(worker, *_assignment("Second purpose"))
     assert first.response_model is second.response_model
+    wire = get_provider_response_model(first.response_model).model_json_schema()
+    choices = wire["properties"]["python_files"]["items"]["anyOf"]
+    assert {next(iter(choice["properties"])) for choice in choices} == {"content", "path"}
+    assert all(choice["additionalProperties"] is False for choice in choices)
     for scope, purpose in ((second, "Second purpose"), (first, "First purpose")):
         assert scope.restore_reply({"python_files": [SOURCE]})["python_files"][0]["purpose"] == purpose
         assert "For custom descriptions or references" in scope.system_message

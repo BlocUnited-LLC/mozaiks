@@ -296,7 +296,8 @@ def task_response_model(
         # schema shapes, never a particular assignment's paths or defaults.
         projections = _task_response_models.setdefault(item, {})
         if ("source",) not in projections:
-            source_fields = {k: (item.model_fields[k].annotation, item.model_fields[k]) for k in ("path", "content")}
+            # Give the two strict object alternatives distinct leading keys.
+            source_fields = {k: (item.model_fields[k].annotation, item.model_fields[k]) for k in ("content", "path")}
             projections[("source",)] = create_model(
                 f"{item.__name__}Source", __config__=item.model_config, **source_fields,
             )
