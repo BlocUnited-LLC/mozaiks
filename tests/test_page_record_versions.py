@@ -93,6 +93,20 @@ def test_page_save_rejects_missing_draft_version_before_persistence(tmp_path, mo
     assert not (tmp_path / page["path"]).exists()
 
 
+def test_version_check_uses_the_import_and_target_visible_at_each_call():
+    source = """
+        import {moduleAction as send} from '../../lib/moduleApi.js';
+        const moduleId = 'notes';
+        function local(send) { send(moduleId, 'approve', {note_id}); }
+        function other() { const moduleId = 'media'; send(moduleId, 'approve', {note_id}); }
+        const approve = () => send(moduleId, 'approve', {note_id});
+    """
+    modules = {"notes": {"approve": {}}, "media": {"approve": {}}}
+    errors = check_record_calls({PAGE: source}, modules, guarded={("notes", "approve")})
+    assert [error["test"] for error in errors] == ["page_record_version"]
+    assert f"{PAGE}:6 notes.approve" in errors[0]["error"]
+
+
 def test_unrelated_module_same_action_and_custom_payload_remain_valid():
     source = """
         moduleAction('other', 'approve', {note_id});
@@ -126,6 +140,9 @@ def _response_files(guard, *, key="note_id"):
 @pytest.mark.parametrize("guard", [
     "const saved = result?.item; if (!saved?._id) throw new Error('Not saved');",
     "if (!result.item._id) { /* missing */ throw new Error('No record'); }",
+    "if (!result.item) throw Error(); if (!result.item._id) throw Error();",
+    "if (!result.item.note_id) throw Error(); /* also required */ if (!result.item._id) throw Error();",
+    "if (!result.item) { throw Error(); } const saved = result.item; if (!saved?._id) throw Error();",
 ])
 def test_reject_undeliverable_response_identity_on_page_and_assembled_bundle(guard, tmp_path, monkeypatch):
     from tests.test_appgenerator_save_app_schema import (
@@ -152,6 +169,27 @@ def test_reject_undeliverable_response_identity_on_page_and_assembled_bundle(gua
     assert not (tmp_path / page["path"]).exists()
 
 
+def test_consecutive_guards_use_the_action_visible_at_each_call():
+    files = _response_files("")
+    files[PAGE] = """
+        const action = 'list_notes';
+        async function save(note_id, expected_updated_at) {
+            const action = 'approve';
+            const result = await moduleAction('notes', action, {note_id, expected_updated_at});
+            if (!result.item) throw Error();
+            if (!result.item._id) throw Error();
+        }
+        async function read() {
+            const result = await moduleAction('notes', action, {});
+            if (!result.item) throw Error();
+            if (!result.item._id) throw Error();
+        }
+    """
+    errors = validate_module_implementation_contract(files)["failed_tests"]
+    assert [error["test"] for error in errors] == ["page_record_response"]
+    assert "notes.approve does not declare item._id" in errors[0]["error"]
+
+
 def test_response_identity_check_runs_without_any_versioned_action():
     files = _response_files("if (!result.item._id) throw Error();")
     module = yaml.safe_load(files[MANIFEST])
@@ -167,6 +205,9 @@ def test_response_identity_check_runs_without_any_versioned_action():
 @pytest.mark.parametrize(("guard", "key"), [
     ("const saved = result?.item; if (!saved?.note_id) throw Error();", "note_id"),
     ("if (!result?.item?._id) throw Error();", "_id"),
+    ("if (!result.item) throw Error(); if (!result.item.note_id) throw Error();", "note_id"),
+    ("if (!result.item) throw Error(); if (!result.item._id) return refresh();", "note_id"),
+    ("if (!result.item) throw Error(); if (!result.item._id && !result.item.note_id) throw Error();", "note_id"),
     ("if (!result?.item?._id) return refresh();", "note_id"),
     ("if (!result.item._id && !result.item.note_id) throw Error();", "note_id"),
     ("const saved = normalize(result.item); if (!saved._id) throw Error();", "note_id"),
@@ -178,3 +219,64 @@ def test_direct_record_guard_preserves_declared_keys_and_legitimate_fallbacks(gu
     result = validate_module_implementation_contract(files)
     assert result["passed"], result["failed_tests"]
     assert not check_record_calls({PAGE: files[PAGE]}, {})
+
+
+def test_options_in_request_scope_block_page_save_and_final_validation(tmp_path, monkeypatch):
+    from tests.test_appgenerator_save_app_schema import (
+        _Context,
+        _custom_route_bundle,
+        save_app_schema_module,
+    )
+
+    files = _files("note_id, expected_updated_at")
+    files[PAGE] = """
+        const MODULE_ID = 'notes';
+        const read = () => moduleAction(MODULE_ID, 'list_notes', {}, /* options */ { upgradePrompt: false });
+        const write = () => moduleAction(MODULE_ID, 'approve',
+            { note_id, expected_updated_at }, { 'upgradePrompt': true });
+    """
+    result = validate_module_implementation_contract(files)
+    assert not result["passed"]
+    errors = result["failed_tests"]
+    assert [(e["test"], e["path"]) for e in errors] == [("page_module_scope", PAGE)] * 2
+    assert all("upgradePrompt" in e["error"] and "{}, options" in e["fix_suggestion"] for e in errors)
+
+    monkeypatch.setattr(save_app_schema_module, "_resolve_output_dir", lambda **_: tmp_path)
+    context = _Context({"generated_files": {MANIFEST: files[MANIFEST]}})
+    bundle = _custom_route_bundle()
+    page = bundle["page_files"][0]
+    page["content"] += "\n" + files[PAGE]
+    with pytest.raises(ValueError, match="upgradePrompt") as rejection:
+        save_app_schema_module.save_app_schema(
+            manifest={"app_name": "Review", "version": "1.0.0", "default_route": "/deal-room",
+                      "pages": [], "custom_routes": ["deal-room"]},
+            pages=[], custom_route_bundle=bundle, context_variables=context,
+        )
+    assert "notes.approve" in str(rejection.value) and "notes.list_notes" in str(rejection.value)
+    assert not context.get("app_schema_ready")
+    assert not (tmp_path / page["path"]).exists()
+
+
+@pytest.mark.parametrize("scope", [
+    "{ signal }", "{ ...scope, upgradePrompt: true }", "{ workspace_id, user_id }",
+    "({upgradePrompt: false} as const)", "{ ['signal']: controller.signal } satisfies Options",
+    "{ __proto__ }", "{ ['__proto__']: null }",
+])
+def test_reject_invalid_literal_request_scope_even_on_read_only_pages(scope):
+    page = f"moduleAction('notes', 'list_notes', {{search}}, {scope});"
+    errors = check_record_calls({PAGE.replace(".jsx", ".tsx"): page}, {"notes": {"list_notes": {}}})
+    assert [e["test"] for e in errors] == ["page_module_scope"]
+
+
+def test_valid_scoped_calls_and_indirect_requests_are_preserved():
+    source = """
+        moduleAction('notes', 'list_notes', {upgradePrompt: search});
+        moduleAction('notes', 'list_notes', {}, {}, {upgradePrompt: false});
+        moduleAction('notes', 'list_notes', {}, {tenant_id, 'workspace_id': workspace}, {signal});
+        moduleAction('notes', 'list_notes', {}, {__proto__: null, workspace_id}, options);
+        moduleAction('notes', 'list_notes', {}, {['tenant_id']: tenant, [key]: value}, options);
+        moduleAction('notes', 'list_notes', {}, {...scope, [key]: value});
+        moduleAction('notes', 'list_notes', {}, resolveScope(), options);
+        moduleAction('notes', 'list_notes', ...args, {upgradePrompt: false});
+    """
+    assert not check_record_calls({PAGE: source}, {"notes": {"list_notes": {}}})

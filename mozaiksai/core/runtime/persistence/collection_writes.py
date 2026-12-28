@@ -10,6 +10,7 @@ from typing import Any
 
 CANONICAL_WRITE_OPERATIONS = ("create", "update", "delete")
 DATE_FIELD_TYPES = frozenset({"date", "datetime"})
+_CLIENT_FIELD_TYPES = frozenset({"string", "boolean", "integer", "number", *DATE_FIELD_TYPES})
 MANAGED_TIMESTAMP_FIELDS = frozenset({"created_at", "updated_at"})
 SCOPE_FIELDS = frozenset({"app_id", "tenant_id", "workspace_id", "user_id"})
 EXPECTED_UPDATED_AT = "expected_updated_at"
@@ -215,11 +216,18 @@ def record_version_candidate(
     if (bound_key is not None and bound_key in fields and bound_key != collection.get("search_by")
             and fields[bound_key].get("default") != "server-assigned"):
         lifecycle = collection.get("lifecycle") or {}
-        if lifecycle.get("write_mode") == "module_action" and any(
-            write.get("operation") in {"create", "update"} and bound_key in (write.get("fields") or [])
-            for write in lifecycle.get("module_writes") or []
-        ):
-            del fields[bound_key]
+        writes = lifecycle.get("module_writes")
+        if lifecycle.get("write_mode") == "module_action":
+            # Omitted/null policies expose the ordinary scalar CRUD inputs. An empty list exposes none.
+            if writes is None:
+                writable = fields[bound_key].get("type") in _CLIENT_FIELD_TYPES
+            else:
+                writable = any(
+                    write.get("operation") in {"create", "update"} and bound_key in (write.get("fields") or [])
+                    for write in writes
+                )
+            if writable:
+                del fields[bound_key]
     # A client must not be able to request a version on a shortened entity ID
     # and have it silently treated as an unrelated business parameter.
     full = entity_identifier(collection["entity"]) + "_id"
@@ -319,7 +327,7 @@ def canonical_write_fields(collection: Mapping[str, Any]) -> dict[str, tuple[str
     reserved = {"_id", selector, collection.get("owner_field"), *SCOPE_FIELDS}
     writable = {
         name for name, field in fields.items()
-        if name not in reserved and field.get("type") in {"string", "boolean", "integer", "number", *DATE_FIELD_TYPES}
+        if name not in reserved and field.get("type") in _CLIENT_FIELD_TYPES
         and not is_managed_timestamp(field)
     }
     operations: dict[str, tuple[str, ...]] = {}

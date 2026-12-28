@@ -298,6 +298,9 @@ def save_generated_code(context_variables: Any) -> dict[str, Any]:
             )
 
             compile_result_task_bindings(payload, task, context_variables)
+        from factory_app.workflows.AppGenerator.tools.page_module_bindings import bind_custom_pages
+
+        bind_custom_pages(payload, context_variables)
         incoming = extract_code_file_map_from_payload(payload)
         incoming = compile_authored_page_files(incoming, payload=payload, context=context_variables)
         deleted = extract_deleted_file_paths_from_payload(payload)

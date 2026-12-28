@@ -1502,19 +1502,14 @@ def save_app_schema(
         shell_config = _normalize_shell_config(shell_config)
         asset_manifest = _strip_none(_to_plain(asset_manifest))
         custom_route_bundle = _normalize_custom_route_bundle(custom_route_bundle)
+        from factory_app.workflows.AppGenerator.tools.page_module_bindings import bind_custom_pages
 
         # One rejection carries every defect it can see. Reporting the first one and
         # stopping meant a page with three independent faults needed three turns
         # against a two-turn budget, and the run died one fix short.
-        from factory_app.workflows.AppGenerator.tools.page_record_versions import check_record_calls
-
-        page_defects = [
-            f"{issue['error']} {issue['fix_suggestion']}" for issue in check_record_calls(
-                {entry.get("path") or "": entry.get("content") or ""
-                 for entry in custom_route_bundle_page_files(custom_route_bundle)},
-                modules,
-            )
-        ]
+        page_defects: list[str] = []
+        bind_custom_pages({"custom_route_bundle": custom_route_bundle}, context_variables,
+                          modules=modules, failures=page_defects)
         for page in page_list:
             if not isinstance(page, dict):
                 raise ValueError("Each entry in pages must be a dict (AppPageSchema)")

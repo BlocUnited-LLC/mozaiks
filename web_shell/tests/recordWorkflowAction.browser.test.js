@@ -14,8 +14,10 @@ const ui = path.resolve(shell, '../chat-ui/src');
 
 // Supply the host context and theme. Keep the actual button, modal, WorkflowChat,
 // API adapter, websocket connection and transcript together under StrictMode.
-async function renderBundle() {
+async function renderBundle({ editor = false } = {}) {
+  const action = JSON.stringify(path.join(ui, 'components/chat/RecordWorkflowAction.jsx'));
   const host = {
+    '@mozaiks/chat-ui': `export {useRecordSelection} from ${action};`,
     '../../context/ChatUIContext': `
       export const useChatUI = () => ({user:{id:window.viewer || 'viewer'},config:{chat:{defaultAppId:'example'}},
         uiToolRenderer: event => event.payload?.title});
@@ -38,18 +40,25 @@ async function renderBundle() {
     stdin: { resolveDir: shell, loader: 'jsx', contents: `
       import React, {useState} from 'react';
       import {createRoot} from 'react-dom/client';
-      import {RecordWorkflowAction,useRecordSelection} from ${JSON.stringify(path.join(ui, 'components/chat/RecordWorkflowAction.jsx'))};
+      import {RecordWorkflowAction,useRecordSelection} from ${action};
+      import {useRecordEditor} from ${JSON.stringify(path.resolve(shell, '../factory_app/workflows/AppGenerator/tools/record_editor.js'))};
       import ${JSON.stringify(path.join(ui, 'styles/chatShell.css'))};
+      function useEditor(rows, field, collection) {
+        const editor = useRecordEditor(rows, field, collection, {title:''});
+        window.editor = editor;
+        return [editor.selectedRecord, editor.setSelectedRecord];
+      }
       function Example() {
         const [rows,setRows] = useState([]);
         const [reloading,setReloading] = useState(false);
-        const [selection,select] = useRecordSelection(rows,'entry_id','notes.entries');
+        const [selection,select] = ${editor ? 'useEditor' : 'useRecordSelection'}(rows,'entry_id','notes.entries');
         window.selectRecord = select;
         window.replaceRows = setRows;
         React.useEffect(() => {
           if (window.defaultFirst && !selection && rows[0]) select(rows[0]);
         },[rows[0]?.entry_id,selection?.entry_id]);
         React.useEffect(() => {
+          if (${editor}) return;
           let active = true;
           fetch('/rows').then(r => r.json()).then(data => { if (active) setRows(data); });
           return () => { active = false; };
@@ -94,8 +103,8 @@ async function renderBundle() {
   };
 }
 
-async function startRecordFixture(t) {
-  const {script,css} = await renderBundle();
+async function startRecordFixture(t, options) {
+  const {script,css} = await renderBundle(options);
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -342,6 +351,50 @@ test('a first-row default waits for restoration but never overrides a click or c
   });
   await page.reload();
   await expect(selected).toHaveText(first.title);
+  assert.equal(starts.length,0);
+});
+
+test('generated editor follows authorized list changes and pins the version a draft started from', async t => {
+  const {page,button,select,errors,starts} = await startRecordFixture(t, {editor:true});
+  const selected = page.getByTestId('selection');
+  const list = rows => page.evaluate(async rows => {
+    window.replaceRows(rows);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  }, rows);
+  const snapshot = () => page.evaluate(() => [
+    window.editor.mode, window.editor.selectedRecord?.updated_at ?? null, window.editor.draft.title,
+  ]);
+  const original = {entry_id:0,title:'First',updated_at:'v1',count:1,closed:false};
+  await list([original]);
+  await select(original);
+  await expect(selected).toHaveText('First');
+  const changed = {...original,title:'Updated',updated_at:'v2'};
+  await list([changed]);
+  await expect(selected).toHaveText('Updated');
+  assert.deepEqual(await snapshot(), ['edit','v2','Updated']);
+  await page.evaluate(() => { window.clean = window.editor; });
+  await list([changed]);
+  assert.ok(await page.evaluate(() =>
+    window.clean.selectedRecord === window.editor.selectedRecord && window.clean.setSelectedRecord === window.selectRecord));
+
+  await page.evaluate(() => window.editor.setDraft({title:'My draft'}));
+  await list([{...original,title:'Concurrent change',updated_at:'v3'}]);
+  assert.deepEqual(await snapshot(), ['edit','v2','My draft']);
+  await list([]);
+  await expect(button).toBeDisabled();
+  assert.deepEqual(await snapshot(), ['create',null,'']);
+  await list([changed]);
+  await expect(selected).toBeEmpty();
+
+  // A write response arrives before the list request returns.
+  const created = {...original,entry_id:1,title:'Created'};
+  await select(created);
+  await expect(selected).toHaveText('Created');
+  await list([changed, {...created,title:'Newly read',updated_at:'v2'}]);
+  assert.deepEqual(await snapshot(), ['edit','v2','Newly read']);
+  await list([created,created]);
+  await expect(selected).toBeEmpty();
+  assert.deepEqual(errors,[]);
   assert.equal(starts.length,0);
 });
 
