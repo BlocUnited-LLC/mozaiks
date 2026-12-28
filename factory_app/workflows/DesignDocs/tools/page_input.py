@@ -14,6 +14,10 @@ from mozaiksai.core.workflow.context.authority import (
 )
 from mozaiksai.core.workflow.context.frozen import detach
 
+PAGE_ANSWER_GUIDANCE = (
+    "The workflow leaves the record unchanged. You can reopen the last answer for this revision in this tab."
+)
+
 
 def page_input_types(surface: Mapping[str, Any], data_contract: Mapping[str, Any]) -> dict[str, str]:
     """Return only the named fields, using the same caller authority as a workflow launch."""
@@ -93,7 +97,7 @@ def _resolve_page_input(
 
 
 def validate_page_inputs(surface_map: dict, experience_spec: dict, data_contract: dict) -> None:
-    """Bind a transient answer to one reviewed page and one declared source."""
+    """Bind a read-only answer to one reviewed page and one declared source."""
     surfaces = surface_map["surfaces"]
     for surface in surfaces:
         if not page_input_types(surface, data_contract):

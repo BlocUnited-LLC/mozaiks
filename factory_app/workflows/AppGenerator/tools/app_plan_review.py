@@ -59,6 +59,7 @@ from factory_app.workflows.AppGenerator.tools.plan_page_data_sources import (
 from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templates import (
     ManagedCapabilityTemplateError,
 )
+from factory_app.workflows.AppGenerator.tools.schema_migration import migration_file_path
 from mozaiksai.core.runtime.app.page_schema import AppPageMeta
 from mozaiksai.core.runtime.app.paths import (
     APP_JOURNEY_CATALOG_PATH,
@@ -83,6 +84,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     PackFacadeDirectory,
     all_module_actions,
     initial_workspace_handlers,
+    is_initial_app_build,
     pack_facade_directories,
     pack_owned_output_paths,
     pack_owned_outputs,
@@ -658,6 +660,75 @@ def _strip_workspace_app_root(plan: dict[str, Any]) -> list[str]:
             "owned paths are relative to the app bundle root"
         )
     return repairs
+
+
+def _approved_app_record_index(operation: dict[str, Any], context: Any) -> bool:
+    """Only the reviewed data contract can establish that 'app key' denotes a record index."""
+    index = operation["index"]
+    if operation["type"] != "ensure_index" or not index or not index["unique"] or len(index["keys"]) != 2:
+        return False
+    scope, record = (key["field"] for key in index["keys"])
+    if scope != "app_id" or record == scope or not record.endswith("_id"):
+        return False
+    return any(
+        owner == operation["module_id"] and kind == "module" and collection.get("scope") == "app"
+        and collection.get("name") == operation["entity_name"]
+        and any(
+            isinstance(i, dict) and i.get("unique") is True and i.get("keys") == index["keys"]
+            for i in collection.get("indexes") or []
+        )
+        for owner, kind, collection in iter_data_contract_collections(detach(context.get("data_contract")))
+    )
+
+
+def _name_app_index_migration(plan: dict[str, Any], context: Any) -> list[str]:
+    """Bind the draft ID and its sole owner before ordinary dispatch path checks."""
+    migration = plan.get("pending_schema_migration")
+    if not migration or context.get("pending_schema_migration") or not is_initial_app_build(plan, context):
+        return []
+    proposed = migration["migration_id"]
+    if "_app_key_" not in proposed or not re.fullmatch(r"[a-z][a-z0-9_]*", proposed):
+        return []
+    operations = migration["operations"]
+    if len(operations) != 1 or not _approved_app_record_index(operations[0], context):
+        return []
+    operation = operations[0]
+    if operation["index"]["name"] == proposed:
+        # A bare reference in the assignment could mean either name.
+        return []
+    canonical = proposed.replace("_app_key_", "_app_scoped_", 1)
+    if f"_{operation['entity_name']}_" not in f"_{canonical}_" or "unique" not in canonical.split("_"):
+        return []
+    module = operation["module_id"]
+    packs = [p for p in (plan.get("capability_packs") or []) if _pack_id_from_descriptor(p) == module]
+    if (
+        len(packs) != 1 or packs[0]["capability_source"] != "generated_module"
+        or packs[0]["surface_kind"] != "module" or packs[0]["surface_id"] != module
+    ):
+        return []
+
+    path, target = migration_file_path(proposed), migration_file_path(canonical)
+    owners = [task for task in plan.get("build_tasks") or [] if path in (task.get("owned_paths") or [])]
+    if len(owners) != 1:
+        return []
+    task = owners[0]
+    if (
+        task["task_type"] != "data_migrations" or task["capability_pack_id"] != module
+        or task["surface_id"] != module or task["surface_kind"] != "module" or task["owned_paths"] != [path]
+    ):
+        return []
+    if any(target == p.casefold() for item in plan["build_tasks"] for p in _normalized_owned_paths(item)):
+        return []
+    if any(normalize_app_path(p).casefold() in (path, target) for p in context.get("generated_files") or {}):
+        return []
+    migration["migration_id"] = canonical
+    task["owned_paths"] = [target]
+    reference = re.compile(rf"\b{re.escape(proposed)}\b")
+    for field in ("initial_message", "description"):
+        task[field] = reference.sub(canonical, task[field])
+    if task.get("acceptance_criteria"):
+        task["acceptance_criteria"] = [reference.sub(canonical, item) for item in task["acceptance_criteria"]]
+    return [f"{task['task_id']}: named draft app-scoped index migration {proposed} -> {canonical}"]
 
 
 def _apply_dispatch_path_rules(plan: dict[str, Any]) -> list[str]:
@@ -2687,6 +2758,7 @@ def review_app_build_plan(
             logger.info("[AppGenerator] plan repaired: %s", repair)
         _validate_ui_only_surface_claims(plan, context_variables)
         for repair in (
+            *(_name_app_index_migration(plan, context_variables) if not previous else []),
             *_apply_dispatch_path_rules(plan),
             *_label_persistence_tasks(plan, context_variables),
             *_label_page_tasks(plan, context_variables),

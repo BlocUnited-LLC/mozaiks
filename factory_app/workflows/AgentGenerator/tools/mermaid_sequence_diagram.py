@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, StrictBool, StrictStr
 
+from factory_app.workflows.DesignDocs.tools.page_input import PAGE_ANSWER_GUIDANCE
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.outputs.structured import load_workflow_structured_outputs
 from mozaiksai.core.workflow.ui_tools import use_ui_tool
@@ -67,7 +68,7 @@ async def mermaid_sequence_diagram(
                 ] + [
                     f"{name} · {request['page_input']['route']} sends "
                     f"{', '.join(request['page_input']['fields'])} from the selected "
-                    f"{request['page_input']['collection']} record for a visible answer without saving it."
+                    f"{request['page_input']['collection']} record. {PAGE_ANSWER_GUIDANCE}"
                     for name, request in pages.items()
                 ]
                 or ["No AI workflows. App modules and pages provide the requested functionality."],

@@ -61,6 +61,8 @@ def test_page_author_receives_the_same_record_binding_that_validation_accepts(ag
     assert "preserve unsaved edits on list refresh" in author.system_message
     assert 'useRecordEditor(rows, "sample_id", "notes.samples", emptyDraft)' in author.system_message
     assert "setSelectedRecord(savedRow)" in author.system_message
+    assert "reopen the last answer for this revision in this tab" in author.system_message
+    assert "leaves the record unchanged" in author.system_message
     files = _files(f"{IMPORT}\nexport default function Notes({{ row }}) {{ return {TAG}; }}")
     result = validate_workflow_integration_contract(files, _context())
     assert result["passed"], result["failed_tests"]
@@ -95,6 +97,53 @@ def test_selected_key_is_public_assigned_identity_but_never_a_model_input(lookup
     workflow["page_input"]["fields"].append("sample_id")
     with pytest.raises(ValueError, match="scalar business field"):
         page_record_key(workflow, data)
+
+
+@pytest.mark.parametrize("help_text", [
+    "Compare the selected texts. The result is not saved, does not edit either text, and never approves the pair.",
+    "This answer will not be stored.",
+    "The answer isn't saved.",
+])
+def test_misleading_help_next_to_a_conditional_record_action_targets_the_page(help_text):
+    files = _files(f"{IMPORT} const panel = <section><p>{help_text}</p>{{ok ? {TAG} : null}}</section>;")
+    result = validate_workflow_integration_contract(files, _context())
+    issue, = result["failed_tests"]
+    assert not result["passed"] and issue["path"] == PAGE
+    assert issue["test"] == "workflow_answer_copy"
+    assert "reopen the last answer" in issue["fix_suggestion"]
+
+
+def test_direct_help_requires_a_complete_literal():
+    def check(text):
+        files = _files(f"{IMPORT} const panel = <section>{TAG}{text}</section>;")
+        return validate_workflow_integration_contract(files, _context())
+
+    assert check("The answer is not saved <strong>to this record</strong>.")["passed"]
+    assert check('The answer is not saved{" "}to this record.')["passed"]
+    assert check("The answer is not saved.")["failed_tests"][0]["test"] == "workflow_answer_copy"
+
+
+@pytest.mark.parametrize("qualified", [
+    "The answer is not saved to the record.",
+    "The answer is not saved <strong>to this record</strong>.",
+    'The answer is not saved{" "}to this record.',
+    "The answer is available for this revision.",
+])
+def test_workflow_help_check_preserves_other_features_and_qualified_record_copy(qualified):
+    files = _files(f"""
+        {IMPORT}
+        const example = "The result is not saved.";
+        const page = <main>
+          <section>The result is not saved.</section>
+          <section>
+            <p>The result is not saved.</p>
+            {{/* The result is not saved. */}}
+            <p>{qualified}</p>
+            {TAG}
+          </section>
+        </main>;
+    """)
+    assert validate_workflow_integration_contract(files, _context())["passed"]
 
 
 @pytest.mark.parametrize("jsx", [
