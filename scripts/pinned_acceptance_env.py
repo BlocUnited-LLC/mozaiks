@@ -453,7 +453,9 @@ def spawn_detached(command: Sequence[str], *, environment: Mapping[str, str], cw
             "cwd": str(cwd), "env": dict(environment), "close_fds": True,
         }
         if sys.platform == "win32":
-            flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+            # Give venv launchers a hidden console their child can inherit.
+            # DETACHED_PROCESS leaves the child free to open a new terminal.
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
             try:
                 # Leave the caller's job object too, so the caller's time limit cannot end the host.
                 process = subprocess.Popen(
@@ -529,7 +531,10 @@ def belongs_to(description: str | None, python: str) -> bool:
 
 def terminate(pid: int) -> str:
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, text=True, check=False)
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"], creationflags=subprocess.CREATE_NO_WINDOW,
+            capture_output=True, text=True, check=False,
+        )
         return "taskkill /T /F"
     try:
         os.killpg(os.getpgid(pid), signal.SIGTERM)
