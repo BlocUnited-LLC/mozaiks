@@ -472,7 +472,9 @@ Mixed or unknown literal scope keys require correction by the page owner.
 The client validates dynamic scopes and the host still enforces permissions.
 
 For an editable list, import `useRecordEditor` from `../../lib/recordEditor.js`.
-Assembly supplies the hook only to bundles that import it. It uses
+Assembly supplies the hook only to bundles that import it. The app layout
+registry permits this specific optional executable at `ui/lib/recordEditor.js`.
+Other helpers still need an explicit registered path. The hook uses
 `useRecordSelection` to restore the authorized row and projects only the
 editable keys in the default draft.
 

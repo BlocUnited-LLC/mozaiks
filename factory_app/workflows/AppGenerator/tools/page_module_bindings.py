@@ -53,7 +53,7 @@ def bind_module_actions(path: str, source: str, modules: ModuleActionIndex) -> s
         if not target:
             continue
         if "/" in target:
-            if not imported or args[0].type != "string":
+            if not imported or args[0].type == "identifier":
                 raise ValueError(f"{path}: use the direct named moduleAction import and a literal module/action reference.")
             module, _, action = target.partition("/")
             if (len(args) not in (2, 3) or any(arg.type == "spread_element" for arg in args)

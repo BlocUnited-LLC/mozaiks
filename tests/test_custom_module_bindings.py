@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import yaml
 
 from factory_app.workflows.AppGenerator.tools.assembly_phase import _merge_code_files
 from factory_app.workflows.AppGenerator.tools.page_module_bindings import (
@@ -41,6 +42,18 @@ const scoped = () => moduleAction('notes', 'read', params, {tenant_id, workspace
         "'notes/approve'", '"notes", "approve"').replace("load(1), {signal", "load(1), {}, {signal")
     assert bind_module_actions(PAGE, source, ACTIONS) == expected
     assert bind_module_actions(PAGE, expected, ACTIONS) == expected
+
+
+@pytest.mark.parametrize("target", ["`notes/read`", "('notes/read')", "('notes/read' as const)"])
+def test_wrapped_compact_refs_never_leak_into_the_emitted_client(target):
+    path = PAGE.replace(".jsx", ".tsx")
+    source = IMPORT + f"moduleAction({target}, payload)"
+    assert check_record_calls({path: source}, ACTIONS)[0]["test"] == "page_module_binding"
+    assert bind_module_actions(path, source, ACTIONS) == IMPORT + 'moduleAction("notes", "read", payload)'
+    with pytest.raises(ValueError, match="approved HTTP"):
+        bind_module_actions(path, source.replace("notes/read", "notes/private"), ACTIONS)
+    dynamic = IMPORT + "moduleAction(`notes_${suffix}`, actionId, payload)"
+    assert bind_module_actions(path, dynamic, ACTIONS) == dynamic
 
 
 def test_only_explicit_options_occupy_the_fifth_argument():
@@ -140,6 +153,11 @@ def test_save_materializes_and_replays_the_same_page_without_altering_worker_inp
 
 
 def test_assembly_owns_the_imported_editor_without_adding_it_to_unrelated_pages():
+    from factory_app.workflows.AppGenerator.tools.generated_bundle_scanner import (
+        scan_generated_bundle,
+    )
+    from mozaiksai.core.runtime.app.layout_validation import validate_file_map_layout
+
     def assemble(files):
         return {row["filename"]: row["content"] for row in _merge_code_files([{"code_files": [
             {"filename": path, "content": content} for path, content in files.items()
@@ -152,6 +170,11 @@ def test_assembly_owns_the_imported_editor_without_adding_it_to_unrelated_pages(
     assert "export function useRecordEditor(" in built[EDITOR_PATH]
     assert built[PAGE] == base[PAGE]
     assert assemble(built) == built
+    assert validate_file_map_layout(built).passed
+    assert scan_generated_bundle(built) == []
+    extra = {**built, "ui/lib/unregistered.js": "export const injected = true;"}
+    assert not validate_file_map_layout(extra).passed
+    assert any("ui/lib/unregistered.js" in message for message in scan_generated_bundle(extra))
     alias = base[PAGE].replace("useRecordEditor", "useRecordEditor as useEditor")
     assert assemble({**base, PAGE: alias})[EDITOR_PATH] == built[EDITOR_PATH]
     with pytest.raises(ValueError, match="conflicting implementation"):
@@ -159,7 +182,8 @@ def test_assembly_owns_the_imported_editor_without_adding_it_to_unrelated_pages(
 
 
 @pytest.mark.asyncio
-async def test_initial_worker_admits_bound_typed_output_and_replays_exact_file(monkeypatch):
+@pytest.mark.parametrize("reviewed", [False, True])
+async def test_initial_worker_admits_bound_typed_output_and_replays_exact_file(monkeypatch, reviewed):
     from mozaiksai.core.workflow.outputs.structured import get_structured_outputs_for_workflow
     from tests.test_appgenerator_task_scope import PAGE as WORKER
     from tests.test_appgenerator_task_scope import ROOT, _agent, _task
@@ -174,17 +198,25 @@ async def test_initial_worker_admits_bound_typed_output_and_replays_exact_file(m
             "build_tasks": [task["current_build_task"]]}
     model = get_structured_outputs_for_workflow("AppGenerator")[WORKER]
     payload = model.model_validate({"agent_message": "Done", "pages": [], "custom_route_bundle": bundle})
-    agent = _agent([])
-    agent.ask = AsyncMock(return_value=SimpleNamespace(body=payload.model_dump_json()))
+    roster = yaml.safe_load((ROOT / "AppGenerator/agents.yaml").read_text(encoding="utf-8"))
+    agent = _agent(next(row["prompt_sections"] for row in roster["agents"] if row["name"] == WORKER))
+    reply = payload.model_dump(mode="json")
+    if reviewed:
+        reply.pop("pages")
+    agent.ask = AsyncMock(return_value=SimpleNamespace(body=json.dumps(reply)))
     batch = task_batches.load_task_batches_config("AppGenerator", workflows_root=ROOT).batches[0]
     result = await task_batches._run_one_task(
         workflow_name="AppGenerator", batch=batch, task=task, all_task_items=[task],
-        base_context={"app_build_plan": plan, "build_mode": "initial", "generated_files": {MANIFEST: _files("")[MANIFEST]}},
+        base_context={"app_build_plan": plan, "build_mode": "initial", "app_plan_ready": reviewed,
+                      "generated_files": {MANIFEST: _files("")[MANIFEST]}},
         completed_task_outputs={}, current_batch_outputs={}, agents={WORKER: agent}, chat_id="binding", app_id="notes",
         user_id="owner", semaphore=asyncio.Semaphore(1), fresh_agents_per_task=False,
         agents_factory=None, context_authority_policy=None,
     )
     assert agent.ask.await_count == 1
+    if reviewed:
+        assert "pages" not in agent.ask.await_args.kwargs["response_schema"].model_fields
+    assert result["pages"] == []
     typed = result["custom_route_bundle"]["page_files"][0]["content"]
     assert 'moduleAction("notes", "list_notes", {})' in typed
     assert extract_code_file_map_from_payload(json.loads(json.dumps(result)))[page["path"]] == typed

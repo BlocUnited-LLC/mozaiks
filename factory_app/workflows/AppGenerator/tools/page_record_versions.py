@@ -136,6 +136,18 @@ def _binding_names(node):
         yield from _binding_names(child)
 
 
+def _literal_target(node):
+    while node and node.type in {"parenthesized_expression", "as_expression", "satisfies_expression"}:
+        node = next((child for child in node.named_children if child.type != "comment"), None)
+    if not node:
+        return None
+    if node.type == "string" or (node.type == "template_string" and not any(
+        child.type == "template_substitution" for child in node.named_children
+    )):
+        return node.text.decode()[1:-1]
+    return None
+
+
 def module_calls(path: str, source: str):
     """Share literal resolution between admission and the final assembled-file check."""
     imports: set[bytes] = set()
@@ -158,15 +170,15 @@ def module_calls(path: str, source: str):
             value = node.child_by_field_name("value")
             constant = None
             if (node.type == "variable_declarator" and pattern.type == "identifier" and value
-                    and value.type == "string" and node.parent.type == "lexical_declaration"
+                    and node.parent.type == "lexical_declaration"
                     and node.parent.child(0).text == b"const"):
-                constant = value.text.decode()[1:-1]
+                constant = _literal_target(value)
             for name in _binding_names(pattern):
                 # A second binding anywhere makes a file-wide static substitution unsafe.
                 literals[name] = constant if name not in literals else None
 
     def literal(node):
-        return node.text.decode()[1:-1] if node.type == "string" else literals.get(node.text)
+        return literals.get(node.text) if node.type == "identifier" else _literal_target(node)
 
     for call in calls:
         callee = call.child_by_field_name("function")

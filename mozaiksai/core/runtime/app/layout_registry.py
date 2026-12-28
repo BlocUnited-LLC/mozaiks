@@ -83,6 +83,7 @@ class ArtifactKind(StrEnum):
     APP_UI_AUTH_ADAPTER = "app_ui_auth_adapter"
     APP_UI_EXTENSION_BARREL = "app_ui_extension_barrel"
     APP_UI_MODULE_API = "app_ui_module_api"
+    APP_UI_RECORD_EDITOR = "app_ui_record_editor"
     APP_ADMIN_REGISTRY = "app_admin_registry"
     APP_FRAMEWORK_METADATA = "app_framework_metadata"
     APP_BACKEND_SUPPORT = "app_backend_support"
@@ -682,6 +683,7 @@ def _core_families() -> tuple[ArtifactFamily, ...]:
         _family(ArtifactKind.APP_UI_AUTH_ADAPTER, LayoutOwner.APP_WORKSPACE, Requirement.CONDITIONAL, app, "ui/auth/authAdapter.js", ValidatorIdentifier.GENERATED_APP_VALIDATOR, RuntimeConsumerIdentifier.PLATFORM_HOST, condition=ConditionIdentifier.WHEN_AUTH_ENABLED, security=SecurityClass.EXECUTABLE_STUB, disposition=ArtifactDisposition.RENDER, assignment=(AssignmentKind.PAGE_BUNDLE,), inputs=auth_inputs),
         _family(ArtifactKind.APP_UI_EXTENSION_BARREL, LayoutOwner.APP_WORKSPACE, Requirement.CONDITIONAL, app, "ui/index.js", ValidatorIdentifier.GENERATED_APP_VALIDATOR, RuntimeConsumerIdentifier.PLATFORM_HOST, condition=ConditionIdentifier.WHEN_CUSTOM_ROUTE_DECLARED, security=SecurityClass.EXECUTABLE_STUB, disposition=ArtifactDisposition.RENDER, assignment=(AssignmentKind.PAGE_BUNDLE,), deps=(ArtifactKind.APP_UI_CUSTOM_ROUTE,), inputs=("artifact_declaration", "page")),
         _family(ArtifactKind.APP_UI_MODULE_API, LayoutOwner.PLATFORM, Requirement.CONDITIONAL, app, "ui/lib/moduleApi.js", ValidatorIdentifier.GENERATED_APP_VALIDATOR, RuntimeConsumerIdentifier.PLATFORM_HOST, condition=ConditionIdentifier.WHEN_CUSTOM_ROUTE_DECLARED, security=SecurityClass.EXECUTABLE_STUB, disposition=ArtifactDisposition.RENDER, assignment=(AssignmentKind.PAGE_BUNDLE,), inputs=("action", "artifact_declaration", "module", "page")),
+        _family(ArtifactKind.APP_UI_RECORD_EDITOR, LayoutOwner.PLATFORM, Requirement.OPTIONAL, app, "ui/lib/recordEditor.js", ValidatorIdentifier.GENERATED_APP_VALIDATOR, RuntimeConsumerIdentifier.PLATFORM_HOST, security=SecurityClass.EXECUTABLE_STUB, disposition=ArtifactDisposition.RENDER, assignment=(AssignmentKind.PAGE_BUNDLE,), inputs=("artifact_declaration", "page")),
         _family(ArtifactKind.APP_ADMIN_REGISTRY, LayoutOwner.PLATFORM, Requirement.OPTIONAL, app, "admin/admin_registry.yaml", ValidatorIdentifier.GENERATED_APP_VALIDATOR, RuntimeConsumerIdentifier.PLATFORM_HOST),
         _family(ArtifactKind.APP_FRAMEWORK_METADATA, LayoutOwner.FACTORY, Requirement.OPTIONAL, app, ".mozaiks/pack_provenance.json", ValidatorIdentifier.PROVENANCE_LOADER, RuntimeConsumerIdentifier.PROVENANCE_LOADER),
         _family(ArtifactKind.APP_BACKEND_SUPPORT, LayoutOwner.APP_WORKSPACE, Requirement.OPTIONAL, app, "backend/admin_config.py", ValidatorIdentifier.GENERATED_APP_VALIDATOR, RuntimeConsumerIdentifier.PLATFORM_HOST, security=SecurityClass.EXECUTABLE_STUB, disposition=ArtifactDisposition.RENDER, assignment=(AssignmentKind.API_SURFACE,), inputs=application_inputs),
