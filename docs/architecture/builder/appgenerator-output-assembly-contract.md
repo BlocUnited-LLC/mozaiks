@@ -98,6 +98,15 @@ model-facing dependency envelope drops `_ag2_task_lifecycle`. Accepted
 outputs remain in the envelope, and hooks, diagnostics and resume keep
 the complete records. Scheduling and file ownership are unchanged.
 
+For a verified initial page assignment, AppSchemaAgent reads the brief once
+under `[initial_message]`. The model-facing plan references the matching
+`current_task` in the same request. The task carries the complete acceptance
+criteria, owned paths and dependencies. Sibling tasks and design inputs stay
+visible. A differing row, a custom exposure template or a correction without
+the assignment envelope retains the full plan. Revisions and recovery retain
+their original instructions. This projection never edits the approved plan,
+the inputs seen by hooks or the saved evidence.
+
 ## Runtime Smoke Fixture Ownership
 
 For a new design, select packs for requested capabilities and their required

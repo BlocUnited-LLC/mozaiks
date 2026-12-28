@@ -1385,15 +1385,9 @@ async def _run_one_task(
     # Schema-bound workers use their own response keys. Keep the complete
     # task and AG2 events for hooks, admission, checkpoints and recovery.
     schema_bound = app_build_task or bool(identity)
-    field = batch.worker.prompt_field
-    split_brief = identity and field not in identity.values() and prompt == str(task[field]).strip()
-    envelope = TaskBatchEnvelope.from_context(
-        task_context, include_lifecycle=not schema_bound,
-        prompt_field=field if split_brief else None,
-    )
-    scoped_prompt = envelope.prompt(prompt, echo_identity=not schema_bound, response_fields=identity)
+    retained_context = ""
     if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle":
-        scoped_prompt += await retained_workflow_page_prompt(base_context, _normalize_owned_paths(task.get("owned_paths")))
+        retained_context = await retained_workflow_page_prompt(base_context, _normalize_owned_paths(task.get("owned_paths")))
     retained_ask_callers: dict[str, RetainedAskRead] = {}
     retained_service_module = None
     if workflow_name == "AppGenerator" and task.get("task_type") in {"module_contract", "business_services"}:
@@ -1402,7 +1396,7 @@ async def _run_one_task(
         retained_prompt, retained_ask_callers = await retained_custom_action_context(
             base_context, module_id, all_task_items, for_service=is_service,
         )
-        scoped_prompt += retained_prompt
+        retained_context = retained_prompt
         if is_service and retained_prompt and any(
             path in (task.get("owned_paths") or ())
             for path in (f"modules/{module_id}/backend/handler.py", f"modules/{module_id}/backend/base_handler.py")
@@ -1555,6 +1549,14 @@ async def _run_one_task(
             )
 
             scope = app_worker_scope(agent, agent_name, registry.get(agent_name), task, task_context)
+        field = batch.worker.prompt_field
+        referenced = scope and scope.assignment_view and field == "initial_message" and not (prior_failure or recovery_episode)
+        split_brief = (identity or referenced) and field not in identity.values() and prompt == str(task[field]).strip()
+        envelope = TaskBatchEnvelope.from_context(
+            task_context, include_lifecycle=not schema_bound,
+            prompt_field=field if split_brief else None,
+        )
+        scoped_prompt = envelope.prompt(prompt, echo_identity=not schema_bound, response_fields=identity) + retained_context
         stop_at = min(attempts, spent + 1) if prior_failure or operator_output is not None else attempts
         for _attempt in range(spent, stop_at):
             attempt_prompt = scoped_prompt
