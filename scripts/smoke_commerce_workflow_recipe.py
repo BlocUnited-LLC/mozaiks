@@ -4,8 +4,9 @@ The real DesignDocs save/review, AgentGenerator contracts/materialization, app
 loader, module permissions/persistence, session router, workflow-input admission,
 and journey advancement run unchanged. Model replies and socket transport are
 explicit fixtures: this is not live-model or full production-host acceptance.
-Run against a runtime containing the reviewed workflow-input prerequisite; this
-script does not copy that runtime into the Commerce lane or merge it.
+With --refine the browser runs two additional authenticated checkouts in the
+same store. Only the fulfillment threshold changes in the workflow draft.
+This scripts a revision without a Studio edit, promotion, or payment.
 """
 from __future__ import annotations
 
@@ -44,10 +45,16 @@ def arguments():
     parser.add_argument("--mongo-uri", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--variant", choices=("standard", "careful"), default="standard")
+    parser.add_argument("--refine", action="store_true",
+                        help="Script a $100 to $10 fulfillment-only workflow draft in the same Store.")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--web-root", type=Path)
     parser.add_argument("--serve", action="store_true")
     args = parser.parse_args()
+    if args.refine and not __debug__:
+        parser.error("--refine requires assertions enabled")
+    if args.refine and args.variant != "standard":
+        parser.error("--refine starts from the standard listing and fulfillment policy")
     mongo = urlsplit(args.mongo_uri)
     if mongo.scheme != "mongodb" or mongo.hostname not in {"127.0.0.1", "localhost", "::1"} or mongo.username or mongo.password:
         parser.error("--mongo-uri must name an isolated loopback Mongo without credentials")
@@ -175,6 +182,7 @@ def create_harness(args):
     from mozaiksai.core.session.router import SessionRouter
     from mozaiksai.core.transport.simple_transport import SimpleTransport
     from mozaiksai.core.workflow.agents import factory
+    from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
     from mozaiksai.core.workflow.context.frozen import detach
     from mozaiksai.core.workflow.context.structured_output_overlay import StructuredOutputOverlay
     from mozaiksai.core.workflow.context.variables import _load_context_async
@@ -212,6 +220,12 @@ def create_harness(args):
     token = jwt.encode(claims, signing_key, algorithm="HS256")
     readonly_token = jwt.encode({**claims, "scopes": ["commerce.catalog.read", "commerce.orders.read"]},
                                 signing_key, algorithm="HS256")
+    customer_scopes = ["commerce.catalog.read", "commerce.cart.manage", "commerce.checkout.start", "commerce.orders.read"]
+    customers = {
+        actor: jwt.encode({**claims, "sub": actor, "scopes": customer_scopes}, signing_key, algorithm="HS256")
+        for actor in ("synthetic-buyer-a", "synthetic-buyer-b") if args.refine
+    }
+    notices = []  # Observe attempted receipt dispatches only, including the explicit event replay.
     state = {"app_id": app_id, "user_id": user_id, "variant": args.variant, "database": database,
              "selection_status": "not_started", "review": None, "generated": False,
              "results": [], "events": [], "triggers": [], "graph": {"nodes": [], "edges": []},
@@ -221,6 +235,10 @@ def create_harness(args):
                  "Event launches are verified independently; unattended BackendOnly journey advancement is not supported by this qualification.",
                  "The FastAPI harness mounts real workflow routes and backend owners; this is not the complete production host/shell.",
                  "Notification delivery is outside this fixture host; no receipt, shipment, payment or refund is sent."]}
+    if args.refine:
+        state["limitations"].append(
+            "Two signed fixture customers use generated pages. A scripted draft and synthetic paid callbacks "
+            "do not exercise hosted login, live checkout, a Studio edit, or app activation.")
     review_ready = asyncio.Event()
     review_reply = None
     provider_contexts = {}
@@ -266,9 +284,11 @@ def create_harness(args):
             data = jwt.decode(raw[7:], signing_key, algorithms=["HS256"])
         except jwt.InvalidTokenError as error:
             raise HTTPException(401, "Invalid fixture bearer token") from error
-        if data.get("app_id") != app_id or data.get("sub") != user_id:
+        subject = data.get("sub")
+        customer = subject in customers and request.url.path.startswith("/api/modules/commerce/")
+        if data.get("app_id") != app_id or (subject != user_id and not customer):
             raise HTTPException(403, "Fixture scope mismatch")
-        return UserPrincipal(user_id=user_id, app_id=app_id, email=None, name=None, roles=[],
+        return UserPrincipal(user_id=subject, app_id=app_id, email=None, name=None, roles=[],
                              scopes=data["scopes"], raw_claims=data, auth_provenance="token_validated")
 
     async def use_review(_tool=None, payload=None, **kwargs):
@@ -348,6 +368,7 @@ def create_harness(args):
                               "user_id": user_id, "status": 1, "run_completed": True}
             await send_event({"type": "fixture.workflow_completed", "data": row}, chat_id)
             await orchestrator.handle_run_complete(last_completed)
+            row["settled"] = True
         except Exception as error:
             row.update(status="failed", error=repr(error))
             await send_event({"type": "fixture.workflow_failed", "data": row}, chat_id)
@@ -360,6 +381,37 @@ def create_harness(args):
     async def create_event_session(**kwargs):
         # Event dispatch owns its own admission; no socket identity or journey is invented.
         return await launcher.create_routed_chat_session(**kwargs, persistence_manager=pm)
+
+    async def register_bundle(authored, root: Path, *, parent=None):
+        entries = materialize_bundle_entries(authored, fixture["workflows_spec"], context_variables=context)
+        registry = compile_pack_metadata(fixture["pack_metadata"], bundle_entries=entries,
+                                        workflows_spec=fixture["workflows_spec"], pack_name=fixture["pack_name"])
+        for entry in entries:
+            for file in entry["files"]:
+                path = root / entry["workflow_name"] / file["filename"]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(file["content"], encoding="utf-8")
+        registry_path = root / "extended_orchestration/extension_registry.json"
+        registry_path.parent.mkdir(parents=True, exist_ok=True)
+        registry_path.write_text(registry_content(registry), encoding="utf-8")
+        workflow_context = context.snapshot()
+        chat = f"threshold-{run_id}" if parent else f"agent-{run_id}"
+        if parent:
+            workflow_context["artifact_version_id"] = parent
+        workflow_context.update(app_id=app_id, workflow_name="AgentGenerator", chat_id=chat,
+            pack_name=fixture["pack_name"], workflows_spec=fixture["workflows_spec"],
+            workflow_registry=registry)
+        workflow_context = ContextVariablesBridge(workflow_context)
+        workflow_archive = (root.parent if parent else args.output_dir) / "CommerceOperations.zip"
+        _build_pack_zip(bundle_dirs=[(entry["workflow_name"], root / entry["workflow_name"])
+                                    for entry in entries], output_path=workflow_archive, workflow_registry=registry)
+        metadata = extract_workflow_integration_metadata_from_bundle_entries(entries,
+            bundle_name="CommerceOperations", context_variables=workflow_context)
+        workflow_record = await _register_workflow_bundle_artifact_version(app_id=app_id, user_id=user_id,
+            workflow_name="AgentGenerator", chat_id=chat, bundle_name="CommerceOperations",
+            zip_path=workflow_archive, context_variables=workflow_context, workflow_integration_metadata=metadata,
+            workflow_registry=registry, artifact_store=build_store)
+        return workflow_record, registry
 
     async def materialize():
         quality = run_workflow_bundle_quality_gate(bundle_entries=fixture["bundle_entries"], context_variables=context)
@@ -407,32 +459,7 @@ def create_harness(args):
             path = workspace / "app" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
-        entries = materialize_bundle_entries(fixture["bundle_entries"], fixture["workflows_spec"])
-        registry = compile_pack_metadata(fixture["pack_metadata"], bundle_entries=entries,
-                                        workflows_spec=fixture["workflows_spec"], pack_name=fixture["pack_name"])
-        for entry in entries:
-            for file in entry["files"]:
-                path = workspace / "workflows" / entry["workflow_name"] / file["filename"]
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(file["content"], encoding="utf-8")
-        registry_path = workspace / "workflows/extended_orchestration/extension_registry.json"
-        registry_path.parent.mkdir(parents=True, exist_ok=True)
-        registry_path.write_text(registry_content(registry), encoding="utf-8")
-        workflow_context = context.snapshot()
-        workflow_context.update(app_id=app_id, workflow_name="AgentGenerator", chat_id=f"agent-{run_id}",
-            pack_name=fixture["pack_name"], workflows_spec=fixture["workflows_spec"],
-            workflow_registry=registry)
-        from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
-        workflow_context = ContextVariablesBridge(workflow_context)
-        workflow_archive = args.output_dir / "CommerceOperations.zip"
-        _build_pack_zip(bundle_dirs=[(entry["workflow_name"], workspace / "workflows" / entry["workflow_name"])
-                                    for entry in entries], output_path=workflow_archive, workflow_registry=registry)
-        metadata = extract_workflow_integration_metadata_from_bundle_entries(entries,
-            bundle_name="CommerceOperations", context_variables=workflow_context)
-        workflow_record = await _register_workflow_bundle_artifact_version(app_id=app_id, user_id=user_id,
-            workflow_name="AgentGenerator", chat_id=f"agent-{run_id}", bundle_name="CommerceOperations",
-            zip_path=workflow_archive, context_variables=workflow_context, workflow_integration_metadata=metadata,
-            workflow_registry=registry, artifact_store=build_store)
+        workflow_record, registry = await register_bundle(fixture["bundle_entries"], workspace / "workflows")
         state["workflow_build_record_id"] = workflow_record.id
         os.environ["MOZAIKS_WORKFLOWS_PATH"] = str(workspace / "workflows")
         os.environ["MOZAIKS_APP_WORKSPACE_PATH"] = str(workspace)
@@ -472,7 +499,7 @@ def create_harness(args):
                 auto_start=False)
             state["triggers"].append(result)
             return result
-        event_router = ModuleEventRouter(loaded.modules, capability_invoker=invoke)
+        event_router = ModuleEventRouter(loaded.modules, capability_invoker=invoke, notification_store=notices.append)
         event_router.register(dispatcher)
         # Capture envelopes without changing reaction dispatch.
         original_emit = dispatcher.emit
@@ -495,7 +522,7 @@ def create_harness(args):
         product = (await seed("create_product", {"title": "Synthetic canvas bag", "price_amount": 25,
             "description": "A durable reusable canvas bag with a stitched pocket.", "status": "draft",
             "currency": "USD", "track_inventory": True, "inventory_quantity": 5}))["product"]
-        sellable = (await seed("create_product", {"title": "Synthetic notebook", "price_amount": 25,
+        sellable = (await seed("create_product", {"title": "Synthetic notebook", "price_amount": 10.01 if args.refine else 25,
             "description": "Fixture notebook for an isolated checkout.", "status": "active",
             "currency": "USD", "track_inventory": True, "inventory_quantity": 5}))["product"]
         await seed("add_cart_item", {"product_id": sellable["product_id"], "quantity": 1})
@@ -503,6 +530,9 @@ def create_harness(args):
         order = (await seed("record_checkout_result", checkout_result_params(checkout["order"]["order_id"], run_id),
             internal=True))["order"]
         state["fixture_records"] = {"product_id": product["product_id"], "order_id": order["order_id"]}
+        if args.refine:
+            app.state.synthetic_checkout = seed
+            state["fixture_records"]["sellable_id"] = sellable["product_id"]
         operations = {"schema_version": "mozaiks.app_page.v1", "name": "operations", "route": "/operations",
             "title": "Commerce operations", "page_type": "analytics_dashboard", "layout": "full-width",
             "sections": [{"id": "operations", "primitive": "PageHeader", "config": {
@@ -701,6 +731,8 @@ def create_harness(args):
         if len(calls) >= 12:
             raise HTTPException(429, "Bounded fixture request allowance exhausted")
         call = {"workflow": workflow, "stage": "loader" if loader else "result", "fixture": True}
+        if args.refine and not loader and workflow in ("PaidOrderReview", "Fulfillment"):
+            call["limit"] = bridge.get("fulfillment_limit_amount")
         calls.append(call)
         contents = [message.get("content", "") for message in body.get("messages") or []]
         prompt = "\n".join(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
@@ -717,7 +749,7 @@ def create_harness(args):
         else:
             expected = detach(bridge.get("paid_order"))
         try:
-            if any(credential in prompt for credential in (token, readonly_token, signing_key)):
+            if any(credential in prompt for credential in (token, readonly_token, signing_key, *customers.values())):
                 raise ValueError("Fixture authentication material reached a model request")
             for key, value in expected.items():
                 if key.lower() not in prompt.lower() or str(value) not in prompt:
@@ -737,7 +769,104 @@ def create_harness(args):
 
     @app.get("/fixture/config")
     async def config():
-        return json_value({**state, "token": token, "readonly_token": readonly_token})
+        return json_value({**state, "token": token, "readonly_token": readonly_token, "refine": args.refine})
+
+    if args.refine:
+        from zipfile import ZipFile
+
+        from mozaiksai.core.runtime.persistence.naming import collection_name_for
+
+        async def snapshot():
+            rows = {}
+            for name in ("products", "orders", "checkout_requests"):
+                collection = collection_name_for(app_id=app_id, module_id="commerce", entity_name=name)
+                rows[name] = await db[collection].find({}).sort("_id", 1).to_list(length=10)
+            return rows
+
+        async def revise_threshold():
+            # Save the new workflow draft separately. Never regenerate the app or seed it again.
+            root = args.output_dir / "revision/workflows"
+            authored = fixture_module.threshold_revision(fixture["bundle_entries"])
+            gate = run_workflow_bundle_quality_gate(bundle_entries=authored, context_variables=context)
+            if not gate["passed"]:
+                raise ValueError("Revised workflows failed validation")
+            parent = state["workflow_build_record_id"]
+            child, registry = await register_bundle(authored, root, parent=parent)
+            assert child.parent_build_record_id == parent and child.id != parent
+            assert child.lifecycle_status == "draft" and child.validation_status == "pending"
+            assert child.canonical_inputs_version["design_docs"] == context.get("design_docs_artifact_version_id")
+            assert registry == state["workflow_registry"]
+            archive = root.parent / "CommerceOperations.zip"
+            assert hashlib.sha256(archive.read_bytes()).hexdigest() == child.files_manifest[0].sha256
+            with ZipFile(args.output_dir / "CommerceOperations.zip") as old, ZipFile(archive) as new:
+                assert sorted(old.namelist()) == sorted(new.namelist())
+                changed = sorted(name for name in new.namelist() if new.read(name) != old.read(name))
+                assert changed == ["Fulfillment/context_variables.yaml", "PaidOrderReview/context_variables.yaml"]
+                for path in changed:
+                    target = workspace / "workflows" / path
+                    assert target.read_bytes() == old.read(path)
+                    target.write_bytes(new.read(path))
+                    if workflow_manager.reload_workflow(Path(path).parts[0]).get("error"):
+                        raise ValueError("Failed to load the revised threshold")
+            return {"parent": parent, "child": child.id, "changed": changed}
+
+        @app.post("/fixture/refine/{step}")
+        async def refine(request: Request, step: str):
+            owner = await principal(request)
+            if owner.user_id != user_id or not {"commerce.orders.read", "commerce.orders.manage"} <= set(owner.scopes):
+                raise HTTPException(403, "Merchant required")
+            if step == "customers":
+                return customers
+            if step not in {"apply", "replay"} or not state["generated"]:
+                raise HTTPException(400, "Invalid fixture step")
+            rows = await snapshot()
+            orders = {doc["actor_id"]: doc for doc in rows["orders"]}
+            assert len(rows["orders"]) == len(rows["checkout_requests"]) == 3
+            assert len(rows["products"]) == 3
+            assert set(orders) == {user_id, *customers}
+            assert orders[user_id]["order_id"] == state["fixture_records"]["order_id"]
+            assert orders[user_id]["status"] == "fulfilled" and orders[user_id]["total_amount"] == 1001
+            if step == "apply":
+                assert "revision" not in state
+                for actor, amount in zip(customers, (1000, 1001), strict=True):
+                    pending = orders[actor]
+                    assert pending["total_amount"] == amount and pending["status"] == "checkout_pending"
+                    await app.state.synthetic_checkout("record_checkout_result",
+                        checkout_result_params(pending["order_id"], f"{run_id}-{actor}"), internal=True)
+                paid = await snapshot()
+                assert all(d["status"] == "paid" for d in paid["checkout_requests"])
+                assert all(d["status"] == "paid" for d in paid["orders"] if d["actor_id"] in customers)
+                state["revision"] = await revise_threshold()
+                assert await snapshot() == paid
+                return state["revision"]
+
+            assert "revision" in state
+            for actor, status in zip(customers, ("fulfilled", "paid"), strict=True):
+                assert orders[actor]["status"] == status
+                fulfillment = orders[actor]["fulfillment"]
+                if status == "fulfilled":
+                    assert fulfillment["status"] == status and fulfillment["updated_by"] == user_id
+                else:
+                    assert fulfillment["status"] == "not_started"
+            counts = (len(state["events"]), len(state["triggers"]), len(notices))
+            for actor, record in orders.items():
+                ref = run_id if actor == user_id else f"{run_id}-{actor}"
+                assert record["payment"]["provider_reference"] == f"fixture-{ref}"
+                replayed = await app.state.synthetic_checkout("record_checkout_result",
+                    checkout_result_params(record["order_id"], ref), internal=True)
+                assert replayed["idempotent"] is True and replayed["order"]["status"] == record["status"]
+            assert counts == (len(state["events"]), len(state["triggers"]), len(notices))
+            assert await snapshot() == rows
+            paid_events = [e for e in state["events"] if e["type"] == "domain.commerce.order.paid"]
+            receipt_ids = {n["notification_id"] for n in notices}
+            assert len(paid_events) == len(receipt_ids) == 3
+            assert {e["payload"]["buyer_id"] for e in paid_events} == set(orders)
+            for event in paid_events:
+                recipients = [n["audience"]["user_ids"] for n in notices if n["source_event_id"] == event["id"]]
+                buyer = event["payload"]["buyer_id"]
+                assert orders[buyer]["order_id"] == event["payload"]["order_id"]
+                assert recipients and all(ids == [buyer] for ids in recipients)
+            return {"orders": len(orders), "receipt_ids": len(receipt_ids), "replays": len(orders)}
 
     @app.post("/fixture/select")
     async def select():

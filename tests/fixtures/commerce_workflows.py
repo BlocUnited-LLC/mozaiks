@@ -320,6 +320,21 @@ def commerce_workflow_fixture(variant: str = "standard") -> dict[str, Any]:
             "workflow_registry": graph, "app_files": _receiver_files()}
 
 
+def threshold_revision(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Script only the merchant's fulfillment edit, independent of the listing policy."""
+    revised = copy.deepcopy(entries)
+    for workflow in ("PaidOrderReview", "Fulfillment"):
+        (bundle,) = [item for item in revised if item["workflow_name"] == workflow]
+        (context,) = [item for item in bundle["files"] if item["filename"] == "context_variables.yaml"]
+        config = yaml.safe_load(context["content"])
+        source = config["definitions"]["fulfillment_limit_amount"]["source"]
+        if source != {"type": "config", "default": VARIANTS["standard"]["fulfillment_limit_amount"]}:
+            raise ValueError("Expected the original standard fulfillment policy")
+        source["default"] = VARIANTS["careful"]["fulfillment_limit_amount"]
+        context["content"] = yaml.safe_dump(config, sort_keys=False)
+    return revised
+
+
 def _receiver_files() -> dict[str, str]:
     """The generated app owns its two subscriptions and workflow capabilities."""
     module = {"schema_version": "mozaiks.module.v1",
