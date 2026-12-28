@@ -75,6 +75,9 @@ def test_reviewed_revision_owns_edit_without_parallel_canonical_update(persisten
 def test_page_input_survives_structured_save_without_adding_trigger_or_writes(persistence):
     context = _context()
     models, _ = load_workflow_structured_outputs("DesignDocs")
+    help_text = models["DesignSurface"].model_fields["page_input"].description
+    assert "record" in help_text and "same tab" in help_text
+    assert "or saved answer" not in help_text
     bundle = models["DesignDocsBundle"].model_validate(_bundle()).model_dump(mode="json")
     result = inventory._save(context, bundle)
     assert result["outcome"] == "saved", result

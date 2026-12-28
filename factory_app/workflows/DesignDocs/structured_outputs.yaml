@@ -85,7 +85,7 @@ models:
         type: union
         variants: [DesignPageInput, 'null']
         default: null
-        description: On an app workflow surface only, bind a user-requested answer shown on a page to selected record fields. This starts a visible UserDriven workflow with no background trigger, result write or saved answer. Null for all other workflows and surfaces.
+        description: On an app workflow surface only, bind selected record fields to a visible UserDriven workflow with no background trigger or record write. The last answer can reopen for the same revision in the same tab. Null for other workflows and surfaces.
       integrations:
         type: optional_list
         items: str

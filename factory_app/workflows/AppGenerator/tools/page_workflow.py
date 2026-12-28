@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import PurePosixPath
 
 from factory_app.workflows._shared.generated_ui_contract import (
     jsx_nodes,
     resolve_registered_component_files,
 )
-from factory_app.workflows.DesignDocs.tools.page_input import page_record_key
+from factory_app.workflows.DesignDocs.tools.page_input import PAGE_ANSWER_GUIDANCE, page_record_key
 
 
 def _page_files(files: dict[str, str]) -> dict[str, str]:
@@ -226,8 +227,9 @@ def _hidden_on_restore(tag, record: bytes) -> bool:
     return True
 
 
-def _renders_action(source: str, path: str, workflow: str, fields: list[str], row_key: str) -> bool:
-    imported = rendered = False
+def _record_actions(source: str, path: str, workflow: str, fields: list[str], row_key: str) -> list:
+    imported = False
+    actions = []
     for node in jsx_nodes(source, tsx=PurePosixPath(path).suffix == ".tsx"):
         if node.type == "import_statement":
             if _literal(node.child_by_field_name("source")) != "@mozaiks/chat-ui":
@@ -237,8 +239,45 @@ def _renders_action(source: str, path: str, workflow: str, fields: list[str], ro
                     if names.type == "named_imports":
                         imported |= any(item.text == b"RecordWorkflowAction" for item in names.named_children)
         elif (name := node.child_by_field_name("name")) and name.text == b"RecordWorkflowAction":
-            rendered |= _matches_action(node, workflow, fields, row_key)
-    return imported and rendered
+            if _matches_action(node, workflow, fields, row_key):
+                actions.append(node)
+    return actions if imported else []
+
+
+_DENIES_ANSWER_STORAGE = re.compile(
+    r"(?:^|[.!?]\s+)(?:(?:the|this|your)\s+)?(?:answer|result|response)\s+"
+    r"(?:is not|isn['’]t|is never|will not be|won['’]t be)\s+(?:saved|stored|retained)(?=\s*(?:[.,;!]|$))",
+    re.IGNORECASE,
+)
+
+
+def _misleading_answer_help(action) -> bool:
+    """Inspect literal help beside this action, even when the button is conditional."""
+    anchor = action.parent if action.type == "jsx_opening_element" else action
+    while anchor.parent and anchor.parent.type in {
+        "jsx_expression", "ternary_expression", "binary_expression", "parenthesized_expression",
+    }:
+        anchor = anchor.parent
+    if not anchor.parent or anchor.parent.type != "jsx_element":
+        return False
+    for child in (anchor.prev_named_sibling, anchor.next_named_sibling):
+        if child is None:
+            continue
+        # A later span or expression can qualify the claim, e.g. "to this record".
+        if child.type == "jsx_text":
+            following = child.next_named_sibling
+            if following and following != anchor and following.type != "jsx_closing_element":
+                continue
+        elif child.type == "jsx_element":
+            if child.named_child_count != 3:
+                continue
+            opening, child, _ = child.named_children
+            name = opening.child_by_field_name("name")
+            if not name or name.text not in {b"p", b"small", b"span"}:
+                continue
+        if child.type == "jsx_text" and _DENIES_ANSWER_STORAGE.search(" ".join(child.text.decode().split())):
+            return True
+    return False
 
 
 def validate_page_workflows(files: dict[str, str], workflows: list[dict]) -> list[dict]:
@@ -265,7 +304,13 @@ def validate_page_workflows(files: dict[str, str], workflows: list[dict]) -> lis
                 "error": str(error), "fix_suggestion": "Restore the approved source collection, fields and record key.",
             })
             continue
-        if path and _renders_action(files[path], path, name, fields, row_key):
+        if path and (actions := _record_actions(files[path], path, name, fields, row_key)):
+            if any(_misleading_answer_help(action) for action in actions):
+                failures.append({
+                    "test": "workflow_answer_copy", "path": path,
+                    "error": f"The help for {name} incorrectly says its answer is never saved.",
+                    "fix_suggestion": f"Correct only the workflow help. {PAGE_ANSWER_GUIDANCE}",
+                })
             if path in checked_loaders:
                 continue
             checked_loaders.add(path)
