@@ -4,7 +4,10 @@ export function createNativeAuthorizationTransport({ App, Browser, timeoutMs = 1
   return {
     async open({ url, callbackUri }) {
       if (active) throw new Error('A sign-in or sign-out is already in progress');
+      const states = new URL(url).searchParams.getAll('state');
+      if (states.length !== 1 || !states[0]) throw new Error('Missing or ambiguous authorization state');
       active = true;
+      let browserRequested = false;
       let settled = false;
       let disposed = false;
       let timer;
@@ -28,13 +31,21 @@ export function createNativeAuthorizationTransport({ App, Browser, timeoutMs = 1
         const navigate = async () => {
           await register(App.addListener('appUrlOpen', event => {
             if (typeof event.url !== 'string' || event.url.includes('#')) return;
-            if (event.url.split('?')[0] === callbackUri) finish(null, event.url);
+            if (event.url.split('?')[0] !== callbackUri) return;
+            // Android may replay a previous logout on this same URI during registration.
+            // Once we request the browser, surface mismatches to the shared validator.
+            if (!browserRequested) {
+              const incoming = new URL(event.url).searchParams.getAll('state');
+              if (incoming.length === 1 && incoming[0] && incoming[0] !== states[0]) return;
+            }
+            finish(null, event.url);
           }));
           if (settled) return completed;
           await register(Browser.addListener('browserFinished', () => {
             finish(new Error('Browser sign-in or sign-out was cancelled'));
           }));
           if (settled) return completed;
+          browserRequested = true;
           await Browser.open({ url });
           return completed;
         };
