@@ -47,8 +47,7 @@ SPLIT_MODULES: tuple[tuple[str, str], ...] = (
     ("support", "support"),
 )
 
-# 71 since #1325 added billing_portal.get_my_subscription (the profile Plan & billing page).
-EXPECTED_ACTION_COUNT = 71
+EXPECTED_ACTION_COUNT = 72
 
 
 def _module_yaml(pack: str, module: str) -> dict[str, Any]:
@@ -537,6 +536,31 @@ async def test_commerce_raw_event_type_still_recorded() -> None:
     )
     assert result["success"] is True
     assert updates_seen["payment_event"]["event_type"] == "checkout.session.expired"
+
+
+async def test_commerce_order_summary_is_scoped_and_excludes_internal_fields() -> None:
+    from unittest.mock import AsyncMock
+
+    modules = _load_backend("commerce", "commerce", ["schemas", "policy", "repo", "service"])
+    order = {
+        "order_id": "private-id", "actor_id": "buyer", "status": "paid", "total_amount": 1001,
+        "items": [{"title": "Notebook", "quantity": 1, "cost": 200, "product_id": "internal"}],
+        "fulfillment": {"status": "not_started", "notes": "private"}, "currency": "USD",
+        "payment": {"provider_reference": "internal"}, "receipt_id": "internal",
+    }
+    orders = SimpleNamespace(get=AsyncMock(side_effect=lambda ctx, order_id: order if order_id == "private-id" else None))
+    service = modules["service"].CommerceService(
+        products=object(), carts=object(), orders=orders, checkout_requests=object()
+    )
+    buyer = SimpleNamespace(user_id="buyer", permissions=["commerce.orders.read"])
+    manager = SimpleNamespace(user_id="merchant", permissions=["commerce.orders.read", "commerce.orders.manage"])
+    peer = SimpleNamespace(user_id="other", permissions=["commerce.orders.read"])
+    expected = {"allowed": True, "status": "paid", "fulfillment": "not_started",
+                "total_display": "USD 10.01", "items": [{"title": "Notebook", "quantity": 1}]}
+    for principal in (buyer, manager):
+        assert await service.get_order_summary(principal, order_id="private-id") == expected
+    for principal, key in [(peer, "private-id"), (buyer, "missing"), (SimpleNamespace(), "private-id")]:
+        assert await service.get_order_summary(principal, order_id=key) == {"allowed": False}
 
 
 async def test_commerce_checkout_result_from_another_provider_is_refused() -> None:

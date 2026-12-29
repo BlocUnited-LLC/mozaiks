@@ -602,6 +602,21 @@ class CommerceService:
             return {"order": None, "error": "order not found"}
         return {"order": serialize_order(order)}
 
+    async def get_order_summary(self, ctx, *, order_id: str) -> dict[str, Any]:
+        """Use the existing order policy for both route admission and display."""
+        if not _require_actor(ctx) and not can_manage_orders(ctx):
+            return {"allowed": False}
+        order = (await self.get_order(ctx, order_id=order_id))["order"]
+        if not order:
+            return {"allowed": False}
+        return {
+            "allowed": True,
+            "status": order["status"],
+            "fulfillment": (order.get("fulfillment") or {}).get("status", "not_started"),
+            "total_display": order["total_display"],
+            "items": [{"title": item["title"], "quantity": item["quantity"]} for item in order["items"]],
+        }
+
     async def update_order_status(
         self,
         ctx,

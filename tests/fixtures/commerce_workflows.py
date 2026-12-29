@@ -454,10 +454,15 @@ def commerce_design_bundle() -> dict[str, Any]:
              "Start independent listing review or paid-order review; paid_order continues to Fulfillment."),
         )],
     )
+    bundle["experience_spec"]["pages"].append({
+        "name": "Order details", "ui_surface": "custom_react_page", "route": "/orders/:orderId",
+        "layout": "full-width", "intent": "Load the selected order for the authorized viewer on navigation and reload.",
+        "sections": [{"id": "summary", "primitive": "SurfaceCard", "intent": "Show items, total and fulfillment."}],
+    })
     bundle["surface_map"]["surfaces"] = [
         {"surface_id": "commerce", "label": "Commerce", "surface_kind": "module", "owner": "app",
          "source_capability_packs": ["commerce"], "primary_entities": ["Product", "Cart", "Order", "CheckoutRequest"],
-         "owned_pages": ["Products", "Product", "Cart", "Orders"],
+         "owned_pages": ["Products", "Product", "Cart", "Orders", "Order details"],
          "notes": "Retain the common commerce pack templates, canonical records and backend action permissions."},
         {"surface_id": "commerce_operations", "label": "Operations", "surface_kind": "ui_only", "owner": "app",
          "source_capability_packs": ["commerce"], "primary_entities": [], "owned_pages": ["Operations"],

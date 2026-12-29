@@ -75,6 +75,12 @@ required_outputs:
     owner: templates
   - path: ui/pages/orders.yaml
     owner: templates
+  - path: ui/route_manifest.json
+    owner: templates
+  - path: ui/index.js
+    owner: templates
+  - path: ui/pages/custom/orderid.jsx
+    owner: templates
 
 forbidden_outputs:
   - path_prefix: modules/ecommerce/
@@ -107,6 +113,8 @@ runtime_boundaries:
     rule: This pack is single-merchant commerce. Seller onboarding, seller payouts, disputes, commissions, and seller-specific dashboards belong in a later commerce_marketplace overlay pack.
   - id: dynamic_detail_routes
     rule: Product detail routes that must read route params, poll checkout state, or branch on async response state should use custom_route_bundle. Declarative page schemas can still provide the products, cart, and orders operational surfaces.
+  - id: order_detail
+    rule: The pack owns /orders/:orderId as a hidden authenticated page. Use commerce.get_order_summary for the route guard and buyer-facing details. Preserve the existing commerce.orders.read and order ownership checks.
   - id: coordinated_review_recipe
     rule: >-
       Only when the approved concept requests AI listing review and post-payment
