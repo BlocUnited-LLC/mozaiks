@@ -125,9 +125,9 @@ def _invalid_scope_key(scope) -> str | None:
     return None
 
 
-def helper_imports(node, filename: bytes, member: bytes):
+def named_imports(node, module: bytes, member: bytes):
     source = node.child_by_field_name("source")
-    if not source or source.text[1:-1] != b"../../lib/" + filename:
+    if not source or source.text[1:-1] != module:
         return
     for clause in node.named_children:
         for names in clause.named_children:
@@ -204,9 +204,10 @@ def _local_bindings(node):
         if node.type.endswith("_declaration") or node.type == "variable_declarator":
             owners = _FUNCTION_SCOPES if node.parent.type == "variable_declaration" else _LEXICAL_SCOPES
             scope = node.parent
-        if (node.type == "variable_declarator" and pattern and pattern.type == "identifier"
-                and node.parent.child(0).text == b"const"):
-            value = node.child_by_field_name("value")
+        if node.type == "function_declaration":
+            value = node
+        elif node.type == "variable_declarator" and pattern and node.parent.child(0).text == b"const":
+            value = node.child_by_field_name("value") if pattern.type == "identifier" else pattern
     while owners and scope and scope.type not in owners:
         scope = scope.parent
     if pattern and scope:
@@ -214,49 +215,180 @@ def _local_bindings(node):
             yield (scope, name), value
 
 
-def module_calls(path: str, source: str):
-    """Share literal resolution between admission and the final assembled-file check."""
-    imports: set[bytes] = set()
-    bindings = {}
-    calls = []
-    for node in jsx_nodes(source, tsx=path.endswith((".ts", ".tsx")), kinds=(
-        "import_statement", "variable_declarator", "call_expression", "formal_parameters",
-        "function_declaration", "arrow_function", "catch_clause", "function_expression",
-        "class_declaration", "generator_function_declaration", "generator_function", "class", "for_in_statement",
-    )):
-        if node.type == "import_statement":
-            imports.update(helper_imports(node, b"moduleApi.js", b"moduleAction"))
-        elif node.type == "call_expression":
-            calls.append(node)
-        else:
-            bindings.update(_local_bindings(node))
+def _preceding_guards(call):
+    """Look at direct, earlier siblings only, up to the enclosing handler."""
+    parent = call.parent
+    while parent and parent.type not in _FUNCTION_SCOPES:
+        if parent.type == "statement_block":
+            for check in parent.named_children:
+                if check.start_byte >= call.start_byte:
+                    break
+                if check.type == "if_statement" and not check.child_by_field_name("alternative"):
+                    yield check
+        parent = parent.parent
 
-    def resolve(node):
+
+def _paired_guards(call):
+    """Yield both operands of an early 'if (!a || !b) return'."""
+    for check in _preceding_guards(call):
+        exit_statement = check.child_by_field_name("consequence")
+        if exit_statement and exit_statement.type == "statement_block":
+            exit_statement = next((c for c in exit_statement.named_children if c.type != "comment"), None)
+        if not exit_statement or exit_statement.type != "return_statement":
+            continue
+        condition = _expression(check.child_by_field_name("condition"))
+        if not condition or condition.type != "binary_expression" or condition.child_by_field_name("operator").text != b"||":
+            continue
+        guards = [_expression(test.child_by_field_name("argument")) for test in condition.named_children
+                  if test.type == "unary_expression" and test.child_by_field_name("operator").text == b"!"]
+        if len(guards) == 2 and all(node and node.type == "identifier" for node in guards):
+            yield guards
+
+
+class PageBindings:
+    """Resolve direct calls and their controlling JSX against the same local declarations."""
+
+    def __init__(self, path: str, source: str):
+        self.imports: set[bytes] = set()
+        self.editors: set[bytes] = set()
+        self.states: set[bytes] = set()
+        self.buttons: set[bytes] = set()
+        self.bindings = {}
+        self.calls = []
+        self.tags = []
+        for node in jsx_nodes(source, tsx=path.endswith((".ts", ".tsx")), kinds=(
+            "import_statement", "variable_declarator", "call_expression", "formal_parameters",
+            "function_declaration", "arrow_function", "catch_clause", "function_expression",
+            "class_declaration", "generator_function_declaration", "generator_function", "class", "for_in_statement",
+            "jsx_self_closing_element", "jsx_opening_element",
+        )):
+            if node.type == "import_statement":
+                self.imports.update(named_imports(node, b"../../lib/moduleApi.js", b"moduleAction"))
+                self.editors.update(named_imports(node, b"../../lib/recordEditor.js", b"useRecordEditor"))
+                self.states.update(named_imports(node, b"react", b"useState"))
+                self.buttons.update(named_imports(node, b"@mozaiks/chat-ui/ui", b"Button"))
+            elif node.type == "call_expression":
+                self.calls.append(node)
+            elif node.type.startswith("jsx_"):
+                self.tags.append(node)
+            else:
+                self.bindings.update(_local_bindings(node))
+
+    def resolve(self, node):
         node = _expression(node)
         if node and node.type == "identifier":
             scope = node.parent
             while scope:
                 key = scope, node.text
-                if key in bindings:
-                    return _expression(bindings[key])
+                if key in self.bindings:
+                    return _expression(self.bindings[key])
                 scope = scope.parent
         return node
 
-    for call in calls:
-        callee = _expression(call.child_by_field_name("function"))
-        if (not callee or (callee.text != b"moduleAction" and callee.text not in imports)
-                or resolve(callee) != callee):
-            continue
-        args = [arg for arg in call.child_by_field_name("arguments").named_children if arg.type != "comment"]
-        if args:
-            target = resolve(args[0])
-            module = _literal_target(target)
-            action = _literal_target(resolve(args[1])) if len(args) >= 2 else None
-            compact = "/" in module if module is not None else _compact_target(target)
-            # A referenced const can identify an uncompiled pair, but only a literal may be rewritten.
-            if compact and target != _expression(args[0]):
-                module = None
-            yield call, args, callee.text in imports, module, action, compact
+    def module_calls(self):
+        for call in self.calls:
+            callee = _expression(call.child_by_field_name("function"))
+            if (not callee or (callee.text != b"moduleAction" and callee.text not in self.imports)
+                    or self.resolve(callee) != callee):
+                continue
+            args = [arg for arg in call.child_by_field_name("arguments").named_children if arg.type != "comment"]
+            if args:
+                target = self.resolve(args[0])
+                module = _literal_target(target)
+                action = _literal_target(self.resolve(args[1])) if len(args) >= 2 else None
+                compact = "/" in module if module is not None else _compact_target(target)
+                # A referenced const can identify an uncompiled pair, but only a literal may be rewritten.
+                if compact and target != _expression(args[0]):
+                    module = None
+                yield call, args, callee.text in self.imports, module, action, compact
+
+    def inert_button(self):
+        for tag in self.tags:
+            name = tag.child_by_field_name("name")
+            if not name or name.text not in self.buttons or self.resolve(name) != name:
+                continue
+            attrs = tag.children_by_field_name("attribute")
+            if any(attr.type != "jsx_attribute" for attr in attrs):
+                continue  # A spread may already provide onClick.
+            props = {attr.named_child(0).text: attr for attr in attrs if attr.named_child_count}
+            if b"action" not in props or b"onClick" in props or b"asChild" in props:
+                continue
+            kind = props.get(b"type")
+            if kind and kind.named_child_count == 2:
+                kind = kind.named_child(1)
+                if kind.type == "jsx_expression":
+                    kind = next((c for c in kind.named_children if c.type != "comment"), None)
+            if _literal_target(self.resolve(kind)) != "submit":
+                return name
+        return None
+
+    def _hook(self, pattern, imports):
+        value = pattern.parent.child_by_field_name("value")
+        if value and value.type == "call_expression":
+            name = value.child_by_field_name("function")
+            if name and name.text in imports and self.resolve(name) == name:
+                return value
+        return None
+
+    def _setter_sites(self, pattern, setter):
+        """A separate confirmation setter or restore effect is not a manual selection mirror."""
+        return {call.parent.parent for call in self.calls if (fn := call.child_by_field_name("function"))
+                and fn.text == setter and self.resolve(fn) == pattern}
+
+    def _captures_selection(self, sites, editor, selected, setter):
+        """A confirmation handler may explicitly open the restored row before submission."""
+        handlers = set()
+        for block in sites:
+            while block and block.type not in _FUNCTION_SCOPES:
+                block = block.parent
+            handlers.add(block)
+        for call in self.calls:
+            fn = call.child_by_field_name("function")
+            resolved = self.resolve(fn)
+            if resolved not in handlers and not (resolved == editor and fn.text == setter):
+                continue
+            if any(arg.text == selected and self.resolve(arg) == editor
+                   for arg in call.child_by_field_name("arguments").named_children):
+                return True
+        return False
+
+    def blocked_restoration(self, call, payload):
+        """An editor restores the row but cannot populate a second null-initialized version guard."""
+        if not self.editors or not self.states or payload.type != "object":
+            return False
+        version = next((f.child_by_field_name("value") for f in reversed(payload.named_children)
+                        if f.type == "spread_element" or
+                        (f.child_by_field_name("key") or f).text.strip(b"'\"") == EXPECTED_UPDATED_AT.encode()), None)
+        if not version or _member_path(version)[1:] != (b"updated_at",):
+            return False
+        target = version.child_by_field_name("object")
+        binding = self.resolve(target)
+        if binding and binding.type == "object" and binding.named_child_count == 1:
+            spread = binding.named_child(0)
+            if spread.type == "spread_element":
+                target = spread.named_child(0)
+                binding = self.resolve(target)
+        if (not binding or binding.type != "array_pattern" or binding.named_child_count != 2
+                or binding.named_child(0).text != target.text):
+            return False
+        state = self._hook(binding, self.states)
+        if not state or not any(arg.type == "null" for arg in state.child_by_field_name("arguments").named_children):
+            return False
+        for first, second in _paired_guards(call):
+            other, selected = (first, second) if first.text == target.text else (second, first)
+            if other.text != target.text or self.resolve(other) != binding:
+                continue
+            editor = self.resolve(selected)
+            if not editor or editor.type != "object_pattern" or not self._hook(editor, self.editors):
+                continue
+            names = {(field.child_by_field_name("key") or field).text: (field.child_by_field_name("value") or field).text
+                     for field in editor.named_children}
+            if names.get(b"selectedRecord") == selected.text and b"setSelectedRecord" in names:
+                targets = self._setter_sites(binding, binding.named_child(1).text)
+                setter = names[b"setSelectedRecord"]
+                return (bool(targets) and targets <= self._setter_sites(editor, setter)
+                        and not self._captures_selection(targets, editor, selected.text, setter))
+        return False
 
 
 def check_record_calls(
@@ -267,9 +399,16 @@ def check_record_calls(
     if guarded is None:
         guarded = versioned_actions(modules)
     for path, source in sorted(files.items()):
-        if not path.startswith("ui/pages/custom/") or "moduleAction" not in source:
+        if not path.startswith("ui/pages/custom/") or ("moduleAction" not in source and "Button" not in source):
             continue
-        for call, args, imported, module, action, compact in module_calls(path, source):
+        page = PageBindings(path, source)
+        if button := page.inert_button():
+            failures.append({
+                "test": "page_button_handler", "path": path,
+                "error": f"{path}:{button.start_point[0]+1} shared React Button ignores the action prop.",
+                "fix_suggestion": "Pass callbacks to onClick on shared React buttons. Preserve form submit handlers.",
+            })
+        for call, args, imported, module, action, compact in page.module_calls():
             if compact:
                 failures.append({
                     "test": "page_module_binding", "path": path,
@@ -308,7 +447,16 @@ def check_record_calls(
                     "fix_suggestion": "Use the saved record key declared in this action's item response, "
                                       "or refresh the list instead of rejecting a successful write.",
                 })
-            if (module, action) not in guarded or _exposes_version(args[2] if len(args) > 2 else None):
+            if (module, action) not in guarded:
+                continue
+            if imported and len(args) >= 3 and page.blocked_restoration(call, args[2]):
+                failures.append({
+                    "test": "page_record_restore", "path": path,
+                    "error": f"{path}:{call.start_point[0]+1} {module}.{action} requires a second edit target after refresh.",
+                    "fix_suggestion": "Use the ID and updated_at of useRecordEditor's selectedRecord directly. "
+                                      "It pins the reviewed row on first edit. Remove the duplicate state and guard.",
+                })
+            if _exposes_version(args[2] if len(args) > 2 else None):
                 continue
             failures.append({
                 "test": "page_record_version", "path": path,
