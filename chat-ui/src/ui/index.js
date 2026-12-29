@@ -21,6 +21,7 @@ export {
   ErrorState,
   ContentRail,
   FileList,
+  FocusTrap,
   Form,
   Grid,
   Image,
@@ -44,12 +45,14 @@ export {
   SegmentedControl,
   SlideOver,
   Skeleton,
+  SkipLink,
   StageFunnel,
   StatusPill,
   SummaryStrip,
   SurfaceCard,
   Timeline,
   UsageTrendPanel,
+  VisuallyHidden,
 } from './primitives/index.js';
 
 export { default as OnboardingTour } from './components/OnboardingTour.jsx';
