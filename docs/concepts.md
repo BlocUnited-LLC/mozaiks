@@ -96,7 +96,7 @@ after that is a **Refinement Run**. See
 [Genesis Builds and Refinement Runs](getting-started/genesis-builds-and-refinement-runs.md)
 for how the two fit together.
 
-## Generate and Promote
+## Generate, Accept and Activate
 
 **Generate** is the AI process of producing app files. Generated output lands
 in `generated/apps/{app_id}/{build_id}/app/` — it is staged, not live.
@@ -105,9 +105,9 @@ in `generated/apps/{app_id}/{build_id}/app/` — it is staged, not live.
 build. Every generated build, the first included, is saved as a draft; validating
 it does not accept it. Studio offers **Accept this draft** when its checks pass.
 
-**Promote** is the explicit step that moves accepted artifacts into the active
-app bundle so the runtime loads them. Once a build is accepted, Studio's review
-offers it as **Activate this version**.
+**Activate** (Studio's **Activate this version**) copies an accepted build into
+its own version folder and marks it the app's active version. It does not
+rewrite the workspace's `app/` folder.
 
 These explicit steps let you review what the AI produced before anything goes
 live in your app.

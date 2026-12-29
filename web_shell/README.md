@@ -28,11 +28,13 @@ shell configuration and a production Vite build.
 
 ## Install Frontend Dependencies
 
-From the repo root. These commands are the same in every shell:
+From the repo root. These commands are the same in every shell. `npm ci`
+installs the locked versions and leaves the tracked lock files unchanged, which
+Studio needs before it lets you download the apps you build:
 
 ```bash
-npm --prefix chat-ui install
-npm --prefix web_shell install
+npm --prefix chat-ui ci
+npm --prefix web_shell ci
 ```
 
 `vite.config.js` resolves shared packages from `chat-ui/node_modules` first,
@@ -59,7 +61,10 @@ local authentication.
 
 **macOS / Linux (bash or zsh)**
 
-Terminal 1 — infrastructure and backend:
+Terminal 1 — infrastructure and backend. `run-studio.ps1` also builds the app
+test image; here, build it and set `MOZAIKS_APP_RUNTIME_IMAGE_ID` first, as in
+[Getting Started](../docs/getting-started.md#build-the-app-test-image). Without
+it, app builds end unverified.
 
 ```bash
 # Optional: the services run-backend.ps1 starts by default.

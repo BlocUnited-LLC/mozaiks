@@ -42,15 +42,15 @@ During a Genesis Build, Mozaiks:
 5. **Validates the result.** Generated artifacts are checked against the
    contracts Mozaiks apps are built on before anything is presented to you.
 6. **Presents it for review.** The result is saved as a draft. You inspect it
-   in Studio, accept the draft when you are satisfied, and then promote it to
-   make it active.
+   in Studio, accept the draft when you are satisfied, and then activate it to
+   make it the active version in your workspace.
 
 Generating and validating the app does not accept it. When you accept the
 draft, the Genesis Build's output becomes the **first authoritative version of
 your app**: the canonical state that every future change is measured against,
 and the start of your app's revision history. Studio records your acceptance
 on that version (who accepted which build, and when); later refinements build
-on the accepted version, and only an accepted version can be promoted.
+on the accepted version, and only an accepted version can be activated.
 
 For an existing app, Studio can show an **imported Genesis source** in Build
 Review. Download and inspect its reserved archive, then review the exact archive
@@ -86,7 +86,7 @@ Mozaiks distinguishes four sizes of change:
 | You ask for... | Mozaiks treats it as... | What happens |
 | --- | --- | --- |
 | A small, localized fix | a **patch** | A targeted edit to just the affected files. Nothing else is touched. |
-| A visual or structural update | a **design** change | The relevant pages or layout surfaces are regenerated while the backend stays intact. |
+| A visual or structural update | a **design** change | Mozaiks revisits the design and regenerates the affected pages. If the change alters what records store or how they are searched, the module that owns them is updated too. |
 | A new capability in the same product | a **feature** | Mozaiks revisits the planning and generation stages of the Genesis Build with your existing app as context. |
 | A fundamental rethink | a **core** change | Mozaiks returns to the concept stage — the beginning of the Genesis Build — carrying forward what still applies. |
 

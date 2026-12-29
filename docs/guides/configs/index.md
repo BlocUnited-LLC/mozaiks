@@ -5,8 +5,9 @@ app. Most changes touch one or two files.
 
 In an active workspace, app-owned files live under `app/`. During generation,
 the same paths may appear without the leading `app/`, such as `config/ai.json`
-or `data/contract.json`. Promotion places them under the workspace's `app/`
-folder.
+or `data/contract.json`. Activating an accepted build places them under `app/`
+in a separate folder for that version; see
+[Generated Output](../../local-setup.md#generated-output).
 
 ## Start Here
 

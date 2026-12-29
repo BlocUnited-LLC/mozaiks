@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/BlocUnited-LLC/mozaiks/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)](https://www.python.org/)
-[![AG2](https://img.shields.io/badge/AG2-1.4.1-green)](https://github.com/ag2ai/ag2)
+[![AG2](https://img.shields.io/badge/AG2-1.4.4-green)](https://github.com/ag2ai/ag2)
 
 </div>
 
@@ -14,8 +14,9 @@
 > [mozaiks.ai](https://mozaiks.ai), but you can self-host the framework and run
 > the builder locally.
 
-> Install the public package with `python -m pip install mozaiks`. Use an
-> editable checkout when contributing to the framework itself.
+> Start from a source checkout, as [Getting Started](getting-started.md) shows.
+> The public package on PyPI is the older 0.2.0 release, whose builds call
+> OpenAI only.
 
 ---
 
