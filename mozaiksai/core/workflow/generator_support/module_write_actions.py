@@ -1118,6 +1118,7 @@ def close_module_actions(
     companion_files: Mapping[str, str] | None = None, validate_generated_permissions: bool = True,
     admit_record_versions: bool = True,
     access_policy: Any = None, result_action_schemas: dict[str, dict[str, dict[str, Any]]] | None = None,
+    fixture_owner: str | None = None,
 ) -> Any:
     """Return detached output with every canonical write and read declared.
 
@@ -1263,6 +1264,10 @@ def close_module_actions(
     write_shapes = _built_write_shapes(module_id, closed["module_yaml"], plan, contract, subscription_contract, role_permissions)
     if validate_generated_permissions:
         assert_generated_action_permissions(module_id, closed["module_yaml"], plan, granted)
+        if fixture_owner == module_id and collections and f"modules/{module_id}/{_FIXTURES_PATH}" not in companion_files:
+            from .module_smoke_fixtures import complete_generated_fixtures
+
+            complete_generated_fixtures(closed, collections, _approved_gates(module_id, subscription_contract))
         if admit_record_versions:
             _close_record_versions(
                 module_id, closed, collections, design_surface_map, set(grants) | set(receiver_schemas), write_shapes,

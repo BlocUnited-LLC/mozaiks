@@ -3261,7 +3261,7 @@ models:
     fields:
       id:
         type: str
-        description: Unique identifier for this setup response within the fixture.
+        description: Unique snake_case setup ID in this fixture.
       module:
         type: str
         description: Exact declared module id; foreign-module prerequisites require explicit declared action references.

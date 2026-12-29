@@ -1687,9 +1687,18 @@ async def _run_one_task(
                         task.get("task_id"), agent_name, discarded,
                     )
                 authored_python = _authored_python_files(output)
+                fixture_owner = None
+                if (app_build_task and agent_name == "ConfigMiddlewareAgent" and not _attempt
+                        and code_owned_output is None and not used_offer and not recovery_episode and not prior_failure):
+                    from factory_app.workflows.AppGenerator.tools.task_integrity import (
+                        initial_fixture_owner,
+                    )
+
+                    fixture_owner = initial_fixture_owner(task, task_context)
                 output, authored_access_policy, subscription_contract, result_schemas = _close_task_module_actions(
                     output, workflow_name=workflow_name, task=task, base_context=base_context,
                     task_context=task_context, retained_ask_callers=retained_ask_callers,
+                    fixture_owner=fixture_owner,
                 )
                 # Report React binding, declarative binding, plan and schema errors
                 # together so the page worker sees them all in one correction.
@@ -1923,6 +1932,7 @@ def _apply_task_entitlement_gates(
 def _close_task_module_actions(
     output: dict[str, Any], *, workflow_name: str, task: dict[str, Any],
     base_context: dict[str, Any], task_context: dict[str, Any], retained_ask_callers: Mapping[str, RetainedAskRead],
+    fixture_owner: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None, dict[str, Any]]:
     """Close public, retained and result actions identically for a preview and a submitted task."""
     approved_access_policy = resolve_design_access_policy(base_context)
@@ -1942,7 +1952,7 @@ def _close_task_module_actions(
         design_surface_map=task_context.get("design_surface_map"),
         access_policy=authored_access_policy,
         subscription_contract=subscription_contract, companion_files=companion_files,
-        result_action_schemas=result_schemas,
+        result_action_schemas=result_schemas, fixture_owner=fixture_owner,
     ))
     if retained_ask_callers:
         validate_retained_ask_callers(output.get("module_contract") or {}, retained_ask_callers)

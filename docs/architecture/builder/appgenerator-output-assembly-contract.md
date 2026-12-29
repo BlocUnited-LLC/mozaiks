@@ -165,6 +165,24 @@ contract task unless another task explicitly owns it. Read admission requires
 exact bindings when the ordinary observer defaults cannot fit the action's
 declared inputs; it does not infer business prerequisites from action names.
 
+On the first reviewed dispatch of a generated persistent module, Factory can
+complete a missing or partial list fixture after resolving action permissions.
+The contract task must own the manifest and have the right to write the fixture.
+The collection must have a create action and a canonical paged list returning
+`items` and `total`. The list must have default access or be `public_readonly`,
+with no extra permissions, subscription gate, custom filters or setup.
+Only missing required `page`, `page_size` and `search` literals can be filled.
+Factory uses page one, the default table size and an empty search, preserving
+any compatible explicit page size. The declared query must admit these values.
+Authored queries with other filters or prerequisites still need exact bindings.
+
+Within that same task, a setup label such as `seed-task` can become `seed_task`
+together with exact references to that earlier step. Collisions, dangling
+references and forward references fail validation. Module and action names,
+response paths, record identities and permissions never come from these labels.
+The emitted fixture format and its strict loader are unchanged. Other owners,
+retained fixtures, pack recipes and revisions keep their original contracts.
+
 Canonical design, action and permission validation precedes this observational
 input proof. For list actions, the fixed default `{}` is checked by the same
 native JSON Schema validator as runtime; an open object alone does not require a

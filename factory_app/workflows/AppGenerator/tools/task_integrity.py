@@ -144,6 +144,38 @@ def task_allowed_paths(task: dict[str, Any], tasks: list[dict[str, Any]]) -> set
     return (own | optional_task_output_paths(task)) - foreign - {""}
 
 
+def initial_fixture_owner(task: dict[str, Any], context: dict[str, Any]) -> str | None:
+    """Allow deterministic test inputs only on the reviewed owner's first build."""
+    from mozaiksai.core.workflow.generator_support.module_action_inventory import (
+        is_initial_app_build,
+        pack_owned_output_paths,
+    )
+
+    from .reviewed_result_module_task import require_reviewed_build_task
+
+    module = task.get("capability_pack_id")
+    plan = context.get("app_build_plan") or {}
+    meta = (context.get("app_task_batch_results") or {}).get("_meta") or {}
+    if (
+        not isinstance(module, str) or not module or task.get("task_type") != "module_contract"
+        or task.get("initial_agent") != "ConfigMiddlewareAgent"
+        or context.get("app_plan_ready") is not True or context.get("bundle_repair_target")
+        or not meta.get("task_inventory_digest") or not (meta.get("input_digests") or {}).get("app_build_plan")
+        or not is_initial_app_build(plan, context)
+    ):
+        return None
+    path = f"modules/{module}/contracts/fixtures.yaml"
+    try:
+        require_reviewed_build_task(task, context)
+        tasks = approved_task_inventory(context)
+    except (TypeError, ValueError):
+        return None
+    if (f"modules/{module}/module.yaml" not in task["owned_paths"]
+            or path not in task_allowed_paths(task, tasks) or path in pack_owned_output_paths(context)):
+        return None
+    return module
+
+
 def repair_inventory(context: Any) -> list[dict[str, Any]]:
     """Repair authority includes the registry's existing workflow owner, outside build tasks."""
     tasks = approved_task_inventory(context)
