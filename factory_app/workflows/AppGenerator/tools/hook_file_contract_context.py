@@ -50,6 +50,7 @@ from mozaiksai.core.workflow.generator_support.module_read_grants import reviewe
 from mozaiksai.core.workflow.generator_support.module_revision import scoped_service_revision_paths
 from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import fixture_record_identity
 from mozaiksai.core.workflow.generator_support.module_write_actions import (
+    disabled_update_helpers,
     module_write_implementation_ownership,
     versioned_service_inputs,
 )
@@ -538,6 +539,11 @@ def _build_file_contracts_body(
                 if owner == module_id and kind == "module"
             ]
             service_inputs = versioned_service_inputs(module.get("actions") or [], collections)
+            if disabled := disabled_update_helpers(collections):
+                lines.append(
+                    "Unavailable canonical update helpers: " + ", ".join(sorted(disabled)) + ". "
+                    "Custom mutations must allowlist their own editable fields. Keep server-derived writes separate."
+                )
             lines.extend(_format_list_block(
                 "Backend params after runtime consumes expected_updated_at. Only these keys may reach each "
                 "handler and service. Preserve optionality. Never parse the wire precondition in backend code:",

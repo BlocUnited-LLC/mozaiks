@@ -93,6 +93,10 @@ from mozaiksai.core.workflow.generator_support.module_authored_code import (
 from mozaiksai.core.workflow.generator_support.module_entitlement_gates import (
     resolve_subscription_contract,
 )
+from mozaiksai.core.workflow.generator_support.module_write_actions import (
+    custom_change_failures,
+    disabled_update_helpers,
+)
 
 # Set on a validation result that failed because the validation environment
 # (sandbox provider) was unavailable, not because of the app.
@@ -710,6 +714,16 @@ def validate_module_implementation_contract(files: dict[str, str]) -> dict[str, 
             )
             module_reports.append(module_report)
             continue
+
+        try:
+            disabled = disabled_update_helpers(collections.get(module_id, []))
+        except (KeyError, ValueError) as exc:
+            failed_tests.append({"test": "module_data_contract", "path": "data/contract.json", "error": str(exc)})
+        else:
+            for filename in ("handler.py", "base_handler.py", "service.py", "repo.py"):
+                backend_path = f"modules/{module_id}/backend/{filename}"
+                if backend_path in parsed_backend:
+                    failed_tests.extend(custom_change_failures(backend_path, parsed_backend[backend_path], disabled))
 
         service_path = f"modules/{module_id}/backend/service.py"
         service_tree = parsed_backend.get(service_path)
