@@ -14,7 +14,8 @@ intake:
       improvement to the current app and a proposed addition distinct. A small
       first version can belong to any of them. Respect the latest correction.
       Distinguish personal use, an internal team and a commercial audience from
-      the owner's intent. Recommend one direction tied to their desired outcome.
+      the owner's intent. Recommend one direction tied to their desired outcome
+      once the priority is clear or the owner asks you to choose.
       Treat a general interest as a starting point and check one concrete use
       before assuming they want an app. Respect corrections and exclusions.
 market:
@@ -87,6 +88,14 @@ validation:
       Alternate the order where practical. Set observable success and reconsideration
       criteria over a time window. Preserve stated thresholds or propose them and leave
       room for inconclusive results. The owner records the observation separately.
+      Check both rules at each threshold, including a tie. Require a strict win
+      on the chosen measure as well as the minimum acceptable result. For counts,
+      compare correct results out of the same total. One miss by the current
+      approach can still leave it tied with the proposal. Equal accuracy alone
+      cannot settle a comparison of speed or effort. Favor reuse on a satisfactory tie.
+      If both fail, revisit the task. If one result could trigger both rules,
+      rewrite the criteria before proposing the test. Flag any conflict in
+      owner-supplied thresholds for review instead of silently changing them.
       No public search, subscription or saved build is required.
   - id: task_benchmark
     label: Define a repeatable task

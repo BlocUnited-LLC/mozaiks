@@ -70,6 +70,26 @@ def test_grounded_start_still_requires_typed_interview(seed, route, interview_to
     assert route("ValueInterviewAgent", context.data) == "ResearchAgent"
 
 
+def test_competing_goals_can_pause_once_and_resume_without_a_concept(interview_tool, route):
+    context = _PatternContext()
+    context.data.update(
+        saved_idea="Help editors catch errors or shorten the review cycle. You can choose the details.",
+        interview_attempts=0, interview_outcome="blocked", concept_review_outcome="blocked",
+    )
+    open_value_interview(context)
+    question = "Which matters more for the first test, catching errors or finishing reviews faster?"
+    assert _invoke(interview_tool, context, "needs_input", question) == {"outcome": "needs_input"}
+    assert route("ValueInterviewAgent", context.data) == "user"
+    context.data["interview_input_received"] = True
+    assert route("user", context.data) == "ValueInterviewAgent"
+    assert _invoke(interview_tool, context, "ready", "I'll compare how many errors editors catch.") == {
+        "outcome": "ready",
+    }
+    assert route("ValueInterviewAgent", context.data) == "ResearchAgent"
+    assert context.get("interview_attempts") == 2
+    assert context.get("concept_review_outcome") == "blocked"
+
+
 @pytest.mark.parametrize("saved_idea", [None, " \t\n", {"forged": "a product"}])
 def test_invented_brief_cannot_advance_even_when_model_claims_ready(interview_tool, route, saved_idea):
     context = _PatternContext()

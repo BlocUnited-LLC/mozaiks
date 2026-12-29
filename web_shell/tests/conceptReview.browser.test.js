@@ -57,6 +57,31 @@ test('Value Engine recommendations reflect intent, selected research and current
       ['inconclusive', 'still unclear'], ['interpret', 'observations to assess'], ['supported', 'Show available parts']]) {
     assert.ok(show({...scope, next_step}, selected('try_existing')).includes(expected));
   }
+
+  const criteria = Object.freeze({
+    success_criteria: 'At least four of five editors spot both changes in the trial, and the checklist produces at least one incorrect result.',
+    reconsideration_criteria: 'The checklist lets at least four of five editors spot both changes, or the trial omits a document.',
+  });
+  const compare = (patch, state = null, options) => show(state, {validation_plan: {...criteria, ...patch}}, options);
+  assert.match(compare(), /both approaches succeed in 4 of 5/);
+  assert.match(compare({}, null, {compact: true}), /Check the test criteria.*<summary/);
+  assert.match(compare({}, scope), /Worth pursuing/);
+  assert.match(compare({}, {...scope, observations: [missed]}), /Recheck the missed target/);
+  assert.equal(compare({}, null, {historical: true}), '');
+  assert.match(compare({
+    success_criteria: 'At least 7 out of 10 clerks find the order using search and the log shows at least 2 errors.',
+    reconsideration_criteria: 'The log helps at least 7/10 clerks find the order.',
+  }), /both approaches succeed in 7 of 10/);
+  for (const change of [
+    {success_criteria: criteria.success_criteria.replace('one incorrect', 'two incorrect')},
+    {success_criteria: criteria.success_criteria.replace('one incorrect', 'one correct')},
+    {success_criteria: criteria.success_criteria.replace('in the trial', 'faster than with the checklist')},
+    {success_criteria: criteria.success_criteria.replace('the checklist', 'the summary')},
+    {success_criteria: criteria.success_criteria.replace('at least one', 'at most one')},
+    {reconsideration_criteria: criteria.reconsideration_criteria.replace('of five', 'of six')},
+    {reconsideration_criteria: criteria.reconsideration_criteria.replace('spot both changes', 'spot no changes')},
+    {reconsideration_criteria: criteria.reconsideration_criteria.replace('at least', 'fewer than')},
+  ]) assert.doesNotMatch(compare(change), /Check the test criteria/);
 });
 
 test('benchmark suggestions require opt-in and measurements stay on the approved protocol', async () => {
