@@ -53,13 +53,14 @@ def test_pinned_commerce_recipe_reaches_real_design_prompt_without_implementatio
     identity, = detach(commerce_context.get("pack_selection"))
     verified = verify_pack_integrity(PACK, "commerce")
     assert identity == {key: verified[key] for key in ("pack_id", "version", "digest")}
-    assert identity["version"] == "0.1.20"
+    assert identity["version"] == "0.1.21"
     assert prompt.count(HEADER) == 1
     contract = yaml.safe_load((PACK / "contract.yaml").read_text())
     for boundary in contract["runtime_boundaries"]:
         assert boundary["rule"] in prompt
     assert "Pack module actions (module commerce)." in prompt
-    for action in ("get_product", "update_product", "get_order", "update_order_status", "record_checkout_result"):
+    for action in ("get_product", "update_product", "get_order", "get_order_summary",
+                   "update_order_status", "record_checkout_result"):
         assert f"\n  {action}: " in prompt
     assert '"api_surface":"internal"' in prompt
     assert "commerce.catalog.manage" in prompt and "commerce.orders.manage" in prompt
@@ -103,6 +104,7 @@ def test_named_read_scopes_in_projection_match_the_commerce_manifest(commerce_co
         "get_product": ["commerce.catalog.read"],
         "update_product": ["commerce.catalog.manage"],
         "get_order": ["commerce.orders.read"],
+        "get_order_summary": ["commerce.orders.read"],
         "update_order_status": ["commerce.orders.manage"],
     }.items():
         line = next(line for line in prompt.splitlines() if line.startswith(f"  {action}: "))
@@ -189,7 +191,7 @@ def test_saved_design_keeps_requested_workflows_and_same_common_commerce_data(
         {"ListingReview", "PaidOrderReview", "Fulfillment"} if workflows else set()
     )
     assert summary["access_policy_review"]["pack_identities"] == detach(commerce_context.get("pack_selection"))
-    assert any("Selected pack commerce version 0.1.20" in item for item in cards[0]["checkpoints"])
+    assert any("Selected pack commerce version 0.1.21" in item for item in cards[0]["checkpoints"])
     writes = persistence[0].upsert_design_doc.await_args_list
     backend = next(call.kwargs for call in writes if call.kwargs["kind"] == "backend")
     assert backend["content"].startswith(bundle["backend_markdown"])
@@ -228,3 +230,26 @@ def test_smoke_harness_checkout_calls_satisfy_the_commerce_action_schemas():
     source = (ROOT / "scripts/smoke_commerce_workflow_recipe.py").read_text(encoding="utf-8")
     assert '"start_checkout", dict(CHECKOUT_START_PARAMS)' in source
     assert "checkout_result_params(" in source.split('"record_checkout_result"', 1)[1].split("\n", 1)[0]
+
+
+def test_order_detail_page_is_shipped_once_by_the_selected_pack(commerce_context):
+    from factory_app.workflows._shared.generated_ui_contract import (
+        resolve_registered_component_files,
+    )
+    from mozaiksai.core.workflow.generator_support.code_files import planned_page_path
+    from mozaiksai.core.workflow.generator_support.module_action_inventory import (
+        pack_owned_output_paths,
+    )
+    from tests.fixtures.commerce_workflows import commerce_design_bundle
+
+    pages = commerce_design_bundle()["experience_spec"]["pages"]
+    detail, = [page for page in pages if page["route"] == "/orders/:orderId"]
+    expected = planned_page_path(detail)
+    assert expected in pack_owned_output_paths(commerce_context)
+    files = {
+        path: (PACK / "templates" / path).read_text(encoding="utf-8")
+        for path in ("ui/index.js", expected)
+    }
+    components, warnings = resolve_registered_component_files(files, source_label="Commerce")
+    assert not warnings
+    assert components["CommerceOrderDetail"] == {expected}

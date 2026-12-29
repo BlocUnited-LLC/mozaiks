@@ -1,0 +1,20 @@
+{
+  "pages": [
+    {
+      "id": "commerce-order-detail",
+      "path": "/orders/:orderId",
+      "label": "Order details",
+      "component": "CommerceOrderDetail",
+      "navigation": { "include": false },
+      "meta": {
+        "title": "Order details",
+        "requiresAuth": true,
+        "routeAuth": {
+          "module": "commerce",
+          "action": "get_order_summary",
+          "params": { "order_id": "$route.orderId" }
+        }
+      }
+    }
+  ]
+}

@@ -101,7 +101,7 @@ def _compiled_commerce(*, gated: bool = True) -> dict[str, Any]:
                 "add_cart_item", "update_cart_item", "remove_cart_item", "clear_cart",
                 "start_checkout", "record_checkout_result", "update_order_status",
             ],
-            "custom_reads": ["list_products", "get_product", "get_cart", "list_orders", "get_order"],
+            "custom_reads": ["list_products", "get_product", "get_cart", "list_orders", "get_order", "get_order_summary"],
         }]},
     }
     compiled = apply_entitlement_gates([{

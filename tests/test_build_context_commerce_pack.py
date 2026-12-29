@@ -133,6 +133,7 @@ def test_commerce_module_declares_expected_actions_and_internal_checkout_callbac
         "record_checkout_result",
         "list_orders",
         "get_order",
+        "get_order_summary",
         "update_order_status",
     }
     assert actions["start_checkout"]["emits"] == ["domain.commerce.checkout.requested"]
@@ -145,6 +146,36 @@ def test_commerce_module_declares_expected_actions_and_internal_checkout_callbac
         array_field = "products" if action_id == "list_products" else "orders"
         assert "items" in output[array_field]
         assert "properties" in output[array_field]["items"]
+
+
+def test_view_order_targets_a_registered_authorized_detail_route():
+    from factory_app.workflows._shared.generated_ui_contract import (
+        audit_route_auth_action_contracts,
+    )
+    from mozaiksai.hosts.shell_config import _load_ui_route_manifest_pages
+
+    orders = _read_yaml(TEMPLATES / "ui/pages/orders.yaml")
+    table = next(s for s in orders["sections"] if s["id"] == "order-list")
+    action, = [a for a in table["config"]["actions"] if a["id"] == "open-order"]
+    target = action["href"].replace("{order_id}", ":orderId")
+    assert target == "/orders/:orderId"
+    details = [route for route in _load_ui_route_manifest_pages(TEMPLATES) if route["path"] == target]
+    assert len(details) == 1
+    route = details[0]
+    assert route["component"] == "CommerceOrderDetail"
+    assert route["meta"]["requiresAuth"] is True
+    assert route["meta"]["routeAuth"] == {
+        "module": "commerce", "action": "get_order_summary",
+        "params": {"order_id": "$route.orderId"},
+    }
+    action = next(a for a in _read_yaml(TEMPLATES / "modules/commerce/module.yaml")["actions"]
+                  if a["id"] == route["meta"]["routeAuth"]["action"])
+    assert action["api_surface"] == "public_readonly"
+    assert action["permissions"] == ["commerce.orders.read"]
+    assert not audit_route_auth_action_contracts([
+        {"filename": path, "content": _read_text(TEMPLATES / path)}
+        for path in ("ui/route_manifest.json", "modules/commerce/module.yaml")
+    ])
 
 
 def test_commerce_checkout_is_mozaikspay_only() -> None:
