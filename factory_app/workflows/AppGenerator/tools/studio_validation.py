@@ -24,7 +24,12 @@ async def validate_studio_build(
     result = await gate.validate_app_bundle_from_request(
         AppValidationRequest, agent_message=agent_message, context_variables=context_variables,
     )
-    return await finish_studio_validation(result, context_variables)
+    result = await finish_studio_validation(result, context_variables)
+    # Report the auto-tool outcome separately from the failed gate evidence.
+    # The gate has already assigned recovery or repair if this failure can progress.
+    if result.get("status") == "failed" and gate._context_get(context_variables, "app_validation_ends_run") is False:
+        return {**result, "status": "pending", "message": "Validation is waiting for an automatic correction."}
+    return result
 
 
 def _matches_snapshot(context: Any, digest: str | None) -> bool:

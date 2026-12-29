@@ -110,7 +110,8 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
                         "\nOn refresh, derive the visible editor and action from the restored selectedRecord. "
                         "Keep the draft with its original version and preserve unsaved edits on list refresh. "
                         "Let the component restore the answer. Never relaunch, cache contents or show the start receipt. "
-                        "Keep help text consistent with View last answer. Avoid promises about retention."
+                        "For View last answer help, explain reopening in this tab for this revision. "
+                        "Keep accuracy cautions separate. Never call answers temporary or transient or promise permanent access."
                     )
         for plan in workflow.get("result_write_plans", []):
             write = plan["result_write"]

@@ -51,6 +51,13 @@ For this lookup, UTC timestamps with equivalent millisecond and zero-padded
 microsecond values refer to the same version. A different microsecond value
 still invalidates the reference. The write token always remains unchanged.
 
+When explaining **View last answer**, tell users they can reopen the last
+answer for this revision in this tab. Keep cautions about accuracy and human
+approval separate from answer history. AppGenerator flags literal help beside
+the bound action that calls answers transient or denies storage outright.
+It sends the page back to its owner for correction and preserves qualified
+explanations about leaving the record unchanged.
+
 The read-only `GET /api/chats/answer/{app_id}/{workflow_name}/{chat_id}`
 requires a matching owner, app, workflow and completed run. It checks the
 hex SHA-256 of the trimmed visible UTF-8 answer supplied in

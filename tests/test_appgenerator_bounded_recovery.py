@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from copy import deepcopy
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
@@ -15,7 +16,9 @@ from factory_app.workflows.AppGenerator.tools.assemble_app_tasks import assemble
 from factory_app.workflows.AppGenerator.tools.code_file_utils import compose_bundle_auth_routes
 from factory_app.workflows.AppGenerator.tools.render_auth_scaffold import save_auth_scaffold
 from factory_app.workflows.AppGenerator.tools.repair_policy import prepare_task_recovery
+from factory_app.workflows.AppGenerator.tools.studio_validation import validate_studio_build
 from mozaiksai.core.adapters.ag2_task_batch_runner import AG2TaskBatchRunnerResult
+from mozaiksai.core.events import auto_tool_handler
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.workflow import task_batches as tb
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
@@ -117,6 +120,45 @@ async def _check_reassembled_bundle(context):
     assert gate["validation_evidence"]["skipped"] == ["app_runtime_load_worker", "app_runtime_smoke"]
     assert gate["functional_completeness"]["passed"] is True
     return files
+
+
+@pytest.mark.asyncio
+async def test_studio_reports_recovery_without_a_terminal_chat_warning(monkeypatch):
+    context, execute, counts, _, _ = _fixture(monkeypatch, bad_manifest="filter")
+    await execute("AppPlanAgent")
+    await assemble_app_tasks(context_variables=context)
+    transport = AsyncMock()
+    monkeypatch.setattr(auto_tool_handler, "_get_simple_transport", AsyncMock(return_value=transport))
+    handler = auto_tool_handler.AutoToolEventHandler()
+    binding = auto_tool_handler.AutoToolBinding(
+        model_name="AppValidationRequest", agent_name="AppValidationAgent",
+        tool_name="validate_studio_build", function=validate_studio_build,
+        param_names=("AppValidationRequest",), accepts_context=True, ui_config={}, model_cls=None,
+    )
+
+    async def validate(turn):
+        result, status = await handler._invoke_tool(binding, {
+            "AppValidationRequest": {"validation_strategy": "skip"}, "context_variables": context,
+        })
+        await handler._emit_tool_result(binding, binding.agent_name, context.get("chat_id"), result, status, turn)
+        return result, transport.send_event_to_ui.await_args.args[0]
+
+    result, event = await validate("rejected")
+    assert detach(context.get("app_task_recovery_request"))["root_task_ids"] == ["task_reports_module"]
+    assert result["app_bundle_acceptance_result"]["passed"] is False
+    assert result["integration_tests_passed"] is False
+    assert event["success"] is True  # The tool arranged recovery. Export stays blocked.
+    assert result["status"] == "pending"
+    await execute("AppValidationAgent")
+    assert context.get("app_task_recovery_status") == "completed"
+    assert counts["task_reports_module"] == 2
+    await assemble_app_tasks(context_variables=context)
+
+    # A subsequent unverified build still needs a visible, terminal warning.
+    result, event = await validate("unverified")
+    assert context.get("app_validation_ends_run") is True
+    assert result["status"] == "failed"
+    assert event["success"] is False
 
 
 @pytest.mark.asyncio
