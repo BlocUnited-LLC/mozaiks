@@ -12,7 +12,11 @@ from urllib.error import URLError
 from urllib.request import urlopen
 
 from mozaiks_cli.unauthenticated_bind import assess_unauthenticated_start
-from mozaiks_cli.workspace import load_workspace_dotenv, resolve_active_app_root
+from mozaiks_cli.workspace import (
+    is_framework_repo_root,
+    load_workspace_dotenv,
+    resolve_active_app_root,
+)
 from mozaiksai.resources import (
     resolve_chat_ui_root,
     resolve_factory_app_root,
@@ -50,12 +54,9 @@ def _workspace_env(workspace_root: Path, *, host: str) -> dict[str, str]:
     if not env_file.exists() and env_example.exists():
         shutil.copy(env_example, env_file)
     if load_workspace_dotenv(workspace_root) is not None:
-        for line in env_file.read_text(encoding="utf-8").splitlines():
-            text = line.strip()
-            if not text or text.startswith("#") or "=" not in text:
-                continue
-            key, value = text.split("=", 1)
-            env.setdefault(key.strip(), value.strip().strip("\"'"))
+        # Keep dotenv quoting, export, interpolation and shell precedence.
+        for key, value in os.environ.items():
+            env.setdefault(key, value)
 
     return env
 
@@ -198,6 +199,7 @@ def launch_studio(
     bind_host: str = "127.0.0.1",
     open_browser: bool = True,
     preferred_host: str = "auto",
+    build_validator: bool = False,
 ) -> dict[str, Any]:
     """Start (or reuse) the Studio backend and frontend for ``workspace_root``.
 
@@ -237,6 +239,20 @@ def launch_studio(
     if not _http_ready(backend_url):
         _assert_mongo_ready(env, workspace_root=workspace_root)
         warn_about_exposure_once()
+        backend_env = {**env, "PYTHONUNBUFFERED": "1"}
+        if host_name == "studio":
+            from mozaiks_cli.validator_image import prepare_validator
+            from mozaiksai.core.workflow.generator_support.app_validation_strategy import (
+                APP_RUNTIME_IMAGE_ENV,
+                configured_app_runtime_image_id,
+            )
+
+            backend_env["_MOZAIKS_CLI_STUDIO"] = "1"
+            if build_validator:
+                backend_env[APP_RUNTIME_IMAGE_ENV] = prepare_validator(env)
+            elif not configured_app_runtime_image_id(env):
+                print("New apps need a pinned app test image. Start Studio with --build-validator "
+                      "from a clean source checkout, or set MOZAIKS_APP_RUNTIME_IMAGE_ID.", file=sys.stderr)
         backend_command = [
             sys.executable,
             "-m",
@@ -251,7 +267,7 @@ def launch_studio(
         backend_process = _spawn_process(
             backend_command,
             cwd=workspace_root,
-            env={**env, "PYTHONUNBUFFERED": "1"},
+            env=backend_env,
             log_path=backend_log,
         )
         if not _wait_for_url(backend_url, timeout_seconds=40):
@@ -262,6 +278,9 @@ def launch_studio(
                 f"Backend did not become healthy at {backend_url} within 40 seconds.", backend_log
             )
         print(f"Backend running (pid {backend_process.pid}); log: {backend_log}")
+    elif build_validator:
+        print("Reusing the running backend. Its image settings are unchanged. "
+              "Stop that backend before restarting with --build-validator.", file=sys.stderr)
 
     frontend_process = None
     frontend_log: Path | None = None
@@ -274,8 +293,10 @@ def launch_studio(
         assert web_shell_root is not None
         node_modules_dir = web_shell_root / "node_modules"
         if not node_modules_dir.exists():
+            # npm install may rewrite the tracked lockfile and invalidate the runtime pin.
+            install = "ci" if is_framework_repo_root(web_shell_root.parent) else "install"
             subprocess.run(
-                [npm_cmd, "--prefix", str(web_shell_root), "install"],
+                [npm_cmd, "--prefix", str(web_shell_root), install],
                 cwd=str(web_shell_root),
                 env=env,
                 check=True,

@@ -62,7 +62,18 @@ npm --prefix web_shell ci
 ### Build the app test image
 
 Studio tests every app it builds inside a local Docker image made from this
-checkout, and `quickstart` does not build that image. Start Docker Desktop,
+checkout. You can let the CLI build it when you start a new backend. Start
+Docker Desktop, skip the manual build and the image ID assignment below,
+and add `--build-validator` to the step 4 quickstart command. The CLI uses
+the clean Git commit and checks the resulting image ID and revision. An
+explicit `MOZAIKS_APP_RUNTIME_IMAGE_ID` takes precedence. An installed wheel
+cannot build a source image.
+
+If Studio is already running, it keeps its current settings. You can still
+open saved work without the image. To prepare it for a new app, stop that
+backend and run `python -m mozaiks studio --dir ./my-workspace --open --build-validator`.
+
+To prepare the image manually instead, start Docker Desktop,
 then build it from the `mozaiks` folder, with the environment from above still
 active:
 
@@ -89,12 +100,13 @@ then run both commands again. On Windows, keep the second command on one line:
 `cmd` carries the archive to Docker because a PowerShell pipe would corrupt it.
 The first build takes several minutes.
 
-Without the image, every app build ends unverified, and you cannot accept,
-activate or download it. You give Studio the image's ID in step 3. After each
-`git pull`, stop Studio, then run `python -m pip install -e .` and
-`npm --prefix web_shell ci` again, rebuild the image, set its new ID and reopen
-Studio: apps checked in an image from an older commit can be accepted but not
-downloaded.
+If the image is missing or its revision differs from Studio's, a new local
+app build from a fresh draft stops before generation. You can still reopen
+saved work. Validation and export checks continue to apply.
+
+After each `git pull`, stop Studio and run `python -m pip install -e .` and
+`npm --prefix web_shell ci` again. Rebuild the image and update its ID in
+step 3, or clear the old ID and restart with `--build-validator`.
 
 ## 2. Start MongoDB
 
@@ -129,6 +141,8 @@ selects the database; it does not start one.
     connection string in step 3. Docker is still needed to test the apps you build.
 
 ## 3. Set environment variables
+
+If you plan to use `--build-validator`, skip the last line in your block.
 
 === "Windows"
 

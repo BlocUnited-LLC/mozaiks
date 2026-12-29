@@ -27,6 +27,7 @@ def run(args) -> int:
             model=getattr(args, "model", None),
             non_interactive=True,
             open_studio=True,
+            build_validator=getattr(args, "build_validator", False),
             backend_port=int(getattr(args, "backend_port", 8000)),
             frontend_port=int(getattr(args, "frontend_port", 3000)),
             no_browser=bool(getattr(args, "no_browser", False)),

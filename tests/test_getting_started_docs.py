@@ -50,10 +50,10 @@ def test_getting_started_explains_how_to_start_again() -> None:
 
 
 def test_getting_started_builds_the_app_test_image_before_quickstart() -> None:
-    # quickstart never builds the image app builds are checked in; without it
-    # every build ends unverified, so the page must build and name it first.
+    # Keep the manual setup for users who prefer to supply their own pin.
     doc = _read("docs/getting-started.md")
 
+    assert "--build-validator" in doc
     assert "### Build the app test image" in doc
     assert "infra/docker/Dockerfile.preview" in doc
     assert "--build-arg MOZAIKS_SOURCE_REVISION=" in doc
