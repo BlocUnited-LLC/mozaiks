@@ -6,7 +6,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -1562,6 +1562,9 @@ async def _run_one_task(
         scoped_prompt = envelope.prompt(prompt, echo_identity=not schema_bound, response_fields=identity) + retained_context
         stop_at = min(attempts, spent + 1) if prior_failure or operator_output is not None else attempts
         for _attempt in range(spent, stop_at):
+            if _attempt and scope and scope.omitted_list == "pages" and scope.assignment_view:
+                # Restore the full reference on a custom page retry, keeping its response model.
+                scope = replace(scope, assignment_view=None)
             attempt_prompt = scoped_prompt
             read_repair = retained_read_repair(
                 rejected_output, str(task.get("capability_pack_id") or ""), retained_ask_callers, last_error,

@@ -114,6 +114,15 @@ the assignment envelope retains the full plan. Revisions and recovery retain
 their original instructions. This projection never edits the approved plan,
 the inputs seen by hooks or the saved evidence.
 
+When the verified assignment owns only custom routes as its page outputs,
+AppSchemaAgent receives the public React component exports instead of the
+declarative section property catalog. The agent still controls the layout,
+interactions, semantic styling and complete JSX. Action and workflow inventories,
+record identity and version rules, entitlement checks and design inputs stay
+available. The full catalog remains available for declarative or mixed page
+tasks, workspace prompt overrides, failed assignment checks, corrections,
+recovery and revisions. A sibling declarative task keeps its own catalog.
+
 An initial ServiceAgent task for a generated module can inherit file metadata
 from its sole accepted module contract. The plan, dispatch inventory and dependency
 digest must agree. Each authored path needs one matching standard handler,

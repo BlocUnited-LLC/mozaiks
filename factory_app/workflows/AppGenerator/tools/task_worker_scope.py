@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
@@ -131,6 +133,19 @@ def _owns_custom_bundle(owned: set[str], pages: list[dict[str, Any]], context: d
     return len(paths) == len(custom) and paths == authored and paths.isdisjoint(pack_owned_output_paths(context))
 
 
+@lru_cache(maxsize=1)
+def _shipped_page_sections() -> list[dict[str, Any]] | None:
+    """Workspace prompt overrides may depend on the full declarative reference."""
+    from .hook_file_contract_context import _load_yaml
+
+    roster = _load_yaml(Path(__file__).parents[1] / "agents.yaml")
+    agents = (roster or {}).get("agents")
+    if not isinstance(agents, list):
+        return None
+    matches = [a for a in agents if isinstance(a, dict) and a.get("name") == "AppSchemaAgent"]
+    return matches[0].get("prompt_sections") if len(matches) == 1 else None
+
+
 def _page_scope(
     canonical: type[BaseModel], sections: list[dict[str, Any]], task: dict[str, Any], context: dict[str, Any],
 ) -> TaskWorkerScope | None:
@@ -195,12 +210,14 @@ def _page_scope(
         return None
     # Filter only the registered pair. Preserve shared guidance and workspace
     # sections, including overlays with incomplete or ambiguous section IDs.
+    assignment_view = _page_assignment_view if allowed is not None else None
+    if custom and assignment_view and sections != _shipped_page_sections():
+        assignment_view = None
     if allowed is not None:
         ids = [s.get("id") for s in sections]
         if ids.count("app_schema__declarative") == ids.count("app_schema__react") == 1:
             unused = "app_schema__declarative" if custom else "app_schema__react"
             sections = [s for s in sections if s.get("id") != unused]
-    assignment_view = _page_assignment_view if allowed is not None else None
     if custom:
         if example.get("custom_route_bundle") is not None:
             return None
