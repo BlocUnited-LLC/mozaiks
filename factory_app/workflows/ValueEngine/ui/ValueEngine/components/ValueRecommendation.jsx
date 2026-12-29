@@ -29,8 +29,9 @@ function possibleCountTie(plan) {
   const after = match => match.input.slice(match.index + match[0].length).trim()
   const clauses = target.input.slice(target.index + target[0].length, misses.index).trim().split(/,? and /)
   const loss = after(misses)
-  if (clauses.length !== 2 || !/^(?:incorrect|wrong|missing|missed|errors?|failures?|misses)\b/.test(loss) ||
-    /\band\b/.test(loss)) return null
+  // Relative counts and per-person rates do not describe misses out of this total.
+  const absoluteLoss = /^(?:errors?|failures?|miss(?:es)?|(?:incorrect|wrong|missing|missed) (?:results?|answers?|items?|cases?|choices?|entries|entry))[.!]?$/
+  if (clauses.length !== 2 || !absoluteLoss.test(loss)) return null
   // Require the same baseline label before each verb and the same measured task.
   const label = text => text.trim().split(' ').slice(0, -1).join(' ')
   const subject = label(clauses[1])

@@ -75,6 +75,8 @@ test('Value Engine recommendations reflect intent, selected research and current
   for (const change of [
     {success_criteria: criteria.success_criteria.replace('one incorrect', 'two incorrect')},
     {success_criteria: criteria.success_criteria.replace('one incorrect', 'one correct')},
+    {success_criteria: criteria.success_criteria.replace('incorrect result', 'error more than the trial')},
+    {success_criteria: criteria.success_criteria.replace('incorrect result', 'error per editor')},
     {success_criteria: criteria.success_criteria.replace('in the trial', 'faster than with the checklist')},
     {success_criteria: criteria.success_criteria.replace('the checklist', 'the summary')},
     {success_criteria: criteria.success_criteria.replace('at least one', 'at most one')},
