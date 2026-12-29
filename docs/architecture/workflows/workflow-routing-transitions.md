@@ -573,6 +573,13 @@ returns to the user; invalid output or exhausted attempts fails the workflow.
 Conversation text never changes readiness. A sufficient user brief advances
 without another confirmation or implementation vocabulary in the chat.
 
+The owner's latest intent sets the comparison question. A single-task pilot
+can be a new product, an improvement to today's workflow, or a particular
+addition to an existing product. Only the last asks whether the addition
+itself is worth adopting. The interview acknowledges the scope, the market
+card shows it, and the validation plan uses that same decision unless the
+owner corrects it. This guidance grants no access to an existing app.
+
 The Value Engine build context asks the market comparison to preserve the
 owner's action, the thing it affects and the condition that makes the result
 usable. For example, finding free time on two calendars may still leave too

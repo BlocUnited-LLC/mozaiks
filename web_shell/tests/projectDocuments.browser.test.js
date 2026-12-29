@@ -356,6 +356,7 @@ test('Project opens exact historical versions, revises or resumes, and preserves
         await page.goto(base + '/chat');
         const comparison = page.getByRole('region', { name: 'Compare the market' });
         await expect(comparison).toBeVisible();
+        await expect(comparison.getByRole('heading', { name: 'Is this feature worth adding?' })).toBeVisible();
         if (extension) await expect(comparison.getByText('Research available')).toBeVisible();
         else await expect(comparison).not.toContainText('Boost');
         await comparison.getByRole('button', { name: extension ? 'Continue without Boost' : 'Continue to draft', exact: true }).click();
