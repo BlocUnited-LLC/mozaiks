@@ -6056,6 +6056,13 @@ async def trigger_workflow(
             if not saved:
                 raise HTTPException(404, "Source build session not found")
         else:
+            if body.workflow_id == "ValueEngine" and body.build_registry_id:
+                from mozaiksai.hosts.studio_validator import check_fresh_build, local_studio
+
+                if local_studio():
+                    await check_fresh_build(
+                        record, app_id=app_id, user_id=user_id, build_registry_id=body.build_registry_id,
+                    )
             genesis_model = await select_studio_model(principal, body.refinement_model)
     if body.refinement_model is not None and genesis_model is None:
         raise HTTPException(422, "A build model can only be selected for a new Factory build.")

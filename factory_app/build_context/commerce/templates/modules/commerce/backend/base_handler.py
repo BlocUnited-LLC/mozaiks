@@ -59,5 +59,8 @@ class CommerceBaseHandler:
     async def get_order(self, ctx, *, order_id: str) -> dict[str, Any]:
         return await self._service.get_order(ctx, order_id=order_id)
 
+    async def get_order_summary(self, ctx, *, order_id: str) -> dict[str, Any]:
+        return await self._service.get_order_summary(ctx, order_id=order_id)
+
     async def update_order_status(self, ctx, **kwargs: Any) -> dict[str, Any]:
         return await self._service.update_order_status(ctx, **kwargs)

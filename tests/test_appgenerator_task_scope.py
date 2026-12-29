@@ -124,6 +124,77 @@ def _registered_pages(*, custom=True, extra=(), foreign=()):
     return task, ctx
 
 
+@pytest.mark.parametrize("custom", [False, True])
+async def test_page_assignment_references_only_the_exact_reviewed_row(registry, sections, custom):
+    from factory_app.workflows.AppGenerator.tools.hook_primitive_catalog import (
+        inject_primitive_catalog,
+    )
+    from mozaiksai.core.workflow.ui_primitives import get_component_ui_primitive_names
+
+    task, ctx = _registered_pages(custom=custom, foreign=["config/shell.json"])
+    plan = ctx["app_build_plan"]
+    owner, sibling = plan["build_tasks"]
+    owner.update(initial_message="Compose an asymmetric gallery.", acceptance_criteria=["Keep the search interaction."])
+    sibling["initial_message"] = "Retain the directory filters."
+    task = batch_item_for_plan_task(deepcopy(owner))
+    ctx.update(
+        current_task=task, current_build_task=deepcopy(task), current_task_id=task["task_id"],
+        current_task_batch_id="app_build_tasks", dependency_task_outputs={},
+        app_task_batch_items=[batch_item_for_plan_task(deepcopy(row)) for row in plan["build_tasks"]],
+    )
+    before = deepcopy(ctx)
+    scope = app_worker_scope(_agent(sections[PAGE]), PAGE, registry[PAGE], task, ctx)
+    envelope = TaskBatchEnvelope.from_context(ctx, include_lifecycle=False, prompt_field="initial_message")
+    seen = []
+    middleware = MozaiksPromptMiddleware(
+        None, None, agent_name=PAGE, base_system_message="", context_bridge={},
+        middleware_functions=[lambda worker, _: seen.append(worker.context_variables), inject_primitive_catalog],
+        context_variables=["app_build_plan", "current_build_task", "dependency_task_outputs"],
+    )
+
+    async def render(variables, *, correction=False):
+        deps = {TaskWorkerScope: scope}
+        if not correction:
+            deps[TaskBatchEnvelope] = envelope
+        call = SimpleNamespace(variables=variables, dependencies=deps, prompt=[])
+        await middleware.on_llm_call(AsyncMock(), [], call)
+        return call.prompt[0]
+
+    message = await render(ctx)
+    assert "See current_task and [initial_message]" in message
+    catalog = "Per-primitive config contract"
+    assert (catalog in message) is not custom
+    if custom:
+        assert ", ".join(get_component_ui_primitive_names()) in message
+        assert "primitives_hint" not in message
+        assert "[APPROVED PAGE ACTION INVENTORY]" in message and "[AVAILABLE PAGE WORKFLOWS]" in message
+        assert "React state updater" in message and "expected_updated_at" in message
+        assert "DataTable columns do not execute" in message and "semantic theme tokens" in message
+    assert sibling["initial_message"] in message
+    combined = message + envelope.prompt(task["initial_message"], echo_identity=False)
+    assert combined.count(owner["initial_message"]) == combined.count(owner["acceptance_criteria"][0]) == 1
+    assert ctx == before and seen[0]["app_build_plan"] == plan and seen[0]["current_build_task"] == task
+    correction = await render(ctx, correction=True)
+    assert owner["initial_message"] in correction and catalog in correction
+    for change in ("plan", "task", "duplicate", "dependency"):
+        drift = deepcopy(ctx)
+        if change == "plan":
+            drift["app_build_plan"]["build_tasks"][0]["extra"] = True
+        elif change == "task":
+            drift["current_build_task"]["initial_message"] = "Another brief."
+        elif change == "duplicate":
+            drift["app_build_plan"]["build_tasks"].append(owner)
+        else:
+            drift["dependency_task_outputs"]["additional"] = {"value": 1}
+        fallback = await render(drift)
+        assert owner["initial_message"] in fallback and catalog in fallback
+    if custom:
+        overlay = [*sections[PAGE], {"id": "custom", "content": "Keep the display typeface."}]
+        scope = app_worker_scope(_agent(overlay), PAGE, registry[PAGE], task, ctx)
+        extended = await render(ctx)
+        assert catalog in extended and "Keep the display typeface." in extended
+
+
 @pytest.mark.parametrize("custom", [True, False])
 def test_page_schema_follows_optional_permissions_without_changing_file_ownership(registry, sections, custom):
     from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import (
@@ -358,6 +429,9 @@ async def test_custom_projection_corrects_and_reopens_canonical_evidence_without
     )
     admitted = await task_batches._run_one_task(**args)
     assert agent.ask.await_count == twin.ask.await_count == 1
+    assert agent.ask.await_args.args[0].count(task["initial_message"]) == 1
+    assert agent.ask.await_args.args[0].startswith("[initial_message]")
+    assert TaskBatchEnvelope not in twin.ask.await_args.kwargs["dependencies"]
     assert agent.ask.await_args.kwargs["response_schema"] is twin.ask.await_args.kwargs["response_schema"]
     assert agent.ask.await_args.kwargs["response_schema"].model_fields["journeys"].annotation is type(None)
     assert admitted["_ag2_task_lifecycle"]["events"][-1]["result"] == original
@@ -375,6 +449,11 @@ async def test_custom_projection_corrects_and_reopens_canonical_evidence_without
     agent.ask.return_value = SimpleNamespace(body=second)
     rejected = {"attempts": 1, "error": "Check the assigned paths.", "rejected_output": deepcopy(original)}
     recovered = await task_batches._run_one_task(**args, prior_failure=rejected, recovery_episode=True)
+    retry_scope = agent.ask.await_args.kwargs["dependencies"][TaskWorkerScope]
+    assert retry_scope.assignment_view is None and retry_scope.omitted_list == "pages"
+    assert json.loads(agent.ask.await_args.kwargs["dependencies"][TaskBatchEnvelope].payload)["current_task"][
+        "initial_message"
+    ] == task["initial_message"]
     shown = agent.ask.await_args.args[0].split("[REJECTED TASK OUTPUT]")[-1].splitlines()[-1]
     assert json.loads(shown) == compact
     assert rejected["rejected_output"] == original and "pages" not in second
@@ -615,7 +694,13 @@ def test_reload_retires_worker_wire_models_without_evicting_other_workflows(monk
         combined = structured.task_response_model(page, omit_list="pages", required_nulls=("journeys",))
         wire = get_provider_response_model(combined)
         assert "pages" not in wire.model_fields and wire.model_fields["journeys"].annotation is type(None)
+        service = get_structured_outputs_for_workflow("AppGenerator")["ServiceAgent"]
+        projected = structured.task_response_model(service, compact_files="python_files")
+        get_provider_response_model(projected)
+        nested = next(m for m in structured._provider_response_model_cache if m.__name__ == "ImplementedPythonStubSource")
         structured.invalidate_workflow_structured_outputs("appgenerator")
+        assert projected not in structured._provider_response_model_cache
+        assert nested not in structured._provider_response_model_cache
         assert page not in structured._task_response_models
         assert combined not in structured._provider_response_model_cache
         assert canonical not in structured._task_response_models

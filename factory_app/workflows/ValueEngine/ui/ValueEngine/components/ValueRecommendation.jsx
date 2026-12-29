@@ -5,6 +5,44 @@ const directions = {
   feature: ['Test the feature before adding it', 'The benefit needs to justify the extra steps.'],
 }
 
+// Check one arithmetic counterexample, never infer an assessment from prose.
+// Both approaches can meet the same minimum even with the stated number of misses.
+function possibleCountTie(plan) {
+  const words = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
+  const count = value => /^\d+$/.test(value) ? Number(value) : words.indexOf(value)
+  const minima = text => {
+    if (typeof text !== 'string' || text.length > 1000) return []
+    const bounds = /(?:\bat least |>= ?|≥ ?)(\d{1,4}|[a-z]{1,5})\b(?:(?: (?:out )?of | ?\/ ?)(\d{1,4}|[a-z]{1,5})\b)?/g
+    return [...text.toLowerCase().replace(/\s+/g, ' ').matchAll(bounds)]
+  }
+  const support = minima(plan?.success_criteria)
+  const reconsider = minima(plan?.reconsideration_criteria)
+  if (support.length !== 2 || reconsider.length !== 1) return null
+  const [target, misses] = support
+  const [baseline] = reconsider
+  const goal = count(target[1])
+  const total = count(target[2])
+  const errors = count(misses[1])
+  if (goal < 1 || errors < 1 || goal + errors > total || count(baseline[1]) !== goal ||
+    count(baseline[2]) !== total || (misses[2] && count(misses[2]) !== total)) return null
+
+  const after = match => match.input.slice(match.index + match[0].length).trim()
+  const clauses = target.input.slice(target.index + target[0].length, misses.index).trim().split(/,? and /)
+  const loss = after(misses)
+  // Relative counts and per-person rates do not describe misses out of this total.
+  const absoluteLoss = /^(?:errors?|failures?|miss(?:es)?|(?:incorrect|wrong|missing|missed) (?:results?|answers?|items?|cases?|choices?|entries|entry))[.!]?$/
+  if (clauses.length !== 2 || !absoluteLoss.test(loss)) return null
+  // Require the same baseline label before each verb and the same measured task.
+  const label = text => text.trim().split(' ').slice(0, -1).join(' ')
+  const subject = label(clauses[1])
+  if (!subject || label(baseline.input.slice(0, baseline.index)) !== subject) return null
+  const measure = after(baseline).split(/,? or /, 1)[0].replace(/[.!]$/, '')
+  if (!measure || !clauses[0].startsWith(measure)) return null
+  const method = clauses[0].slice(measure.length)
+  if (method && !/^ (?:in|with|using|on) [\w-]+(?: [\w-]+){0,3}$/.test(method)) return null
+  return `If both approaches succeed in ${goal} of ${total} cases, each can still miss ${total - goal}. Would that trigger both rules? Specify what improvement would justify switching.`
+}
+
 function guidance(concept, scope) {
   const review = concept.opportunity_review || {}
   const comparison = concept.comparison || {}
@@ -79,6 +117,7 @@ export default function ValueRecommendation({ concept, scope, historical = false
   if (!concept || historical || scope?.can_record === false || ['changes_requested', 'cancelled'].includes(concept.status)) return null
   const [title, reason, action, label] = guidance(concept, scope)
   const plan = concept.validation_plan
+  const tie = possibleCountTie(plan)
   const stoppingRule = scope?.next_step === 'supported' || !scope?.next_step || scope.next_step === 'run_test'
     ? plan?.reconsideration_criteria : null
   const details = <>
@@ -86,14 +125,21 @@ export default function ValueRecommendation({ concept, scope, historical = false
     {action && <p><strong>{label}</strong> · {action}</p>}
     {stoppingRule && <p className="text-muted-foreground"><strong>When to rethink it</strong> · {stoppingRule}</p>}
   </>
-  if (compact) return <details className="min-w-0 space-y-2 text-sm leading-relaxed [overflow-wrap:anywhere]">
-    <summary className="cursor-pointer font-medium text-primary" aria-live="polite">Recommendation · {title}</summary>
-    {details}
-  </details>
+  const warning = tie && <p role="note" className="text-sm leading-relaxed text-foreground">
+    <strong>Check the test criteria.</strong> {tie}
+  </p>
+  if (compact) return <>
+    {warning}
+    <details className="min-w-0 space-y-2 text-sm leading-relaxed [overflow-wrap:anywhere]">
+      <summary className="cursor-pointer font-medium text-primary" aria-live="polite">Recommendation · {title}</summary>
+      {details}
+    </details>
+  </>
   return <section aria-label="Value Engine recommendation" aria-live="polite"
     className="min-w-0 space-y-1.5 rounded-xl border border-primary/25 bg-primary/5 p-4 text-sm leading-relaxed text-foreground [overflow-wrap:anywhere]">
     <p className="text-xs font-medium text-muted-foreground">Recommendation</p>
     <h3 className="text-base font-semibold">{title}</h3>
+    {warning}
     {details}
   </section>
 }

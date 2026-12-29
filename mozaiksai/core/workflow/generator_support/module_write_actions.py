@@ -1,12 +1,10 @@
 """Construct canonical writes and typed record shapes from approved entity ownership.
 
-Every collection a generated module writes through module actions receives
-code-owned ``create_<entity>``, ``update_<entity>`` and ``delete_<entity>``
-actions, a code-rendered ``backend/schemas.py`` and the handler, service and
-repository functions that implement them. The data contract decides the record
+For module-action collections, render only the approved canonical operations,
+``backend/schemas.py`` and the handler, service and repository functions
+that implement those operations. The data contract decides the record
 id field, the stamped timestamps and the writable fields; the runtime scopes
-and stamps ownership. ServiceAgent adds business logic only through the
-optional module-level hooks the rendered service calls.
+and stamps ownership. ServiceAgent owns custom actions and optional write hooks.
 """
 from __future__ import annotations
 
@@ -1118,6 +1116,7 @@ def close_module_actions(
     companion_files: Mapping[str, str] | None = None, validate_generated_permissions: bool = True,
     admit_record_versions: bool = True,
     access_policy: Any = None, result_action_schemas: dict[str, dict[str, dict[str, Any]]] | None = None,
+    fixture_owner: str | None = None,
 ) -> Any:
     """Return detached output with every canonical write and read declared.
 
@@ -1263,6 +1262,10 @@ def close_module_actions(
     write_shapes = _built_write_shapes(module_id, closed["module_yaml"], plan, contract, subscription_contract, role_permissions)
     if validate_generated_permissions:
         assert_generated_action_permissions(module_id, closed["module_yaml"], plan, granted)
+        if fixture_owner == module_id and collections and f"modules/{module_id}/{_FIXTURES_PATH}" not in companion_files:
+            from .module_smoke_fixtures import complete_generated_fixtures
+
+            complete_generated_fixtures(closed, collections, _approved_gates(module_id, subscription_contract))
         if admit_record_versions:
             _close_record_versions(
                 module_id, closed, collections, design_surface_map, set(grants) | set(receiver_schemas), write_shapes,
@@ -1474,6 +1477,12 @@ def _render_collection_schema(module_id: str, shape: dict[str, Any]) -> str:
         f'    """Assign the generated {shape["id_field"]} value for a new {shape["entity"]} record."""\n'
         f"    return uuid.uuid4().hex\n"
     ) if shape["id_field"] != "_id" else ""
+    # An empty canonical filter silently discards even a valid custom edit.
+    update_helper = (
+        f"def {identifier}_update_changes(values: Mapping[str, Any]) -> dict[str, Any]:\n"
+        f'    """Keep only declared writable fields; ids, ownership and timestamps are never client-set."""\n'
+        f"    return {{field: values[field] for field in {update_fields} if field in values}}\n\n\n"
+    ) if shape["write_policy"] is None or "update" in shape["write_policy"] else ""
     return (
         f"{_render_record_class(shape)}\n\n{_render_input_classes(shape)}\n\n"
         f"{prefix}_COLLECTION = {shape['name']!r}\n"
@@ -1497,9 +1506,7 @@ def _render_collection_schema(module_id: str, shape: dict[str, Any]) -> str:
         f"    for field in {prefix}_NULLABLE_FIELDS:\n"
         f"        prepared.setdefault(field, None)\n"
         f"    return prepared\n\n\n"
-        f"def {identifier}_update_changes(values: Mapping[str, Any]) -> dict[str, Any]:\n"
-        f'    """Keep only declared writable fields; ids, ownership and timestamps are never client-set."""\n'
-        f"    return {{field: values[field] for field in {update_fields} if field in values}}\n\n\n"
+        f"{update_helper}"
         f"def {identifier}_hook_values(values: Mapping[str, Any], operation: str) -> dict[str, Any]:\n"
         f'    """Allowlist a write hook result; the id and managed timestamps stay code-owned.\n\n'
         f"    A create hook's owner value is left for the runtime to verify (a foreign owner is\n"
@@ -1745,10 +1752,50 @@ def normalize_placeholder_write_hooks(path: str, source: str, identifiers: list[
     return "".join(lines)
 
 
-def _reject_stale_schema_imports(module_id: str, files: Mapping[str, str], rendered_schemas: str) -> None:
+def disabled_update_helpers(collections: list[dict[str, Any]]) -> set[str]:
+    """Canonical update filters unavailable under this module's reviewed write policy."""
+    return {
+        f"{entity_identifier(row['entity'])}_update_changes" for row in collections
+        if (policy := canonical_write_fields(row)) is not None and "update" not in policy
+    }
+
+
+def custom_change_failures(path: str, tree: ast.Module, disabled: set[str]) -> list[dict[str, str]]:
+    """Reject direct and qualified references, including in previously generated modules."""
+    if not disabled:
+        return []
+    aliases: set[str] = set()
+    sites: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom) or node.level != 1:
+            continue
+        for item in node.names:
+            if node.module == "schemas" and item.name in disabled:
+                sites.setdefault(item.name, item.lineno)
+            elif node.module is None and item.name == "schemas":
+                aliases.add(item.asname or item.name)
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and node.attr in disabled
+                and isinstance(node.value, ast.Name) and node.value.id in aliases):
+            sites.setdefault(node.attr, node.lineno)
+    return [{
+        "test": "module_custom_changes", "path": path,
+        "error": f"{path}:{line}: {name} is unavailable because lifecycle.module_writes omits canonical update.",
+        "fix_suggestion": "For a custom mutation, explicitly allowlist the supplied editable fields for that action. "
+                          "Handle server-derived changes separately. Preserve the reviewed lifecycle, identity, "
+                          "scope and managed timestamps.",
+    } for name, line in sorted(sites.items())]
+
+
+def _reject_stale_schema_imports(
+    module_id: str, files: Mapping[str, str], rendered_schemas: str, disabled: set[str], allowed: set[str] | None,
+) -> None:
+    # Ownership limits writes. All three companions must still compile together.
+    paths = [f"modules/{module_id}/backend/{name}.py" for name in ("handler", "service", "repo")]
+    if allowed is not None and allowed.isdisjoint(paths):
+        return
     available = rendered_schema_names(rendered_schemas, path=f"modules/{module_id}/backend/schemas.py")
-    for filename in ("handler.py", "service.py", "repo.py"):
-        path = f"modules/{module_id}/backend/{filename}"
+    for path in paths:
         source = files.get(path)
         if not source:
             continue
@@ -1756,6 +1803,8 @@ def _reject_stale_schema_imports(module_id: str, files: Mapping[str, str], rende
             tree = ast.parse(source)
         except SyntaxError:
             continue  # The module implementation gate reports syntax errors.
+        if failures := custom_change_failures(path, tree, disabled):
+            raise ValueError("\n".join(f"{issue['error']} {issue['fix_suggestion']}" for issue in failures))
         for node in ast.walk(tree):
             if not isinstance(node, ast.ImportFrom) or node.level != 1 or node.module != "schemas":
                 continue
@@ -2028,7 +2077,7 @@ def materialize_module_write_implementations(
         canonical_events: set[str] = set()
         if collections:
             rendered_schemas = render_module_schemas(module_id, owned)
-            _reject_stale_schema_imports(module_id, files, rendered_schemas)
+            _reject_stale_schema_imports(module_id, files, rendered_schemas, disabled_update_helpers(owned), allowed)
         identifiers = [entity_identifier(collection["entity"]) for collection in collections]
         service_path = f"modules/{module_id}/backend/service.py"
         service_source = files.get(service_path)
@@ -2150,6 +2199,8 @@ __all__ = [
     "close_module_actions",
     "code_owned_schema_paths",
     "collection_record_shape",
+    "custom_change_failures",
+    "disabled_update_helpers",
     "auth_contract_scopes",
     "materialize_module_actions",
     "module_write_implementation_ownership",

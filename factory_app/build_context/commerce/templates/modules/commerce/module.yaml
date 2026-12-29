@@ -393,6 +393,36 @@ actions:
       required: [order]
     permissions: [commerce.orders.read]
 
+  - id: get_order_summary
+    api_surface: public_readonly
+    description: Authorize a detail view and return only the visible order summary.
+    handler_method: get_order_summary
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [order_id]
+      properties:
+        order_id: { type: string }
+    output_schema:
+      type: object
+      additionalProperties: false
+      required: [allowed]
+      properties:
+        allowed: { type: boolean }
+        status: { type: string }
+        fulfillment: { type: string }
+        total_display: { type: string }
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [title, quantity]
+            properties:
+              title: { type: string }
+              quantity: { type: integer }
+    permissions: [commerce.orders.read]
+
   - id: update_order_status
     api_surface: public
     description: Move an order through fulfillment states such as processing, fulfilled, cancelled, or refunded.

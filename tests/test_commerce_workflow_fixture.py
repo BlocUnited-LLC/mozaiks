@@ -199,7 +199,7 @@ def test_saved_design_and_pattern_plan_share_exact_commerce_workflow_surfaces():
                 if row["surface_kind"] == "workflow"}
     assert surfaces == {row["name"]: row["design_surface_id"] for row in fixture["workflows_spec"]}
     assert {page["route"] for page in design["experience_spec"]["pages"]} == {
-        "/products", "/products/:productId", "/cart", "/orders", "/operations",
+        "/products", "/products/:productId", "/cart", "/orders", "/orders/:orderId", "/operations",
     }
     assert "Reports" not in str(design)
     assert design["data_contract"] == "selected_pack_data"

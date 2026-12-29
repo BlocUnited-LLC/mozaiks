@@ -80,13 +80,28 @@ public search tools. ValueInterviewAgent consumes the existing buildable
 menu and optional workspace catalog projections declared in build contexts.
 Repeated injections replace the previous block for the same marker.
 
-The interview distinguishes an interest from a product brief and grounds its
-advice in the owner's outcome. GapAnalysisAgent gives a visible recommendation
-even when the optional market provider is absent. The shared
+The interview distinguishes an interest from a product brief. When competing
+goals would change the audience, task or success measure, the interview asks
+one priority question through `needs_input` unless the owner has already
+chosen or delegated that choice. A sufficient brief can advance without a
+saved concept, including when the owner leaves implementation details open.
+
+The proposed test calls for a strict improvement over the current approach
+and separate outcomes for success and reconsideration. A satisfactory tie
+favors reuse. If neither approach meets the minimum, revisit the task.
+GapAnalysisAgent gives a visible recommendation even when the optional
+market provider is absent. The shared
 `ValueRecommendation` component uses the task, current alternative and next
 test from the concept. It appears before approval in chat and above the
 comparison on the app tab. Historical versions keep their evidence without
 presenting it as current advice.
+
+On an active concept, `ValueRecommendation` can flag an arithmetic ambiguity
+in the two proposed criteria. If both use the same minimum count for the
+same task, the existing approach might meet that minimum even with the
+stated number of misses. The note shows a possible tie for matching count
+phrases. It cannot verify arbitrary prose, change a recommendation, record
+an assessment or block an owner's decision.
 
 A resolved report may include `market_decision` with a plain baseline name and
 one of `try_existing`, `compare` or `verify`. Only the selected report can

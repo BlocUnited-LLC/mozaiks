@@ -17,6 +17,10 @@ from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import 
     _build_file_contracts_body,
 )
 from mozaiksai.core.workflow.generator_support.code_files import extract_code_file_map_from_payload
+from mozaiksai.core.workflow.generator_support.design_access_policy import (
+    access_policy_sha256,
+    explicit_module_writes,
+)
 from mozaiksai.core.workflow.generator_support.module_read_actions import (
     materialize_module_read_implementations,
 )
@@ -30,6 +34,7 @@ from mozaiksai.core.workflow.generator_support.module_write_actions import (
     materialize_module_actions,
     materialize_module_write_implementations,
 )
+from tests.reviewed_pack_fixture import reviewed_pack_fixture
 from tests.test_appgenerator_module_write_actions import (
     MANIFEST,
     MODULE,
@@ -383,6 +388,25 @@ def test_service_prompt_projects_post_dispatch_fields_from_the_admitted_module()
     assert "runtime consumes expected_updated_at" in text
     assert "  - approve: task_id" in text.splitlines()
     assert "  - revise: task_id, title" in text.splitlines()
+
+
+def test_service_prompt_names_disabled_filter_without_dropping_custom_inputs():
+    ctx = _context("revise", "approve")
+    row = ctx["data_contract"]["surfaces"][0]["collections"][0]
+    row["lifecycle"]["module_writes"] = [{"operation": "create", "fields": ["title"]}]
+    payload = _sample()
+    _actions(payload)["revise"]["input_schema"]["properties"]["title"] = {"type": "string"}
+    ctx["dependency_task_outputs"] = {"contract": close_module_actions(payload, **ctx)}
+    ctx = reviewed_pack_fixture(ctx, [])
+    summary = ctx["design_docs_artifact"]["commit_metadata"]["metadata"]["summary_payload"]
+    summary["access_policy_review"]["policy_sha256"] = access_policy_sha256(
+        summary["access_policy"], module_writes=explicit_module_writes(ctx["data_contract"]),
+    )
+    ctx["current_build_task"] = {"capability_pack_id": MODULE, "owned_paths": [SERVICE]}
+    text = _build_file_contracts_body(SimpleNamespace(name="ServiceAgent", context_variables=ctx), {})
+    assert "Unavailable canonical update helpers: task_update_changes" in text
+    assert "  - revise: task_id, title" in text.splitlines()
+    assert "  - approve: task_id" in text.splitlines()
 
 
 def test_flat_setup_uses_the_assigned_alias_even_when_get_uses_the_storage_id():

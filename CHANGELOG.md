@@ -212,6 +212,20 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- Getting Started, Local Setup and the README now say that app builds need
+  Docker and the app test image. `quickstart` does not build that image, so
+  Getting Started now builds it and sets `MOZAIKS_APP_RUNTIME_IMAGE_ID`;
+  without it, every build ended unverified with nothing to accept, activate or
+  download. Getting Started also installs the frontend packages with `npm ci`,
+  which keeps the checkout unchanged so built apps can be downloaded. The
+  onboarding pages, and the Studio guide, Key Concepts, CLI Reference,
+  Self-Hosting and Stability pages that repeated their claims, also correct
+  stale provider setup (the Google and OpenAI SDKs are in the base install, and
+  PyPI has only the older 0.2.0), the activate step and Studio labels, the
+  bootstrap script's scope, the local AI model settings advice, and a FalkorDB
+  integration that does not exist.
+  [Getting Started](docs/getting-started.md#build-the-app-test-image).
+
 - Reviewed integration-client edits that preserve the Python syntax tree can
   now pass staged refinement validation without contacting a provider.
   Changes to connector behavior or setup still require separate review.

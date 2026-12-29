@@ -34,6 +34,12 @@ the run once rather than asking for a reply that would repeat the same checks.
 Messages distinguish incomplete validation from an unavailable environment and
 do not assert that an unverified app is defect-free.
 
+When the gate requests task recovery or assigns an artifact repair, the Studio
+auto-tool reports `pending` to chat. The failed checks remain in the validation
+evidence and export stays blocked. This keeps an intermediate rejection from
+leaving a permanent failure warning after the correction succeeds. If the gate
+ends the run, the tool reports `failed` and the blocking message remains visible.
+
 Build execution failures use that same approved-task repair policy after acceptance
 passes. TypeScript, webpack and supported Vite diagnostics resolve only against the
 actual staged app root and build working directory; ANSI formatting grants no path

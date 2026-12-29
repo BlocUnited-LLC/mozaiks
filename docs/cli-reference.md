@@ -89,10 +89,12 @@ mozaiks quickstart [-h] [--dir DIRECTORY] [--preset {engine,chat,integrated,full
 | `--no-browser` | Start the services without opening a browser |
 
 The provider and model are shown by [`studio`](#studio), but builds do not
-read those workspace display values. Runtime builds use `LLM_PRIMARY_API_TYPE`
-and `LLM_PRIMARY_MODEL` with the selected provider's credential. Without an
-explicit provider, Google and `gemini-3.8-flash` are the defaults.
-Generated workspaces install `mozaiks[gemini]` and include the matching `.env.example`.
+read those workspace display values. App builds started in Studio use the
+chosen [Studio model](model-configuration.md#studio-models) (Gemini 3.8 Flash by
+default, or OpenAI) and that provider's key. `LLM_PRIMARY_API_TYPE` and
+`LLM_PRIMARY_MODEL` (Google and `gemini-3.8-flash` by default) select the model
+for the Ask assistant and other workflow chats. Generated workspaces include a
+matching `.env.example`.
 Set `GEMINI_API_KEY` to a Free Tier project key for supported calls. Check the
 project's model quota before a full build. Use a paid project only if you accept
 its charges. See [model configuration](model-configuration.md) for measured build
@@ -224,8 +226,9 @@ mozaiks onboard [-h] [--dir DIRECTORY] [--preset {engine,chat,integrated,full}]
 New workspaces default to `google` / `gemini-3.8-flash`. Existing provider/model
 selections are retained unless overridden; selecting another provider without
 `--model` uses that provider's default model. These values describe the workspace;
-the [runtime environment and refinement profiles](model-configuration.md) select
-the models used for actual requests.
+the [Studio models](model-configuration.md#studio-models), the runtime
+environment and the refinement profiles select the models used for actual
+requests.
 
 === "Windows"
 
@@ -311,11 +314,12 @@ virtual environment with `source .venv/bin/activate`, copy the env file with
 `cp .env.example .env`, and open Studio with
 `python -m mozaiks studio --dir . --open`.
 
-The generated `requirements.txt` pins `mozaiks==0.2.0`; install it normally
-with `python -m pip install -r requirements.txt`. When developing against a
-Mozaiks checkout, install that checkout into the workspace environment first
-with `python -m pip install -e <path-to-mozaiks>`; pip then treats the pin as
-already satisfied.
+The generated `requirements.txt` pins `mozaiks[gemini]` to the version that
+created it, currently `0.2.0`, which on PyPI is the older public release. To run
+the current Studio, install your Mozaiks checkout into the workspace
+environment first with `python -m pip install -e <path-to-mozaiks>`; pip then
+treats the pin as already satisfied when you run
+`python -m pip install -r requirements.txt`.
 
 The `full` preset includes the admin portal, so `init` also asks for an admin
 email (press Enter to skip). `init` refuses, with exit code `1`, to write into
@@ -473,7 +477,7 @@ the change.
 ### `gen`
 
 Generate from a single prompt in the terminal. `gen` is a developer convenience;
-reviewing, comparing, accepting and promoting generated output happens in Studio.
+reviewing, comparing, accepting and activating generated output happens in Studio.
 
 ```text
 mozaiks gen [-h] [--prompt PROMPT] [--output OUTPUT]

@@ -15,11 +15,11 @@ function readOrigin(key) {
 
 // Only the source selector survives reload. Neither a chat ID nor old controls
 // are authorization. The server must check the conversation again on return.
-export function useOverviewReview({ advisor, actorId, dashboardAppId }) {
+export function useOverviewReview({ advisor, actorId, dashboardAppId, restoreOrigin = true }) {
   const key = advisor?.overviewReviews === true
     ? JSON.stringify(['overview-review', actorId, advisor.appId, dashboardAppId, advisor.projectRegistryId])
     : null
-  const [origin] = useState(() => readOrigin(key))
+  const [origin] = useState(() => restoreOrigin ? readOrigin(key) : null)
   const [view, setView] = useState(origin ? { state: 'loading' } : idle)
   const [target, setTarget] = useState(null)
   const generation = useRef(0)

@@ -106,9 +106,9 @@ first.
 
 Current version: see `mozaiksai.__version__`.
 
-The package is pre-1.0 and published on PyPI. Install it with
-`python -m pip install mozaiks`; use a local editable checkout when contributing
-to the framework. See [self-hosting guide](self-hosting.md) and
+The package is pre-1.0. PyPI has only the older 0.2.0 release, so start from a
+source checkout as [Getting Started](../getting-started.md) shows. See
+[self-hosting guide](self-hosting.md) and
 [releasing.md](../releasing.md) for release policy.
 
 Do not depend on a specific pre-1.0 `0.x.y` version as a stable API target.

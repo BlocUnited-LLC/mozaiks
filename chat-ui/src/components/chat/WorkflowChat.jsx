@@ -87,7 +87,6 @@ function WorkflowConversation({
   appId,
   initialContext,
   existingChatId,
-  inputBlocked = false,
   initialMessage,
   onLatestMessage,
   onMessage,
@@ -108,6 +107,8 @@ function WorkflowConversation({
   onSessionChange,
   assistantLabel,
   composerLabel,
+  mentions,
+  inputBlocked = false,
   transcriptLabel,
 }) {
   const [chatId, setChatId] = useState(null);
@@ -759,6 +760,8 @@ function WorkflowConversation({
     connectionStatus={connectionStatus}
     onRetry={ended ? undefined : retryConnection}
     chatStatus={choosingRunModel || idleConversation ? null : { phase, detail }}
+    mentions={mentions}
+    conversationId={chatId}
     composerDisabled={inputBlocked || reviews.blocked() || (studio && !canReply) || connectionStatus !== 'connected' || ended || isSending}
     composerLabel={composerLabel}
     composerValue={inputValue}

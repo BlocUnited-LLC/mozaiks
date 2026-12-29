@@ -1,4 +1,4 @@
-"""The first provider request must contain the reviewed input after session replay."""
+"""Page answer agents receive the selected inputs independently of prior quotes."""
 
 from copy import deepcopy
 from types import SimpleNamespace
@@ -227,6 +227,133 @@ async def test_selected_input_survives_session_replay_into_the_ag2_request(monke
     assert "cobalt rim" in prompts[0] and "brush marks" not in prompts[0]
     assert "brush marks" in prompts[1] and "cobalt rim" not in prompts[1]
     assert all("keep private" not in prompt for prompt in prompts)
+
+
+def _answer_chain():
+    docs = documents()
+    for name in ("Verify", "Explain"):
+        docs["agents.yaml"]["agents"].append({
+            "name": name, "system_message": "Check the observation.", "structured_outputs_required": True,
+        })
+        docs["context_variables.yaml"]["agents"][name] = {"variables": []}
+        docs["structured_outputs.yaml"]["registry"][name] = "Advice"
+    docs["transition_graph.yaml"]["transition_rules"] = [
+        {"source_agent": source, "target_agent": target, "transition_type": "after_turn"}
+        for source, target in [(ACTOR, "Verify"), ("Verify", "Explain"), ("Explain", "terminate")]
+    ]
+    docs["ui_config.yaml"]["visual_agents"] = ["Explain"]
+    return docs
+
+
+@pytest.mark.asyncio
+async def test_verification_and_answer_see_original_fields_even_when_prior_agent_only_quotes_fragments():
+    context = reviewed()
+    candidate = bundle(_answer_chain())
+    gate = run_workflow_bundle_quality_gate(bundle_entries=[candidate], context_variables=context)
+    assert gate["passed"], gate["errors"]
+    specs = expected_workflows_from_context(context)
+    compiled, = materialize_bundle_entries([candidate], specs)
+    assert materialize_bundle_entries([compiled], specs) == [compiled]
+    views = yaml.safe_load(next(f["content"] for f in compiled["files"]
+                                if f["filename"] == "context_variables.yaml"))["agents"]
+    observation = "Cobalt rim, with an unquoted second firing on the reverse."
+    bridge = ContextVariablesBridge({"observation": observation, "accepted": 12, "private_notes": "other batch"})
+    prompts = []
+
+    async def capture(_events, call_context):
+        prompts.append("\n".join(call_context.prompt))
+        return ModelResponse()
+
+    for name in (ACTOR, "Verify", "Explain"):
+        build = build_prompt_middleware(
+            middleware_functions=[], agent_name=name, base_system_message="Check the observation.",
+            context_bridge=bridge, context_variables=views[name]["variables"],
+        )
+        call = Context(MemoryStream(), prompt=["Cobalt rim"], variables={})
+        await build(ModelRequest("continue"), call).on_llm_call(capture, [], call)
+        assert observation in prompts[-1] and "12" in prompts[-1], name
+        assert "other batch" not in prompts[-1]
+
+
+def test_page_views_follow_successful_branches_and_preserve_other_variables():
+    docs = _answer_chain()
+    docs["agents.yaml"]["agents"].extend([
+        {"name": name, "system_message": "Respond.", "structured_outputs_required": False}
+        for name in ("Alternative", "Failed", "Detached", "Remote")
+    ])
+    docs["agents.yaml"]["agents"].append({"name": "LocalTool", "reply_tool": "check", "structured_outputs_required": False})
+    docs["a2a.yaml"] = {"agents": [{"name": "Remote", "url": "https://example.invalid/agent"}]}
+    rules = docs["transition_graph.yaml"]["transition_rules"]
+    rules.extend([
+        {"source_agent": ACTOR, "target_agent": name, "transition_type": "condition",
+         "condition_type": "context_equals", "condition_key": "phase", "condition_value": name}
+        for name in ("Failed", "Alternative")
+    ])
+    rules.extend([
+        {"source_agent": "Failed", "target_agent": "terminate", "termination_reason": "workflow_failed",
+         "transition_type": "after_turn"},
+        {"source_agent": "Verify", "target_agent": ACTOR, "transition_type": "condition",
+         "condition_type": "context_equals", "condition_key": "phase", "condition_value": "repeat"},
+    ])
+    for source, target in (("Detached", "Explain"), ("Alternative", "LocalTool"),
+                           ("LocalTool", "Remote"), ("Remote", "Explain")):
+        rules.append({"source_agent": source, "target_agent": target, "transition_type": "after_turn"})
+    config = docs["context_variables.yaml"]
+    config["definitions"]["phase"] = {"source": {"type": "computed"}, "type": "string"}
+    config["agents"]["Verify"]["variables"] = ["phase", "observation"]
+    # A YAML anchor can share an initially empty view with an unrelated agent.
+    config["agents"]["Failed"] = config["agents"]["Explain"]
+    specs = expected_workflows_from_context(reviewed())
+    compiled, = materialize_bundle_entries([bundle(docs)], specs)
+    views = yaml.safe_load(next(f["content"] for f in compiled["files"]
+                                if f["filename"] == "context_variables.yaml"))["agents"]
+    assert set(views) == {ACTOR, "Verify", "Explain", "Alternative", "Failed"}
+    assert views["Failed"]["variables"] == []
+    assert views["Verify"]["variables"] == ["phase", "observation", "accepted"]
+    assert views["Alternative"]["variables"] == PAGE["fields"]
+
+    config["agents"]["Failed"] = {"variables": ["observation"]}
+    with pytest.raises(ValueError, match="Failed cannot read page inputs"):
+        materialize_bundle_entries([bundle(docs)], specs)
+
+
+def test_page_verifier_can_be_reached_through_a_compiled_tool_outcome():
+    docs = _answer_chain()
+    docs["transition_graph.yaml"]["transition_rules"].pop(0)
+    docs["tools.yaml"]["tools"].append({
+        "agent": ACTOR, "file": "tools/check.py", "function": "check", "tool_type": "Agent_Tool",
+    })
+    candidate = bundle(docs)
+    candidate["files"].append({
+        "filename": "tools/check.py",
+        "content": "async def check(agent_message: str, confidence: float, context_variables=None):\n"
+                   "    return {'status': 'ready'}\n",
+    })
+    candidate["outcome_plans"] = [{
+        "agent": ACTOR, "function": "check", "context_key": "check_status", "attempts_key": "check_attempts",
+        "error_value": "blocked", "routes": [
+            {"value": "ready", "target_agent": "Verify"},
+            {"value": "blocked", "target_agent": "terminate", "termination_reason": "workflow_failed"},
+        ],
+    }]
+    context = reviewed()
+    gate = run_workflow_bundle_quality_gate(bundle_entries=[candidate], context_variables=context)
+    assert gate["passed"], gate["errors"]
+    specs = expected_workflows_from_context(context)
+    compiled, = materialize_bundle_entries([candidate], specs)
+    assert materialize_bundle_entries([compiled], specs) == [compiled]
+    views = yaml.safe_load(next(f["content"] for f in compiled["files"]
+                                if f["filename"] == "context_variables.yaml"))["agents"]
+    assert views["Verify"]["variables"] == PAGE["fields"]
+
+
+def test_page_request_requires_a_reachable_successful_answer():
+    docs = _answer_chain()
+    docs["transition_graph.yaml"]["transition_rules"][0].update(
+        target_agent="terminate", termination_reason="workflow_failed",
+    )
+    gate = run_workflow_bundle_quality_gate(bundle_entries=[bundle(docs)], context_variables=reviewed())
+    assert not gate["passed"] and "reachable from the initial agent" in str(gate["errors"])
 
 
 def test_page_binding_reaches_only_its_task_and_the_pinned_workflow_catalog():

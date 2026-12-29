@@ -41,6 +41,10 @@ def test_new_gap_analysis_requires_a_comparison_and_one_separate_test_plan():
     ("ValueEngine", "ValueInterviewAgent", "VALUE ENGINE INTAKE", (
         "saved idea", "without an existing concept", "Do not send information to public services",
         "personal use", "commercial audience", "desired outcome",
+        "Echo the owner's scope", "latest correction",
+        "materially different goals", "use outcome: needs_input. Ask one focused question",
+        "which outcome matters first", "Compatible requirements", "A complete brief needs no existing concept",
+        "Delegating details alone cannot settle a missing core goal", "once the priority is clear",
     )),
     ("ValueEngine", "ResearchAgent", "VALUE ENGINE MARKET COMPARISON", (
         "For a new app", "For an existing app", "For a feature", "strongest case against",
@@ -48,10 +52,16 @@ def test_new_gap_analysis_requires_a_comparison_and_one_separate_test_plan():
         "Label unsupported inferences as assumptions", "Simulate two perspectives", "real user",
         "Lead with a recommendation", "what would change it",
         "the exact condition", "unmet_need and next_check", "shared industry alone",
+        "new app (new_app)", "existing app (existing_app)", "a feature (feature)",
+        "only one task", "even inside an existing product", "Put test setup in next_check",
     )),
     ("ValueEngine", "GapAnalysisAgent", "VALUE ENGINE VALIDATION", (
         "head-to-head", "same audience", "success and reconsideration", "observation separately",
         "a near miss", "while the original problem remains", "Require correct results",
+        "Keep the decision_focus", "unless the owner corrects it",
+        "State any uncertain priority in assumption", "Require a strict win", "same total",
+        "including a tie", "Equal accuracy alone", "Favor reuse on a satisfactory tie", "If both fail",
+        "rewrite the criteria before proposing the test",
     )),
     ("AppGenerator", "AppPlanAgent", "APPROVED VALUE ENGINE CHANGES", (
         "approved request", "acceptance checks", "out of customer apps",

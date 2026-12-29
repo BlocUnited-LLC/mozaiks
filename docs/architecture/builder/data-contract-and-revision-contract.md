@@ -501,9 +501,14 @@ row and clears a missing or ambiguous selection. The first change via `setDraft`
 displayed row and version with the unsaved input. Render the editor from
 `mode` and pass the saved row to `RecordWorkflowAction`. A selection-only
 page can use `useRecordSelection` or an equivalent route-controlled selection.
-Validation catches a separate create-mode switch hiding the action after
-reload. Test custom interactions in a browser with a nondefault row, a
-full reload and no reselection.
+For a versioned edit, read the ID and `updated_at` from `selectedRecord`.
+A second target set only on manual selection can silently block Save after
+reload. A separate confirmation step can explicitly capture the restored
+row. Wire the shared React `Button` with `onClick` or a form submit handler.
+The declarative page `action` property does not attach a React click handler.
+Validation flags direct examples of these mistakes and a separate create-mode
+switch hiding the action. Test custom interactions in a browser with a
+nondefault row, a full reload and no reselection.
 
 A custom decision using this key and a managed update timestamp must bind both
 from the same setup row. Only the canonical producer's required
@@ -592,6 +597,16 @@ permission resolvers retain their separate owners.
 collections: record and input `TypedDict`s, field constants, a
 `serialize_<entity>` allowlist, `<entity>_create_values`,
 `<entity>_update_changes` and `new_<entity>_id`. Records are plain dicts.
+When an explicit `lifecycle.module_writes` list omits `update`, the renderer
+omits `<entity>_update_changes`. A canonical filter with no permitted fields
+would silently discard the entire custom edit. Service admission and final
+validation flag direct imports and qualified uses of that disabled helper.
+Keep the reviewed operation list intact. Validate custom parameters in
+`service.py`, then project only the supplied editable fields for that action
+in `repo.py`. Preserve omitted values and apply any server-derived changes,
+such as resetting approval on a text edit, separately. Identity, scope and
+managed timestamps remain protected.
+
 ServiceAgent writes business logic only as module-level hooks in `service.py`
 (`before_create_<entity>(ctx, values)`, `after_create_<entity>(ctx, record)`,
 `before_update_<entity>(ctx, record, changes)`, `after_update_<entity>(ctx,

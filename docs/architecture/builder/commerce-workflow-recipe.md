@@ -109,6 +109,15 @@ node web_shell/scripts/smoke-commerce-workflow-recipe.mjs \
   --evidence-dir .local/commerce-standard-browser
 ```
 
+To check **View Order** after a scripted refinement, add `--refine` to the
+standard Python command and `--generated-app .local/commerce-standard/workspace/app`
+to the browser command. Use fresh directories and point the browser at the
+same generated app. It verifies the detail files against the archive, opens and
+reloads an order for each customer, and checks that the other customer's link
+is denied. Commerce 0.1.21 adds `commerce.get_order_summary` to the reviewed
+reads under `commerce.orders.read`. Review the new selection and permissions
+before using it. Existing signed selections stay pinned.
+
 Repeat with `--variant careful` and new output directories. Stop each server
 after qualification and inspect its final cleanup evidence. The Python harness
 uses native AG2 execution with a bounded loopback OpenAI-compatible response

@@ -14,13 +14,15 @@ const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const option = name => args[args.indexOf(name) + 1];
 assert(args.includes('--base-url') && args.includes('--evidence-dir'), '--base-url and --evidence-dir required');
+const details = args.includes('--generated-app');
+if (details) assert(option('--generated-app') && !option('--generated-app').startsWith('--'), '--generated-app requires the generated app directory');
 const backend = new URL(option('--base-url'));
 assert(['127.0.0.1', 'localhost', '[::1]'].includes(backend.hostname), 'Only loopback fixture hosts are allowed');
 assert(backend.protocol==='http:' && !backend.username && !backend.password && backend.pathname==='/' && !backend.search && !backend.hash, 'Use a credential-free HTTP loopback origin');
 const root = path.resolve(args.includes('--source-root') ? option('--source-root') : path.dirname(shell));
 const evidenceDir = path.resolve(option('--evidence-dir'));
 await fs.mkdir(evidenceDir, {recursive: false});
-const entry = `
+const entry = appDir => `
 import React, {useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {BrowserRouter,useLocation} from 'react-router-dom';
@@ -29,9 +31,16 @@ import {PageRenderer} from ${JSON.stringify(path.join(root, 'chat-ui/src/ui/page
 import WorkflowPlanReview from ${JSON.stringify(path.join(root, 'factory_app/workflows/AgentGenerator/ui/WorkflowPlanReview.jsx'))};
 import {ChatUIProvider} from ${JSON.stringify(path.join(root, 'chat-ui/src/context/ChatUIContext.jsx'))};
 import {openAuthenticatedWebSocket} from ${JSON.stringify(path.join(root, 'chat-ui/src/adapters/websocketAuth.js'))};
+${appDir ? `
+import {register} from ${JSON.stringify(path.join(appDir,'ui/index.js'))};
+import {registerComponent} from ${JSON.stringify(path.join(root,'chat-ui/src/registry/componentRegistry.js'))};
+import RouteRenderer from ${JSON.stringify(path.join(root,'chat-ui/src/components/RouteRenderer.jsx'))};
+import NavigationProvider from ${JSON.stringify(path.join(root,'chat-ui/src/providers/NavigationProvider.jsx'))};
+register(registerComponent);` : ''}
 const config = await fetch('/fixture/config').then(r => r.json());
 localStorage.setItem('access_token', config.token);
 const auth = {getAccessToken: () => config.token, getCurrentUser: async () => ({id: config.user_id, app_id: config.app_id})};
+window.mozaiksAuth = auth;
 window.fixtureSockets = [];
 window.connectWorkflow = payload => {
   const target = new URL(payload.websocket_url, ${JSON.stringify(backend.origin)});
@@ -47,7 +56,13 @@ function Fixture() {
   const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer '+config.token}, body:JSON.stringify(payload)});
   const value = await r.json(); if (!r.ok) throw Error(JSON.stringify(value)); return value;
  }
- if (config.customer) return <PageRenderer key={pathname} schema={config.pages[pathname.slice(1)]}/>;
+ if (config.customer) {
+  const schema = config.pages[pathname.slice(1)];
+  ${appDir ? `if (!schema) return <NavigationProvider config={{pages:config.routes,landing_spot:'/orders'}}>
+   <RouteRenderer isAuthenticated={true}/>
+  </NavigationProvider>;` : ''}
+  return <PageRenderer key={pathname} schema={schema}/>;
+ }
  return <main style={{maxWidth:1100,margin:'auto',padding:20,fontFamily:'Arial'}}>
   <h1>Commerce workflow qualification</h1>
   <p>Isolated fixture app. Generation and execution substitutions are recorded in the evidence.</p>
@@ -68,16 +83,17 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><ChatUIProvide
 `;
 const styles=await postcss([tailwindcss()]).process((await fs.readFile(path.join(shell,'styles.css'),'utf8'))+'\n@source '+JSON.stringify(path.join(root,'chat-ui/src/ui'))+';', {from:path.join(shell,'styles.css')});
 const mermaidScript=process.env.MOZAIKS_MERMAID_SCRIPT ? await fs.readFile(process.env.MOZAIKS_MERMAID_SCRIPT) : null;
-const compiled = await build({stdin:{contents:entry,resolveDir:shell,loader:'jsx'},bundle:true,write:false,format:'esm',
+const compile = appDir => build({stdin:{contents:entry(appDir),resolveDir:shell,loader:'jsx'},bundle:true,write:false,format:'esm',outfile:'app.js',
   jsx:'automatic',loader:{'.js':'jsx','.png':'dataurl'},nodePaths:[path.join(shell,'node_modules')],
-  alias:{react:path.join(shell,'node_modules/react'),'react-dom':path.join(shell,'node_modules/react-dom'),'react-router-dom':path.join(shell,'node_modules/react-router-dom')},
+  alias:{'@mozaiks/chat-ui/ui':path.join(root,'chat-ui/src/ui/index.js'),react:path.join(shell,'node_modules/react'),'react-dom':path.join(shell,'node_modules/react-dom'),'react-router-dom':path.join(shell,'node_modules/react-router-dom')},
   plugins:[{name:'public-review-exports',setup(builder){builder.onResolve({filter:/^@mozaiks\/chat-ui$/},()=>({path:'review-exports',namespace:'public-review'}));builder.onLoad({filter:/.*/,namespace:'public-review'},()=>({contents:'export {default as ApprovalCard} from '+JSON.stringify(path.join(root,'chat-ui/src/core/ui/ApprovalCard.js'))+'; export {default as DiagramViewer} from '+JSON.stringify(path.join(root,'chat-ui/src/core/ui/DiagramViewer.js'))+';',resolveDir:root}));}}],
   define:{'process.env.NODE_ENV':'"test"','process.env':'{}'}});
+let compiled = await compile();
 await fs.writeFile(path.join(evidenceDir, 'app.js'), compiled.outputFiles[0].text);
 const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div>'+(mermaidScript?'<script src="/mermaid.js"></script>':'')+'<script type="module" src="/app.js"></script></body></html>';
 const proxy = http.createServer(async (request,response) => {
  try {
-  if (request.url==='/app.css') {response.setHeader('Content-Type','text/css');response.end(styles.css);return;}
+  if (request.url==='/app.css') {response.setHeader('Content-Type','text/css');response.end(styles.css+(compiled.outputFiles.find(f=>f.path.endsWith('.css'))?.text || ''));return;}
   if (request.url==='/mermaid.js' && mermaidScript) {response.setHeader('Content-Type','text/javascript');response.end(mermaidScript);return;}
   if (request.url.startsWith('/fixture/') || request.url.startsWith('/api/')) {
    const target = new URL(request.url, backend);
@@ -164,7 +180,63 @@ async function checkOrders(buyers, config, expected) {
  }
 }
 
+async function checkDetails(buyers) {
+ const evidence=[];
+ for (const [i,{view,order,title}] of buyers.entries()) {
+  const peer=buyers[1-i].order;
+  const summary=response=>new URL(response.url()).pathname==='/api/modules/commerce/get_order_summary';
+  const route='/orders/'+order.order_id;
+  const verifyOwn=async()=>{
+   await expect(view.getByRole('heading',{name:'Order details'})).toBeVisible();
+   await expect(view.getByText(title,{exact:true})).toBeVisible();
+   await expect(view.getByText(order.total_display,{exact:true})).toBeVisible();
+   assert.equal(new URL(view.url()).pathname,route);
+   await expect(view.getByText(order.order_id,{exact:false})).toHaveCount(0);
+  };
+  await view.getByRole('table').getByText(order.order_id,{exact:true}).click();
+  const guard=view.waitForResponse(summary);
+  await view.getByRole('button',{name:'View Order',exact:true}).click();
+  const response=await guard;
+  assert.equal(response.status(),200);
+  assert.deepEqual(await response.json(),{
+   allowed:true,items:[{title,quantity:1}],status:i===0?'fulfilled':'paid',
+   fulfillment:i===0?'fulfilled':'not_started',total_display:order.total_display,
+  });
+  await verifyOwn();
+  const desktop=view.viewportSize();
+  if(i===1) await view.setViewportSize({width:390,height:844});
+  await view.reload();
+  await verifyOwn();
+  assert(await view.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  const reloadWidth=view.viewportSize().width;
+  if(i===1) await view.setViewportSize(desktop);
+  await view.getByRole('link',{name:'Back to Orders'}).click();
+  await expect(view.getByRole('table').getByText(order.order_id,{exact:true})).toBeVisible();
+  const foreign=view.waitForResponse(summary);
+  await view.goto(new URL('/orders/'+peer.order_id,view.url()).href);
+  const denied=await foreign;
+  assert.equal(denied.status(),200);
+  assert.deepEqual(await denied.json(),{allowed:false});
+  await expect(view.getByRole('heading',{name:'Access denied'})).toBeVisible();
+  for (const value of [peer.order_id,peer.actor_id,peer.total_display,buyers[1-i].title]) {
+   await expect(view.getByText(value,{exact:false})).toHaveCount(0);
+  }
+  evidence.push({opened:true,reloaded:true,reloadWidth,foreignDenied:true});
+ }
+ return evidence;
+}
+
 async function checkRefinement(merchant,config,reviewAction) {
+ // Only load UI from an explicit local fixture directory matching the just-verified app archive.
+ if(details) {
+  const appDir=path.resolve(option('--generated-app'));
+  const hashes=config.app_archive_closure.file_sha256;
+  for(const file of ['ui/index.js','ui/route_manifest.json','ui/lib/moduleApi.js','ui/pages/custom/orderid.jsx']) {
+   const digest=createHash('sha256').update(await fs.readFile(path.join(appDir,file))).digest('hex');
+   assert.equal(digest,hashes[file],file);
+  }
+  compiled=await compile(appDir);
+ }
  const readonly=await merchant.evaluate(async()=>{
   const config=await fetch('/fixture/config').then(r=>r.json());
   return (await fetch('/fixture/refine/customers',{method:'POST',headers:{Authorization:'Bearer '+config.readonly_token}})).status;
@@ -185,7 +257,7 @@ async function checkRefinement(merchant,config,reviewAction) {
    if(path==='/fixture/refine/apply') return r.continue();
    if(path!=='/fixture/config') return r.abort();
    const {products,cart,orders}=config.pages;
-   return r.fulfill({json:{app_id:config.app_id,user_id:actor,token,customer:true,pages:{products,cart,orders}}});
+   return r.fulfill({json:{app_id:config.app_id,user_id:actor,token,customer:true,routes:config.custom_routes,pages:{products,cart,orders}}});
   });
   await view.goto(new URL('/products',merchant.url()).href);
   const title=i===0?product.title:'Synthetic notebook';
@@ -200,7 +272,7 @@ async function checkRefinement(merchant,config,reviewAction) {
   await action(view,'create_product',{title:'Denied',price_amount:10},403);
   await action(view,'record_checkout_result',{order_id:order.order_id},404);
   await post(view,'/fixture/refine/apply',{},403);
-  buyers.push({view,order});
+  buyers.push({view,order,title});
  }
  assert.equal(buyers.length,2);
  await checkOrders(buyers,config,['checkout_pending','checkout_pending']);
@@ -249,9 +321,10 @@ async function checkRefinement(merchant,config,reviewAction) {
   inventory.push(product.inventory_quantity);
  }
  assert.deepEqual(inventory,[4,3]);
+ const orderDetails=details ? await checkDetails(buyers) : undefined;
  assert.deepEqual(errors,[]);
  for(const {view} of buyers) await view.context().close();
- return {revision,outcomes,replay,inventory};
+ return {revision,outcomes,replay,inventory,orderDetails};
 }
 
 let browser;
@@ -274,6 +347,13 @@ try {
  const planApproved=await planResponse; assert.equal(planApproved.status(),200,await planApproved.text());
  await expect(page.getByRole('navigation',{name:'Generated app pages'})).toBeVisible({timeout:60000});
  const config=await page.evaluate(()=>fetch('/fixture/config').then(r=>r.json()));
+ if(details) {
+  assert(config.refine, '--generated-app requires a --refine server');
+  const anonymous=await page.evaluate(()=>fetch('/api/modules/commerce/get_order_summary',{
+   method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order_id:'unavailable'}),
+  }).then(r=>r.status));
+  assert.equal(anonymous,401);
+ }
  const unauthorized=await page.evaluate(()=>fetch('/api/workflows').then(r=>r.status));
  assert.equal(unauthorized,401,'Unauthenticated workflow access must fail');
  const launches=[];

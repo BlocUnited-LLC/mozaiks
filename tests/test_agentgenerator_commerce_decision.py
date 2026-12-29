@@ -215,6 +215,8 @@ def _export_inputs(reviewed, failure, monkeypatch):
             "roles": [{"role_id": name, "label": name, "description": name} for name in ("operator", "shopper")],
             "grants": [{"role_id": "operator", "collection": "orders", "actions": ["get_order", "list_orders"]}],
         }
+        if failure != "missing-summary":
+            policy["grants"][0]["actions"].append("get_order_summary")
         if failure != "read-only":
             role = "shopper" if failure == "split" else "operator"
             policy["grants"].append({"role_id": role, "collection": "orders", "actions": ["update_order_status"]})
@@ -235,7 +237,7 @@ def _export_inputs(reviewed, failure, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [None, "missing", "owner", "no-review", "stale-pack", "read-only", "split"])
+@pytest.mark.parametrize("failure", [None, "missing", "owner", "no-review", "stale-pack", "missing-summary", "read-only", "split"])
 async def test_export_uses_only_reviewed_writer_and_keeps_listing_intact(tmp_path, monkeypatch, failure):
     import zipfile
 
@@ -268,6 +270,7 @@ async def test_export_uses_only_reviewed_writer_and_keeps_listing_intact(tmp_pat
             "missing": "pinned owner-reviewed design",
             "owner": "outside this build",
             "stale-pack": "Renew the DesignDocs review",
+            "missing-summary": "commerce.get_order_summary",
         }.get(failure, "one operator role")
         assert reason in result["message"]
         export.use_ui_tool.assert_not_awaited()

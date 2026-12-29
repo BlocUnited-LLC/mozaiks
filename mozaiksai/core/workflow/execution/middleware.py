@@ -52,6 +52,8 @@ class TaskWorkerScope:
     system_message: str
     response_model: type[BaseModel]
     omitted_list: str | None = None
+    assignment_view: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]] | None = None
+    restore_reply: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
 
 class MozaiksActivityMiddleware(BaseMiddleware):
@@ -134,6 +136,7 @@ class MozaiksPromptMiddleware(BaseMiddleware):
                 self.name = name
                 self.context_variables = ctx
                 self.worker_scope = scope
+                self.assignment_projected = assignment_projected
                 self.system_message = base_message
                 self._system_message = base_message
                 self._captured: str | None = None
@@ -152,12 +155,17 @@ class MozaiksPromptMiddleware(BaseMiddleware):
             if key in invocation_context:
                 prompt_context[key] = invocation_context[key]
         exposure_context = prompt_context
+        assignment_projected = False
         if (
             isinstance(envelope, TaskBatchEnvelope)
             and not self._context_exposures
             and ("current_build_task" in self._context_variables or "dependency_task_outputs" in self._context_variables)
         ):
             exposure_context = envelope.exposure_context(prompt_context, invocation_context)
+            if scope and scope.assignment_view and envelope.brief and exposure_context is not prompt_context:
+                view = scope.assignment_view(exposure_context, invocation_context)
+                assignment_projected = view is not exposure_context
+                exposure_context = view
         # A correction twin receives the rejected reply without an envelope.
         # Show accepted inputs there too, while keeping hook context intact.
         dependencies = exposure_context.get("dependency_task_outputs")

@@ -4,9 +4,9 @@ import { Button } from '@mozaiks/chat-ui/ui'
 import ValueRecommendation from './ValueRecommendation.jsx'
 
 const questions = {
-  new_app: 'Why would someone switch?',
-  existing_app: 'Where could your app stand out?',
-  feature: 'Is the extra step worth it?',
+  new_app: 'Why would someone switch to your new app?',
+  existing_app: 'What could work better in your existing app?',
+  feature: 'Is this feature worth adding?',
 }
 
 class EvidenceBoundary extends Component {

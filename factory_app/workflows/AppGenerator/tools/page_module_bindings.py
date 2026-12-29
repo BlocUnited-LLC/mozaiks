@@ -12,7 +12,7 @@ from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     module_action_index_from_context,
 )
 
-from .page_record_versions import check_record_calls, helper_imports, module_calls
+from .page_record_versions import PageBindings, check_record_calls, named_imports
 
 EDITOR_PATH = "ui/lib/recordEditor.js"
 
@@ -20,7 +20,7 @@ EDITOR_PATH = "ui/lib/recordEditor.js"
 def materialize_record_editor(files: dict[str, str]) -> None:
     """Only ship the shared hook when a custom page imports it."""
     if any(
-        any(helper_imports(node, b"recordEditor.js", b"useRecordEditor"))
+        any(named_imports(node, b"../../lib/recordEditor.js", b"useRecordEditor"))
         for path, source in files.items()
         if path.startswith("ui/pages/custom/") and "recordEditor.js" in source
         for node in jsx_nodes(source, tsx=path.endswith((".ts", ".tsx")), kinds=("import_statement",))
@@ -49,7 +49,7 @@ def bind_module_actions(path: str, source: str, modules: ModuleActionIndex) -> s
     if "moduleAction" not in source:
         return source
     edits: list[tuple[int, int, bytes]] = []
-    for call, args, imported, target, action, compact in module_calls(path, source):
+    for call, args, imported, target, action, compact in PageBindings(path, source).module_calls():
         if compact:
             if not imported or not target:
                 raise ValueError(f"{path}: use the direct named moduleAction import and a literal module/action reference.")
@@ -95,7 +95,10 @@ def bind_custom_pages(
                 path = path.replace("\\", "/")
             source = entry.get("content")
             if (not isinstance(path, str) or not path.startswith("ui/pages/custom/") or not isinstance(source, str)
-                    or "moduleAction" not in source or baseline.get(path) == source):
+                    or ("moduleAction" not in source and "Button" not in source) or baseline.get(path) == source):
+                continue
+            if "moduleAction" not in source:
+                changed[path] = source
                 continue
             if modules is None:
                 modules = module_action_index_from_context(context)

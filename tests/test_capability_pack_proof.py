@@ -334,7 +334,8 @@ FIXTURE_ACTION_GRANTS = {
                      "create_product": ["commerce.catalog.manage"], "update_product": ["commerce.catalog.manage"],
                      "archive_product": ["commerce.catalog.manage"], "adjust_inventory": ["commerce.inventory.manage"]},
         "carts": {action: ["commerce.cart.manage"] for action in ("get_cart", "add_cart_item", "update_cart_item", "remove_cart_item", "clear_cart")},
-        "orders": {"list_orders": ["commerce.orders.read"], "get_order": ["commerce.orders.read"], "update_order_status": ["commerce.orders.manage"]},
+        "orders": {"list_orders": ["commerce.orders.read"], "get_order": ["commerce.orders.read"],
+                   "get_order_summary": ["commerce.orders.read"], "update_order_status": ["commerce.orders.manage"]},
         "checkout_requests": {"start_checkout": ["commerce.checkout.start"]},
     },
 }

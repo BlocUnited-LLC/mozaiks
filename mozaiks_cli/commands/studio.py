@@ -16,6 +16,8 @@ def run(args) -> int:
     """
     from mozaiksai.core.runtime.app import build_app_overview_summary, get_missing_studio_surfaces
 
+    if getattr(args, "build_validator", False) and not getattr(args, "open_studio", False):
+        raise RuntimeError("studio --build-validator requires --open.")
     workspace_root = resolve_workspace_root(getattr(args, "directory", None))
     app_root = resolve_active_app_root(workspace_root)
 
@@ -34,6 +36,7 @@ def run(args) -> int:
     if getattr(args, "open_studio", False):
         result = launch_studio(
             workspace_root=workspace_root,
+            build_validator=getattr(args, "build_validator", False),
             backend_port=int(getattr(args, "backend_port", 8000)),
             frontend_port=int(getattr(args, "frontend_port", 3000)),
             open_browser=not bool(getattr(args, "no_browser", False)),

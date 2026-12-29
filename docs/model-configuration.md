@@ -26,8 +26,9 @@ and [model lifecycle](https://ai.google.dev/gemini-api/docs/deprecations).
 
 An eligible Free Tier project can make supported Gemini calls within its quota.
 Google lists standard `gemini-3.8-flash` input and output as free on this tier.
-For a free-only Studio setup, use that project's key and allow only Gemini in
-workspace model settings. Use a paid project only if you accept its usage charges.
+For a free-only Studio setup, use that project's key and leave `OPENAI_API_KEY`
+and `LLM_PRIMARY_API_KEY` unset: Studio offers only models whose provider key is
+configured. Use a paid project only if you accept its usage charges.
 Check your [active model limits](https://aistudio.google.com/rate-limit),
 [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash) and
 [Google's billing guide](https://ai.google.dev/gemini-api/docs/billing).
@@ -54,10 +55,14 @@ subscription plans does not make its provider API requests free.
 
 The environment selects the runtime provider and model with
 `LLM_PRIMARY_API_TYPE` and `LLM_PRIMARY_MODEL`. The latter takes precedence over
-the `DEFAULT_LLM_MODEL` model override. App-specific model records in
-MongoDB can override the environment. The `llm.provider` and `llm.model` fields
-written to `app/config/ai.json` by `onboard` are display metadata, not runtime
-model selectors.
+the `DEFAULT_LLM_MODEL` model override. A provider list stored in MongoDB (the
+first document in the `LLMConfig` collection of the `mozaiksai` database)
+overrides the environment for every app on that host unless
+`MOZAIKS_LLM_CONFIG_SKIP_MONGO=1` is set. These runtime settings serve the Ask
+assistant and workflow chats; Factory builds and refinements started in Studio
+use the [Studio models](#studio-models) instead. The `llm.provider` and
+`llm.model` fields written to `app/config/ai.json` by `onboard` are display
+metadata, not runtime model selectors.
 
 For Gemini workflow requests, `LLM_GEMINI_THINKING_LEVEL` optionally selects
 `low`, `medium`, or `high`. When unset, the provider's default applies. A
@@ -70,9 +75,10 @@ thinking tokens.
 OpenAI remains available with `LLM_PRIMARY_API_TYPE=openai`, an explicit
 `LLM_PRIMARY_MODEL`, and `OPENAI_API_KEY`. Supported OpenAI models can opt into
 `LLM_USE_RESPONSES_API=true` and `LLM_REASONING_EFFORT=low`; these settings are
-provider-specific and should be omitted for Google. For Anthropic, install
-`mozaiks[anthropic]`, select `anthropic`, and set `ANTHROPIC_API_KEY` with an
-explicit model. Provider/model capabilities must match the workflow's tools and
+provider-specific and should be omitted for Google. For Anthropic, install the
+`anthropic` extra (`python -m pip install -e ".[anthropic]"` in a source
+checkout), select `anthropic`, and set `ANTHROPIC_API_KEY` with an explicit
+model. Provider/model capabilities must match the workflow's tools and
 structured-output requirements.
 
 ### Choosing a model in a workflow chat
@@ -129,7 +135,10 @@ Studio offers two model choices for Factory builds, refinements, and
 `chooseRunModel`: `gemini` and `openai`. Builds, chats, and workspace settings
 store only these IDs. Environment variables select the provider model, label,
 and request options behind each ID. When they are unset, Studio uses the
-defaults below. The `gemini` choice remains the Studio default when available. Google applies the billing tier of the project that owns the key.
+defaults below. The `gemini` choice is the Studio default when available,
+unless a workspace administrator saves another default under **AI models** or
+`model_override` in `app/config/refinement_policy.yaml` selects `openai`.
+Google applies the billing tier of the project that owns the key.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -168,12 +177,16 @@ every effort.
 
 `LLM_PRIMARY_MODEL`, `DEFAULT_LLM_MODEL`, `LLM_USE_RESPONSES_API`, and
 `LLM_REASONING_EFFORT` do not apply to these choices. When a refinement uses a
-Studio model, that model's settings replace the refinement profile's
-`llm_config`, including profile settings such as `max_output_tokens`.
+Studio model, that model's provider, model ID and OpenAI request options replace
+the refinement profile's. A profile that already names the same provider, model
+and API keeps its transport settings, such as `max_output_tokens`,
+`thinking_level`, `base_url` and retry limits; its other settings are dropped.
 
-A model ID may contain letters, digits, `.`, `_`, `:`, and `-`, up to 128
-characters. If a value is invalid, the runtime does not start and reports the
-variable's name. Studio never replaces a value you set with its default.
+A model ID starts with a letter or digit and may contain letters, digits, `.`,
+`_`, `:`, and `-`, up to 128 characters. If a value is invalid, or names a model
+Mozaiks no longer accepts, such as `gpt-5-nano` or a dedicated search model, the
+runtime does not start and reports the variable's name. Studio never replaces a
+value you set with its default.
 
 Chats and builds store the ID, not the model. A chat or build bound to `openai`
 resumes with the model that `openai` is configured to use when it resumes, so
@@ -185,9 +198,13 @@ build after a provider configuration change.
 
 `app/config/refinement_policy.yaml` owns named `llm_profiles`. The shipped
 `classifier`, `impact_analyzer`, `architecture`, and `codegen` profiles use
-`api_type: google` and `model: gemini-3.8-flash`. To change refinement models,
-edit these profiles as well as the workflow environment. Existing workspace
-profiles are preserved by onboarding.
+`api_type: google` and `model: gemini-3.8-flash`. Refinements started in Studio
+use the selected Studio model instead of a profile's provider and model, so
+change those with the [Studio model](#studio-models) variables; the profiles
+apply as written only when no Studio model is selected. Onboarding keeps the
+top-level settings of an existing workspace policy but rewrites the file
+without comments, and replaces a file that is not valid YAML with the shipped
+defaults.
 
 An explicit provider/model profile owns its request settings. Set a native
 output limit such as `max_output_tokens` in that profile when needed; the

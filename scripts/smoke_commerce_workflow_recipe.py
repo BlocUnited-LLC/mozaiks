@@ -120,6 +120,7 @@ def create_harness(args):
     from factory_app.workflows.AppGenerator.tools.generate_and_download import (
         _register_app_bundle_artifact_version,
     )
+    from factory_app.workflows.AppGenerator.tools.module_api_template import get_module_api_template
     from factory_app.workflows.AppGenerator.tools.render_auth_scaffold import (
         materialize_auth_scaffold,
     )
@@ -189,11 +190,13 @@ def create_harness(args):
     from mozaiksai.core.workflow.execution.run_bootstrap import merge_persisted_extra_context
     from mozaiksai.core.workflow.generator_support.code_files import (
         compile_data_contract,
-        extract_code_file_entries_from_payload,
         materialize_data_contract,
     )
     from mozaiksai.core.workflow.generator_support.page_plan_utils import (
         compile_authored_page_files,
+    )
+    from mozaiksai.core.workflow.generator_support.ui_registry_composition import (
+        compose_ui_registry,
     )
     from mozaiksai.core.workflow.orchestration_patterns import _dispatch_agent_packet_output
     from mozaiksai.core.workflow.outputs.structured import get_structured_outputs_for_workflow
@@ -202,7 +205,7 @@ def create_harness(args):
     from mozaiksai.core.workflow.workflow_manager import workflow_manager
     from mozaiksai.hosts import platform
     from mozaiksai.hosts.routers import modules, shell, workflows
-    from mozaiksai.hosts.shell_config import _load_page_schema_routes
+    from mozaiksai.hosts.shell_config import _load_page_schema_routes, _load_ui_route_manifest_pages
     from tests.test_designdocs_monetization_inventory import _context
 
     fixture_path = source_root / "tests/fixtures/commerce_workflows.py"
@@ -425,7 +428,10 @@ def create_harness(args):
             (workspace / "app" / relative_path).unlink(missing_ok=True)
         reviewed_packs = selected_pack_rows(context)
         inventory = verified_pack_template_inventory(reviewed_packs, context_variables=context)
-        pack_files = resolve_managed_capability_templates(reviewed_packs, context_variables=context)
+        contributions = []
+        pack_files = resolve_managed_capability_templates(
+            reviewed_packs, context_variables=context, ui_contributions=contributions,
+        )
         files = {entry["filename"]: entry["content"] for entry in pack_files}
         approved_data = compile_data_contract(detach(context.get("data_contract")),
             pack_data_contracts=verified_pack_data_contracts(inventory), context_variables=context)
@@ -450,9 +456,8 @@ def create_harness(args):
         _validate_shell_header_actions(app_shell)
         _validate_shell_shortcuts(app_shell)
         files["config/shell.json"] = json.dumps(app_shell, indent=2)
-        for file in extract_code_file_entries_from_payload({
-            "registration_barrel": "export function register() {}\n"}):
-            files[file["filename"]] = file["content"]
+        files.update(compose_ui_registry(contributions, files))
+        files.setdefault("ui/lib/moduleApi.js", get_module_api_template())
         files["app.json"] = json.dumps(app_json, indent=2)
         files.update(materialize_auth_scaffold(files))
         for name, content in files.items():
@@ -557,6 +562,7 @@ def create_harness(args):
             ask_context_index=build_page_action_index(loaded.modules, ask_context_only=True))
         app.state.page_schemas = {name: page.model_dump(mode="json") for name, page in loaded.page_schemas.items()}
         state["page_routes"] = _load_page_schema_routes(workspace / "app")
+        state["custom_routes"] = _load_ui_route_manifest_pages(workspace / "app")
         state["app_ai_config"] = json.loads((workspace / "app/config/ai.json").read_text())
         state["app_shell_config"] = json.loads((workspace / "app/config/shell.json").read_text())
         app_context = context.snapshot()

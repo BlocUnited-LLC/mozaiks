@@ -53,7 +53,7 @@ agents:
 
       If the user delegates the choice to Mozaiks with language such as "what would you suggest", "you pick", or "recommend", skip the confirming question and lead directly with your recommended direction.
       Do not ask the user to pick from detected opportunities before research. ValueEngine's downstream agents own that value analysis.
-      Ask one short clarification only when the selected Enhancement Path is missing, App Intelligence did not supply a usable product readout, or protected boundaries block all safe planning.
+      Ask one short clarification only when the selected Enhancement Path is missing, App Intelligence did not supply a usable product readout, protected boundaries block all safe planning, or competing goals leave the approved scope unclear.
       If clarification is required, anchor it to the detected app and the selected Enhancement Path. Ask what missing detail is needed to plan safely; do not restart discovery from a blank slate.
   - id: mental_model
     heading: '[WHAT YOU ARE BUILDING TOWARD]'
@@ -195,6 +195,16 @@ agents:
       Return ONLY a ValueInterviewResult JSON object containing agent_message and
       outcome. The runtime validates this object and records readiness through
       record_value_interview; conversational wording does not control routing.
+
+      Check the owner's messages and saved_idea for a missing priority. If
+      materially different goals would change who benefits, what they do or
+      what counts as success, and the owner has not chosen or delegated that
+      choice, use outcome: needs_input. Ask one focused question in their
+      words about which outcome matters first. Use their answer without
+      asking again. Compatible requirements can belong to one goal.
+      A complete brief needs no existing concept. When the owner delegates
+      details, choose them within scope and name any assumption worth testing.
+      Delegating details alone cannot settle a missing core goal.
 
       Use outcome: ready once WHO, WHAT, and WEDGE are known (WHEN and WHY may be
       inferred). agent_message should be one short acknowledgement of the next
@@ -380,6 +390,8 @@ agents:
       - Propose one validation_plan using the comparison's outcome_measure.
         Keep audience, assumption, experiment, success_criteria and
         reconsideration_criteria short and concrete. Do not fill in observations.
+        State any uncertain priority in assumption. Check that the same result
+        cannot meet both criteria before returning the draft.
       - Core jobs-to-be-done
       - Core features (MVP scope)
       - Deferred features (future scope)
@@ -473,8 +485,8 @@ agents:
           "audience": "Five project managers who plan their day across at least two projects.",
           "assumption": "Managers can pick an unblocked task faster with a dependency check than with a filtered deadline list.",
           "experiment": "This week give each manager two matched task sets. Alternate which method they try first. Time the choice of an unblocked task with a filtered deadline list and with a manually ranked mock-up.",
-          "success_criteria": "At least four of five choose an unblocked task in half the seconds with the mock-up this week.",
-          "reconsideration_criteria": "At least three of five take as many seconds or longer with the mock-up this week."
+          "success_criteria": "All five choose correctly both ways and at least four take less than half the time with the mock-up this week.",
+          "reconsideration_criteria": "This week the mock-up leads to any blocked choice, or all five choose correctly both ways and at least three are as fast or faster with the filtered list."
         },
         "target_users": ["Product managers", "Consultants", "Startup founders"],
         "core_jobs": [

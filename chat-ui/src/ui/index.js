@@ -21,6 +21,7 @@ export {
   ErrorState,
   ContentRail,
   FileList,
+  FocusTrap,
   Form,
   Grid,
   Image,
@@ -44,17 +45,20 @@ export {
   SegmentedControl,
   SlideOver,
   Skeleton,
+  SkipLink,
   StageFunnel,
   StatusPill,
   SummaryStrip,
   SurfaceCard,
   Timeline,
   UsageTrendPanel,
+  VisuallyHidden,
 } from './primitives/index.js';
 
 export { default as OnboardingTour } from './components/OnboardingTour.jsx';
 export { parseOnboardingConfigSource } from './lib/onboardingConfig.js';
 
+export { useMentionComposer, withMentionRows } from './components/MentionComposer.jsx';
 export { InAppFeedback } from './components/InAppFeedback.jsx';
 export { CustomerPlansEditor } from './components/CustomerPlansEditor.jsx';
 export { installSubscriptionUpgrade, subscriptionAdapter } from './components/SubscriptionUpgrade.jsx';

@@ -88,7 +88,7 @@ const tabs = [
 ]
 
 function PrivatePanels({ dashboardAppId, targetAppId, buildRegistryId, actorId, name, lifecycle, advisor, checking, showHighlights,
-  chatAction, chatNotice, replyActions, docsAction }) {
+  chatAction, chatNotice, replyActions, mentions, docsAction }) {
   const prefix = useId()
   const [current, select] = useState('agent')
   const { setPageHasAssistant } = useChatUI()
@@ -120,7 +120,7 @@ function PrivatePanels({ dashboardAppId, targetAppId, buildRegistryId, actorId, 
     </div>
     <div className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card/70">
       <div role="tabpanel" id={prefix + 'agent-panel'} aria-labelledby={prefix + 'agent'} hidden={current !== 'agent'}>
-        <PrivateAgentChat {...{ advisor, actorId, dashboardAppId, name, lifecycle, checking, chatAction, chatNotice, replyActions }}
+        <PrivateAgentChat {...{ advisor, actorId, dashboardAppId, name, lifecycle, checking, chatAction, chatNotice, replyActions, mentions }}
           historyEnabled={Boolean(targetAppId && buildRegistryId)} />
       </div>
       <div role="tabpanel" id={prefix + 'docs-panel'} aria-labelledby={prefix + 'docs'} hidden={current !== 'docs'}

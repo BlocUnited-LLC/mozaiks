@@ -100,7 +100,9 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
                         "\nconst { selectedRecord, setSelectedRecord, mode, draft, setDraft } = "
                         f"useRecordEditor(rows, {json.dumps(row_key)}, {json.dumps(collection)}, emptyDraft);"
                         "\nUse setSelectedRecord(savedRow) on selection/save, null for New. Use setDraft for edits. "
-                        "Render from mode ('create' or 'edit') and draft. Never duplicate mode or reset drafts in effects."
+                        "Render from mode ('create' or 'edit') and draft. Send selectedRecord's ID and updated_at "
+                        "directly, including after reload. The hook pins both on first edit. Never duplicate mode or "
+                        "the edit target, or reset drafts in effects. Shared React Button takes onClick, not action."
                         "\nFor selection alone preserve route-controlled selection or import useRecordSelection "
                         f"from '@mozaiks/chat-ui' and use useRecordSelection(rows, {json.dumps(row_key)}, {json.dumps(collection)})."
                         "\nRender this button with a product-specific label. Keep the literal key on the row, "
@@ -110,7 +112,8 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
                         "\nOn refresh, derive the visible editor and action from the restored selectedRecord. "
                         "Keep the draft with its original version and preserve unsaved edits on list refresh. "
                         "Let the component restore the answer. Never relaunch, cache contents or show the start receipt. "
-                        "Keep help text consistent with View last answer. Avoid promises about retention."
+                        "For View last answer help, explain reopening in this tab for this revision. "
+                        "Keep accuracy cautions separate. Never call answers temporary or transient or promise permanent access."
                     )
         for plan in workflow.get("result_write_plans", []):
             write = plan["result_write"]

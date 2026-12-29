@@ -100,7 +100,9 @@ def materialize_workflow_result_write(entry: dict[str, Any], spec: dict[str, Any
     if entry.get("result_write_plans") and workflow_result_write_plans(entry) != plans:
         raise ValueError("The workflow builder cannot change result_write_plans from workflow review")
     if not plans:
-        return materialize_launch_inputs(entry, spec)
+        # Typed operations own their outgoing edges. Bind page inputs only
+        # after those routes exist, just as the write path below does for saves.
+        return materialize_launch_inputs(materialize_workflow_outcomes(entry), spec)
     if spec.get("page_input") or entry.get("page_input"):
         raise ValueError("A direct page request cannot commit an automatic result write")
     agent = plans[0].agent

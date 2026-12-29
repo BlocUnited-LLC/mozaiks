@@ -51,6 +51,13 @@ For this lookup, UTC timestamps with equivalent millisecond and zero-padded
 microsecond values refer to the same version. A different microsecond value
 still invalidates the reference. The write token always remains unchanged.
 
+When explaining **View last answer**, tell users they can reopen the last
+answer for this revision in this tab. Keep cautions about accuracy and human
+approval separate from answer history. AppGenerator flags literal help beside
+the bound action that calls answers transient or denies storage outright.
+It sends the page back to its owner for correction and preserves qualified
+explanations about leaving the record unchanged.
+
 The read-only `GET /api/chats/answer/{app_id}/{workflow_name}/{chat_id}`
 requires a matching owner, app, workflow and completed run. It checks the
 hex SHA-256 of the trimmed visible UTF-8 answer supplied in
@@ -98,6 +105,39 @@ model-facing dependency envelope drops `_ag2_task_lifecycle`. Accepted
 outputs remain in the envelope, and hooks, diagnostics and resume keep
 the complete records. Scheduling and file ownership are unchanged.
 
+For a verified initial page assignment, AppSchemaAgent reads the brief once
+under `[initial_message]`. The model-facing plan references the matching
+`current_task` in the same request. The task carries the complete acceptance
+criteria, owned paths and dependencies. Sibling tasks and design inputs stay
+visible. A differing row, a custom exposure template or a correction without
+the assignment envelope retains the full plan. Revisions and recovery retain
+their original instructions. This projection never edits the approved plan,
+the inputs seen by hooks or the saved evidence.
+
+When the verified assignment owns only custom routes as its page outputs,
+AppSchemaAgent receives the public React component exports instead of the
+declarative section property catalog. The agent still controls the layout,
+interactions, semantic styling and complete JSX. Action and workflow inventories,
+record identity and version rules, entitlement checks and design inputs stay
+available. The full catalog remains available for declarative or mixed page
+tasks, workspace prompt overrides, failed assignment checks, corrections,
+recovery and revisions. A sibling declarative task keeps its own catalog.
+
+An initial ServiceAgent task for a generated module can inherit file metadata
+from its sole accepted module contract. The plan, dispatch inventory and dependency
+digest must agree. Each authored path needs one matching standard handler,
+service or repository stub. The agent can send `path` and complete `content`
+or include the full item with its own purpose and references. The latter
+must keep the declared kind. A response can mix both forms. Duplicate paths
+and paths outside this assignment fail validation. An assignment conflict
+retains the rejected response for bounded recovery without an immediate replay.
+
+Only the request schema and its example change. The runner restores omitted
+metadata and validates the complete `ServiceOutput` before recording completion.
+The schema cache contains no module-specific values. Tasks with custom helper
+paths, missing evidence, revisions or recovery keep the full response contract.
+Policy generation, workspace extensions and service input rules stay the same.
+
 ## Runtime Smoke Fixture Ownership
 
 For a new design, select packs for requested capabilities and their required
@@ -124,6 +164,24 @@ as materialization. An omitted optional fixture path stays available to its
 contract task unless another task explicitly owns it. Read admission requires
 exact bindings when the ordinary observer defaults cannot fit the action's
 declared inputs; it does not infer business prerequisites from action names.
+
+On the first reviewed dispatch of a generated persistent module, Factory can
+complete a missing or partial list fixture after resolving action permissions.
+The contract task must own the manifest and have the right to write the fixture.
+The collection must have a create action and a canonical paged list returning
+`items` and `total`. The list must have default access or be `public_readonly`,
+with no extra permissions, subscription gate, custom filters or setup.
+Only missing required `page`, `page_size` and `search` literals can be filled.
+Factory uses page one, the default table size and an empty search, preserving
+any compatible explicit page size. The declared query must admit these values.
+Authored queries with other filters or prerequisites still need exact bindings.
+
+Within that same task, a setup label such as `seed-task` can become `seed_task`
+together with exact references to that earlier step. Collisions, dangling
+references and forward references fail validation. Module and action names,
+response paths, record identities and permissions never come from these labels.
+The emitted fixture format and its strict loader are unchanged. Other owners,
+retained fixtures, pack recipes and revisions keep their original contracts.
 
 Canonical design, action and permission validation precedes this observational
 input proof. For list actions, the fixed default `{}` is checked by the same
