@@ -81,9 +81,10 @@ async function startWorkflowFixture(t, {localCanvas = false, viewport, advisor =
         const [token,setToken]=useState('test-scope');
         window.select=setId; window.rotateToken=setToken;
         const advisor = ${JSON.stringify(advisor)};
-        const [rows,setRows]=useState([]);
+        const [rows,setRows]=useState(() => JSON.parse(sessionStorage.getItem('fixture-rows') || '[]'));
         const [blocked,setBlocked]=useState(Boolean(advisor?.blocked));
         window.block=setBlocked; window.lockedForTest=blocked;
+        window.lateReply=() => setRows(JSON.parse(sessionStorage.getItem('fixture-rows')));
         const mentions = advisor?.mentions ? {
           messages: rows,
           load: async () => ({options:[{id:window.pairedId || 'oak',label:'Oak'}]}),
@@ -92,7 +93,11 @@ async function startWorkflowFixture(t, {localCanvas = false, viewport, advisor =
             await new Promise(resolve=>{window.accept=resolve;});
             const row = {agentName:option.label,conversationId,timestamp:'2026-01-01T00:00:01Z'};
             setRows([{...row,id:'q',role:'user',content:text}]);
-            window.reply=() => setRows(previous => [...previous, {...row,id:'a',role:'agent',content:'Private answer'}]);
+            window.reply=() => {
+              const saved=[{...row,id:'q',role:'user',content:text},{...row,id:'a',role:'agent',content:'Private answer'}];
+              sessionStorage.setItem('fixture-rows',JSON.stringify(saved));
+              setRows(saved);
+            };
           },
         } : undefined;
         if (advisor) return <WorkflowChat inputBlocked={blocked} mentions={mentions} onLatestMessage={m=>{window.latest=m?.content;}} workflow="StudioAdvisor" appId="studio" userId="owner" freshSession
@@ -333,12 +338,19 @@ test('inline mentions on a resumed advisor stay separate from turns, retries and
   await expect(page.getByText('Oak',{exact:true})).toBeVisible();
   assert.deepEqual(await page.evaluate(() => [window.addressed,window.starts,window.sent,window.latest]),
     [[['replacement','Which tree?','first']],[],[],'Advisor answer']);
+  await page.reload();
+  await page.waitForFunction(() => window.channels.first);
+  await page.evaluate(() => window.channels.first.onMessage({type:'chat.awaiting_reply'}));
+  await expect(composer).toBeEnabled();
+  await expect(page.getByText('Private answer',{exact:true})).toHaveCount(1);
+  await expect(page.getByText('Oak',{exact:true})).toHaveCount(1);
+  assert.deepEqual(await page.evaluate(() => [window.addressed,window.starts,window.sent]),[[],[],[]]);
   await composer.fill('Ordinary follow-up');
   await composer.press('Enter');
   await expect.poll(() => page.evaluate(() => window.sent.map(row=>row.text))).toEqual(['Ordinary follow-up']);
   await page.evaluate(() => window.select('second'));
   await page.waitForFunction(() => window.channels.second && window.closedChats.includes('first'));
-  await page.evaluate(() => window.reply());
+  await page.evaluate(() => window.lateReply());
   await expect(page.getByText('Private answer',{exact:true})).toHaveCount(0);
   await expect(page.getByText('Which tree?',{exact:true})).toHaveCount(0);
   assert.deepEqual(errors,[]);

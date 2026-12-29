@@ -322,6 +322,14 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
       '  const [state, setState] = useState({ lifecycle: "review" })',
       '  window.updateOwner = setState',
       '  window.changeApp = setProject',
+      '  const saved = new URLSearchParams(location.search).get("restore")',
+      '  if (saved) return <PrivateAppOverview actorId="owner" dashboardAppId="lesson-ledger"',
+      '    advisor={{ workflow: "StudioAdvisor", appId: "studio", projectRegistryId: "build" }}',
+      '    mentions={{initialConversationId:saved === "draft" ? null : saved,',
+      '      load: () => { window.lookedUp = true }, send: () => { window.delivered = true },',
+      '      onConversationChange: change => { window.selection = change },',
+      '      messages:[{conversationId:saved === "draft" ? null : saved, id:"saved", role:"agent", agentName:"Oak",',
+      '        content:"Saved response",timestamp:"2026-01-02T10:00:00Z"}]}} />',
       '  if (project === "embedded") return <PrivateAppOverview actorId="owner" dashboardAppId="my-app" name="My app"',
       '    showHighlights targetAppId="target" buildRegistryId="build" {...state}',
       '    advisor={{ workflow: "StudioAdvisor", replyAgent: "AdvisorAgent", appId: "studio", projectRegistryId: "build" }} />',
@@ -558,5 +566,40 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
   await expect(page.getByText('Different conversation')).toHaveCount(0)
   assert.deepEqual(await page.evaluate(() => window.addressed), [['one', 'What now?', null], ['one', 'What now?', null]])
   await expect(workflow).toHaveCount(0)
+
+  requests.length = 0
+  await page.goto('https://studio.test/?restore=draft')
+  const saved = page.getByText('Saved response', { exact: true })
+  await expect(saved).toHaveCount(1)
+  await page.reload()
+  await expect(saved).toHaveCount(1)
+  await expect(page.getByText('Oak', { exact: true })).toBeVisible()
+  await expect(workflow).toHaveCount(0)
+  assert.deepEqual(await page.evaluate(() => [!!window.lookedUp, !!window.delivered]), [false, false])
+  assert.deepEqual(requests, [])
+
+  await page.goto('https://studio.test/?restore=prior')
+  await expect(workflow).toContainText('"existingChatId":"prior"')
+  await page.reload()
+  await expect(workflow).toContainText('"existingChatId":"prior"')
+  const restored = JSON.parse(await workflow.innerText())
+  assert.equal(restored.initialMessage, undefined)
+  assert.equal(restored.freshSession, false)
+  assert.equal(restored.mentions.messages[0].conversationId, 'prior')
+  await page.getByRole('button', { name: 'New chat' }).click()
+  await expect(composer).toBeEditable()
+  await expect(saved).toHaveCount(0)
+  assert.deepEqual(await page.evaluate(() => window.selection), { conversationId: null, adoptDraft: false })
+  revoked = true
+  await page.reload()
+  await expect(page.getByRole('alert')).toContainText('Couldn’t reopen')
+  await expect(workflow).toHaveCount(0)
+  await expect(saved).toHaveCount(0)
+  await expect(composer).toHaveCount(0)
+  await page.getByRole('button', { name: 'New chat' }).click()
+  await expect(composer).toBeEditable()
+  await expect(saved).toHaveCount(0)
+  assert.deepEqual(requests, Array.from({ length: 3 }, () =>
+    ['/api/studio/apps/lesson-ledger/advisor/sessions', 'Bearer fixture-owner']))
   assert.deepEqual(errors, [])
 })

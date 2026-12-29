@@ -127,6 +127,8 @@ function FirstQuestion({ name, lifecycle, onSend, disabled, mentions }) {
 export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, name, lifecycle, checking, historyEnabled,
   chatAction, chatNotice, replyActions, mentions }) {
   const [thread, setThread] = useState(null)
+  const [restoreId, setRestoreId] = useState(() => mentions?.initialConversationId ?? null)
+  const [restoreFailed, setRestoreFailed] = useState(false)
   const [history, showHistory] = useState(false)
   const [answer, setAnswer] = useState('')
   const activeSession = useRef(null)
@@ -136,6 +138,24 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
   const conversation = useRef(null)
   const ready = advisorReady(advisor)
   const pendingFocus = useRef(null)
+
+  // A host may remember a selection, but only the authenticated session
+  // list can authorize replay. Never reinterpret an inaccessible ID as a draft.
+  useEffect(() => {
+    if (restoreId === null || restoreFailed || checking || !ready) return
+    const controller = new AbortController()
+    const { signal } = controller
+    readSessions(dashboardAppId, signal).then(sessions => {
+      if (signal.aborted) return
+      if (!sessions.some(row => row.chat_id === restoreId)) {
+        setRestoreFailed(true)
+        return
+      }
+      setThread({ id: restoreId })
+      setRestoreId(null)
+    }).catch(() => { if (!signal.aborted) setRestoreFailed(true) })
+    return () => controller.abort()
+  }, [dashboardAppId, restoreId, restoreFailed, ready, checking])
 
   // A history read can finish just before paint. Wait for React to remove the
   // dialog's focus trap and mount the selected thread before moving focus.
@@ -163,6 +183,16 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
     showHistory(false)
     setAnswer('')
     setThread(id ? { id } : null)
+  }
+  if (ready && restoreId !== null) {
+    if (!restoreFailed) return <p role="status" className="p-5">Checking previous chat…</p>
+    return <div className="p-5">
+      <p role="alert">Couldn’t reopen the previous chat.</p>
+      <button type="button" className="min-h-11 text-primary underline" disabled={checking}
+        onClick={() => setRestoreFailed(false)}>Try again</button>
+      <button type="button" className="ml-4 min-h-11 text-primary underline" disabled={checking}
+        onClick={() => { setRestoreId(null); choose(null) }}>New chat</button>
+    </div>
   }
   return <>
     <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-1 border-b border-border px-3 sm:min-h-14 sm:px-5">
