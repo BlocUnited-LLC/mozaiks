@@ -205,13 +205,14 @@ def _record_launches(monkeypatch) -> dict:
     """Replace ``launch_studio`` with a recorder that has its real keyword set."""
     launched: dict = {}
 
-    def fake_launch(*, workspace_root, backend_port, frontend_port, open_browser, bind_host):
+    def fake_launch(*, workspace_root, backend_port, frontend_port, open_browser, bind_host, build_validator):
         launched.update(
             workspace_root=workspace_root,
             backend_port=backend_port,
             frontend_port=frontend_port,
             open_browser=open_browser,
             bind_host=bind_host,
+            build_validator=build_validator,
         )
         return {
             "backend_url": f"http://localhost:{backend_port}",
@@ -239,6 +240,7 @@ def test_open_launches_with_requested_ports(
         "backend_port": 8010,
         "frontend_port": 3010,
         "open_browser": False,
+        "build_validator": False,
         "bind_host": "127.0.0.1",
     }
     output = capsys.readouterr().out

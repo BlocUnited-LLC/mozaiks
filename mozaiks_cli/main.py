@@ -116,6 +116,12 @@ def create_parser():
         help="Frontend port to use when launching Studio (default: 3000)",
     )
     quickstart_parser.add_argument(
+        "--build-validator",
+        action="store_true",
+        help="Build the local app test image from a clean source checkout before starting Studio, "
+             "or verify an explicit MOZAIKS_APP_RUNTIME_IMAGE_ID.",
+    )
+    quickstart_parser.add_argument(
         "--no-browser",
         action="store_true",
         help="Launch Studio services without opening the browser",
@@ -301,6 +307,12 @@ def create_parser():
         type=int,
         default=3000,
         help="Frontend port to use when launching Studio (default: 3000)",
+    )
+    studio_parser.add_argument(
+        "--build-validator",
+        action="store_true",
+        help="Build the local app test image from a clean source checkout before starting Studio, "
+             "or verify an explicit MOZAIKS_APP_RUNTIME_IMAGE_ID.",
     )
     studio_parser.add_argument(
         "--no-browser",

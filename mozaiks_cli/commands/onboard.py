@@ -124,6 +124,7 @@ def run(args) -> int:
         print("Opening Studio...")
         result = launch_studio(
             workspace_root=workspace_root,
+            build_validator=getattr(args, "build_validator", False),
             backend_port=int(getattr(args, "backend_port", 8000)),
             frontend_port=int(getattr(args, "frontend_port", 3000)),
             open_browser=not bool(getattr(args, "no_browser", False)),

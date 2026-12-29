@@ -39,7 +39,8 @@ def test_quickstart_bootstraps_workspace_and_launches_studio(monkeypatch, tmp_pa
     target_dir = tmp_path / "quickstart-app"
     launched = {}
 
-    def fake_launch_studio(*, workspace_root, backend_port, frontend_port, open_browser):
+    def fake_launch_studio(*, workspace_root, backend_port, frontend_port, open_browser, build_validator):
+        assert build_validator is False
         launched["workspace_root"] = workspace_root
         launched["backend_port"] = backend_port
         launched["frontend_port"] = frontend_port
