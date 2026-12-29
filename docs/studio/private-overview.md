@@ -18,6 +18,15 @@ Use the named `PrivateAppOverview` export from `@mozaiks/factory-app-ui` inside 
 - Optional `chatNotice` and `docsAction` contain host controls. `chatAction(answer)` and `replyActions(answer)` receive the current completed reply. Set `advisor.replyAgent` when the answering agent has a different name from the workflow. A new question clears the previous reply. Hosts control all writes and dialogs they add.
 - Opening Overview, selecting Docs and opening History make no model request. The server lists resumable conversations using `GET /api/studio/apps/{dashboard_app_id}/advisor/sessions`. It returns first-question labels only after checking owner, host, workflow and project.
 
+## Optional agent mentions
+
+The optional `mentions` prop on `PrivateAppOverview` is a version 1 UI extension. The host supplies callbacks and display rows, and keeps responsibility for authorization, pairing and delivery. The **@** button and typing **@** at a word boundary open the picker. Use the arrow keys and Enter to choose an agent, or Escape to close it. Selection edits the same draft. Only submitting a leading `@label` with a message sends it to that agent. Other messages still go to the advisor.
+
+- `load()` resolves to `{ options, manage? }`. Each option has a stable `id`, unique `label`, and optional `description`, `disabled` and `disabledReason`. The optional setup entry has `label` and `onSelect()`. The picker reloads every time it opens. Submit also resolves the current options for typed or pasted addresses. A changed, disabled, unknown or ambiguous recipient keeps the text in the composer.
+- `send({ option, text, conversationId })` receives the addressed text without the leading name. Resolve only after acceptance. Reject with a user-safe error to keep the draft and show a reason. The host verifies access and connection state on the server and owns idempotency for retries. No advisor transcript is supplied.
+- `messages` contains plain text rows with `id`, `conversationId`, `role` (user or agent), `agentName`, `content`, ISO `timestamp` and optional `pending`. The component inserts them by time for display only. These rows do not drive workflow callbacks or reply actions.
+- `conversationId` is the active advisor chat ID or explicitly `null` before an advisor session exists. Scope storage, retries and late responses to the verified owner, app and conversation. Use a separate temporary key per new draft. The optional `onConversationChange({ conversationId, adoptDraft })` signals History and New chat selections and the first advisor assignment. Only that first assignment can set `adoptDraft` to true. When switching conversations, discard stale responses and expose only the new scope’s rows.
+
 ## Conversation scope
 
 Local Studio uses `StudioAdvisor` with the selected Factory build registry ID. It reads verified project facts and can summarize the saved brief and available metrics. It cannot edit or launch an app.

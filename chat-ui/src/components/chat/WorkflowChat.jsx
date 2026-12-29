@@ -105,6 +105,8 @@ function WorkflowConversation({
   onSessionChange,
   assistantLabel,
   composerLabel,
+  mentions,
+  inputBlocked = false,
   transcriptLabel,
 }) {
   const [chatId, setChatId] = useState(null);
@@ -578,7 +580,7 @@ function WorkflowConversation({
   const handleSendMessage = useCallback(async (e) => {
     e?.preventDefault?.();
     const trimmed = (e?.content ?? inputValue).trim();
-    if (!trimmed || !chatId || connectionStatus !== 'connected' || isSending || (studio && !expectingUser.current)) {
+    if (!trimmed || inputBlocked || !chatId || connectionStatus !== 'connected' || isSending || (studio && !expectingUser.current)) {
       return;
     }
 
@@ -617,16 +619,16 @@ function WorkflowConversation({
     } finally {
       if (active.current) setIsSending(false);
     }
-  }, [chatId, connectionStatus, inputValue, isSending, resolvedAppId, userId, workflowApi, workflow, studio]);
+  }, [chatId, connectionStatus, inputValue, isSending, resolvedAppId, userId, workflowApi, workflow, studio, inputBlocked]);
 
   useEffect(() => {
-    if (!firstQuestion.current || !chatId || !canReply || !expectingUser.current
+    if (!firstQuestion.current || inputBlocked || !chatId || !canReply || !expectingUser.current
       || connectionStatus !== 'connected' || isSending || ended || error) return;
     const content = firstQuestion.current;
     // Consume before sending. Retry a failed delivery only from the composer.
     firstQuestion.current = '';
     void handleSendMessage({ content });
-  }, [chatId, canReply, connectionStatus, isSending, ended, error, handleSendMessage]);
+  }, [chatId, canReply, connectionStatus, isSending, ended, error, handleSendMessage, inputBlocked]);
 
   if (loading || themeLoading) {
     return (
@@ -718,7 +720,9 @@ function WorkflowConversation({
     connectionStatus={connectionStatus}
     onRetry={ended ? undefined : retryConnection}
     chatStatus={choosingRunModel || idleConversation ? null : { phase, detail }}
-    composerDisabled={(studio && !canReply) || connectionStatus !== 'connected' || ended || isSending}
+    mentions={mentions}
+    conversationId={chatId}
+    composerDisabled={inputBlocked || (studio && !canReply) || connectionStatus !== 'connected' || ended || isSending}
     composerLabel={composerLabel}
     composerValue={inputValue}
     onComposerChange={setInputValue}

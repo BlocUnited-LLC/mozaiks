@@ -75,13 +75,27 @@ async function startWorkflowFixture(t, {localCanvas = false, viewport, advisor =
       import WorkflowChat from ${JSON.stringify(path.join(ui,'components/chat/WorkflowChat.jsx'))};
       import ${JSON.stringify(path.join(ui,'styles/chatShell.css'))};
       import ArtifactPreviewPane from ${JSON.stringify(path.join(ui,'components/preview/ArtifactPreviewPane.jsx'))};
-      window.starts=[]; window.sent=[]; window.results=[]; window.candidates=[]; window.channels={}; window.closedChats=[]; window.sockets=[]; window.actions=[];
+      window.addressed=[]; window.starts=[]; window.sent=[]; window.results=[]; window.candidates=[]; window.channels={}; window.closedChats=[]; window.sockets=[]; window.actions=[];
       function Example() {
         const [id,setId]=useState('first'); const [draft,setDraft]=useState('');
         const [token,setToken]=useState('test-scope');
         window.select=setId; window.rotateToken=setToken;
         const advisor = ${JSON.stringify(advisor)};
-        if (advisor) return <WorkflowChat workflow="StudioAdvisor" appId="studio" userId="owner" freshSession
+        const [rows,setRows]=useState([]);
+        const [blocked,setBlocked]=useState(Boolean(advisor?.blocked));
+        window.block=setBlocked; window.lockedForTest=blocked;
+        const mentions = advisor?.mentions ? {
+          messages: rows,
+          load: async () => ({options:[{id:window.pairedId || 'oak',label:'Oak'}]}),
+          send: async ({option,text,conversationId}) => {
+            window.addressed.push([option.id,text,conversationId]);
+            await new Promise(resolve=>{window.accept=resolve;});
+            const row = {agentName:option.label,conversationId,timestamp:'2026-01-01T00:00:01Z'};
+            setRows([{...row,id:'q',role:'user',content:text}]);
+            window.reply=() => setRows(previous => [...previous, {...row,id:'a',role:'agent',content:'Private answer'}]);
+          },
+        } : undefined;
+        if (advisor) return <WorkflowChat inputBlocked={blocked} mentions={mentions} onLatestMessage={m=>{window.latest=m?.content;}} workflow="StudioAdvisor" appId="studio" userId="owner" freshSession
           initialContext={{id}} existingChatId={advisor.resume ? id : undefined} initialMessage={advisor.message}
           getAccessToken={()=>token} showHeader={false} presentation="studio" brandName="Studio"
           assistantLabel="Studio" composerLabel="Ask Studio" transcriptLabel="Advisor"/>;
@@ -277,13 +291,69 @@ test('an existing conversation replays from the beginning without a start or an 
   assert.deepEqual(errors,[]);
 });
 
+test('inline mentions on a resumed advisor stay separate from turns, retries and other chats', async t => {
+  const {page,errors} = await startWorkflowFixture(t,{advisor:{resume:true,mentions:true}});
+  await page.waitForFunction(() => window.channels.first);
+  const trigger = page.getByRole('button',{name:'Mention an agent'});
+  const composer = page.getByRole('textbox',{name:'Ask Studio'});
+  await expect(trigger).toBeDisabled();
+  await page.evaluate(() => {
+    const emit=window.channels.first.onMessage;
+    emit({type:'chat.text',data:{index:0,replay:true,agent:'AdvisorAgent',content:'Advisor answer',timestamp:'2026-01-01T00:00:00Z'}});
+    emit({type:'chat.resume_boundary',data:{chat_id:'first',message_count:1,chat_status:'in_progress'}});
+  });
+  await expect(trigger).toBeEnabled();
+  await composer.fill('Which tree?');
+  await trigger.click();
+  await composer.press('Escape');
+  await expect(composer).toHaveValue('Which tree?');
+  await trigger.click();
+  const oak=page.getByRole('option',{name:'Oak',exact:true});
+  await oak.click();
+  await expect(composer).toHaveValue('@Oak Which tree?');
+  await page.evaluate(() => { window.pairedId='replacement'; });
+  await composer.press('Enter');
+  await expect(page.getByText('Choose an available agent with @.')).toBeVisible();
+  await expect(composer).toHaveValue('@Oak Which tree?');
+  assert.deepEqual(await page.evaluate(() => [window.addressed,window.sent]),[[],[]]);
+  await trigger.click();
+  await oak.click();
+  await composer.press('Enter');
+  await page.waitForFunction(() => Boolean(window.accept));
+  await page.evaluate(() => window.block(true));
+  await page.waitForFunction(() => window.lockedForTest);
+  await page.evaluate(() => window.accept());
+  await expect(composer).toHaveValue('');
+  await expect(composer).toBeDisabled();
+  await page.evaluate(() => window.block(false));
+  await expect(composer).toBeEnabled();
+  await expect(page.getByText('Which tree?',{exact:true})).toBeVisible();
+  await page.evaluate(() => window.reply());
+  await expect(page.getByText('Private answer',{exact:true})).toBeVisible();
+  await expect(page.getByText('Oak',{exact:true})).toBeVisible();
+  assert.deepEqual(await page.evaluate(() => [window.addressed,window.starts,window.sent,window.latest]),
+    [[['replacement','Which tree?','first']],[],[],'Advisor answer']);
+  await composer.fill('Ordinary follow-up');
+  await composer.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.sent.map(row=>row.text))).toEqual(['Ordinary follow-up']);
+  await page.evaluate(() => window.select('second'));
+  await page.waitForFunction(() => window.channels.second && window.closedChats.includes('first'));
+  await page.evaluate(() => window.reply());
+  await expect(page.getByText('Private answer',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('Which tree?',{exact:true})).toHaveCount(0);
+  assert.deepEqual(errors,[]);
+});
+
 test('a submitted first question waits for its invitation and sends once through StrictMode and reconnect', async t => {
-  const {page,errors} = await startWorkflowFixture(t,{advisor:{message:'Has my app launched?'}});
+  const {page,errors} = await startWorkflowFixture(t,{advisor:{message:'Has my app launched?',blocked:true}});
   await page.waitForFunction(() => window.channels['private-first']);
   const ready = () => page.evaluate(() => window.channels['private-first'].onMessage({type:'chat.awaiting_reply'}));
   await page.evaluate(() => window.channels['private-first'].onMessage({type:'chat.awaiting_reply',data:{chat_id:'wrong'}}));
   assert.equal(await page.evaluate(() => window.sent.length),0);
   await ready();
+  await expect(page.getByRole('textbox',{name:'Ask Studio'})).toBeDisabled();
+  assert.deepEqual(await page.evaluate(() => window.sent),[]);
+  await page.evaluate(() => window.block(false));
   await page.waitForFunction(() => window.sent.length === 1);
   await page.evaluate(() => {
     window.rotateToken('next');
