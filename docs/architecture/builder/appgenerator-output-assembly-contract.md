@@ -98,6 +98,30 @@ model-facing dependency envelope drops `_ag2_task_lifecycle`. Accepted
 outputs remain in the envelope, and hooks, diagnostics and resume keep
 the complete records. Scheduling and file ownership are unchanged.
 
+For a verified initial page assignment, AppSchemaAgent reads the brief once
+under `[initial_message]`. The model-facing plan references the matching
+`current_task` in the same request. The task carries the complete acceptance
+criteria, owned paths and dependencies. Sibling tasks and design inputs stay
+visible. A differing row, a custom exposure template or a correction without
+the assignment envelope retains the full plan. Revisions and recovery retain
+their original instructions. This projection never edits the approved plan,
+the inputs seen by hooks or the saved evidence.
+
+An initial ServiceAgent task for a generated module can inherit file metadata
+from its sole accepted module contract. The plan, dispatch inventory and dependency
+digest must agree. Each authored path needs one matching standard handler,
+service or repository stub. The agent can send `path` and complete `content`
+or include the full item with its own purpose and references. The latter
+must keep the declared kind. A response can mix both forms. Duplicate paths
+and paths outside this assignment fail validation. An assignment conflict
+retains the rejected response for bounded recovery without an immediate replay.
+
+Only the request schema and its example change. The runner restores omitted
+metadata and validates the complete `ServiceOutput` before recording completion.
+The schema cache contains no module-specific values. Tasks with custom helper
+paths, missing evidence, revisions or recovery keep the full response contract.
+Policy generation, workspace extensions and service input rules stay the same.
+
 ## Runtime Smoke Fixture Ownership
 
 For a new design, select packs for requested capabilities and their required

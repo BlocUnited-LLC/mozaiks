@@ -94,6 +94,29 @@ def _reviewed_page_paths(task: dict[str, Any], context: dict[str, Any]) -> set[s
         return None
 
 
+def _page_assignment_view(display: dict[str, Any], invocation: dict[str, Any]) -> dict[str, Any]:
+    """Point only an exact duplicate plan row at the assignment already in this message."""
+    from mozaiksai.core.workflow.task_batches import task_evidence_digest
+
+    from .app_build_plan import batch_item_for_plan_task
+
+    plan = display.get("app_build_plan")
+    task = invocation["current_build_task"]
+    if not isinstance(plan, dict):
+        return display
+    rows = plan.get("build_tasks")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return display
+    matches = [i for i, row in enumerate(rows) if row.get("task_id") == task.get("task_id")]
+    if len(matches) != 1:
+        return display
+    index = matches[0]
+    if task_evidence_digest(batch_item_for_plan_task(rows[index])) != task_evidence_digest(task):
+        return display
+    reference = {"task_id": task["task_id"], "assignment": "See current_task and [initial_message] in the task envelope."}
+    return {**display, "app_build_plan": {**plan, "build_tasks": [*rows[:index], reference, *rows[index + 1:]]}}
+
+
 def _owns_custom_bundle(owned: set[str], pages: list[dict[str, Any]], context: dict[str, Any]) -> bool:
     """The reviewed worker must own the whole route registry and every authored React file."""
     if context.get("app_plan_ready") is not True or not SHARED_UI_OUTPUT_PATHS <= owned:
@@ -177,6 +200,7 @@ def _page_scope(
         if ids.count("app_schema__declarative") == ids.count("app_schema__react") == 1:
             unused = "app_schema__declarative" if custom else "app_schema__react"
             sections = [s for s in sections if s.get("id") != unused]
+    assignment_view = _page_assignment_view if allowed is not None else None
     if custom:
         if example.get("custom_route_bundle") is not None:
             return None
@@ -192,7 +216,7 @@ def _page_scope(
         }
         scoped = [boundary if s is examples[0] else s for s in sections]
         model = task_response_model(canonical, omit_list="pages", required_nulls=inactive)
-        return TaskWorkerScope(_compose_prompt_sections(scoped), model, omitted_list="pages")
+        return TaskWorkerScope(_compose_prompt_sections(scoped), model, omitted_list="pages", assignment_view=assignment_view)
 
     inactive = (*inactive, "custom_route_bundle") if allowed is not None else _PAGE_NULLS
     if "manifest" in inactive:
@@ -202,15 +226,16 @@ def _page_scope(
         {**s, "content": json.dumps(example, separators=(",", ":"))} if s is examples[0] else s for s in sections
     ]
     model = task_response_model(canonical, required_nulls=inactive)
-    return TaskWorkerScope(_compose_prompt_sections(scoped), model)
+    return TaskWorkerScope(_compose_prompt_sections(scoped), model, assignment_view=assignment_view)
 
 
 def app_worker_scope(
     agent: Any, agent_name: str, canonical: type[BaseModel] | None, task: dict[str, Any], context: dict[str, Any],
+    *, recovering: bool = False,
 ) -> TaskWorkerScope | None:
     if canonical is None or context.get("bundle_repair_target") or context.get("task_run_mode") is not True:
         return None
-    if agent_name not in {"ConfigMiddlewareAgent", "ControllerAgent", "AppSchemaAgent"}:
+    if agent_name not in {"ConfigMiddlewareAgent", "ControllerAgent", "AppSchemaAgent", "ServiceAgent"}:
         return None
     # Reviewed dispatch may also carry the original task. Preserve conflicting
     # evidence for ordinary validation rather than choosing one interpretation.
@@ -225,6 +250,10 @@ def app_worker_scope(
         return None
     if agent_name == "AppSchemaAgent":
         return _page_scope(canonical, sections, task, context)
+    if agent_name == "ServiceAgent":
+        from .service_worker_scope import service_worker_scope
+
+        return None if recovering else service_worker_scope(canonical, sections, task, context)
     mode = _assigned_mode(agent_name, task)
     if not mode:
         return None

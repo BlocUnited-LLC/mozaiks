@@ -52,6 +52,8 @@ class TaskWorkerScope:
     system_message: str
     response_model: type[BaseModel]
     omitted_list: str | None = None
+    assignment_view: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]] | None = None
+    restore_reply: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
 
 class MozaiksActivityMiddleware(BaseMiddleware):
@@ -158,6 +160,8 @@ class MozaiksPromptMiddleware(BaseMiddleware):
             and ("current_build_task" in self._context_variables or "dependency_task_outputs" in self._context_variables)
         ):
             exposure_context = envelope.exposure_context(prompt_context, invocation_context)
+            if scope and scope.assignment_view and envelope.brief and exposure_context is not prompt_context:
+                exposure_context = scope.assignment_view(exposure_context, invocation_context)
         # A correction twin receives the rejected reply without an envelope.
         # Show accepted inputs there too, while keeping hook context intact.
         dependencies = exposure_context.get("dependency_task_outputs")
