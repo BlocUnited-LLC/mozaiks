@@ -244,9 +244,12 @@ def _record_actions(source: str, path: str, workflow: str, fields: list[str], ro
     return actions if imported else []
 
 
-_DENIES_ANSWER_STORAGE = re.compile(
-    r"(?:^|[.!?]\s+)(?:(?:the|this|your)\s+)?(?:answer|result|response)\s+"
-    r"(?:is not|isn['’]t|is never|will not be|won['’]t be)\s+(?:saved|stored|retained)(?=\s*(?:[.,;!]|$))",
+_MISLEADING_ANSWER_HISTORY = re.compile(
+    r"(?:^|[.!?]\s+)(?:(?:the|this|these|your)\s+)?(?:(?:workflow|review|AI)\s+)?"
+    r"(?:answer|result|response)s?\s+"
+    r"(?:(?:(?:is|are) (?:not|never)|(?:is|are)n['’]t|will not be|won['’]t be) (?:saved|stored|retained)"
+    r"|(?:is|are) (?:transient|temporary|ephemeral)(?: (?:review )?evidence)?)"
+    r"(?=\s*(?:[.,;!?]|$))",
     re.IGNORECASE,
 )
 
@@ -275,7 +278,7 @@ def _misleading_answer_help(action) -> bool:
             name = opening.child_by_field_name("name")
             if not name or name.text not in {b"p", b"small", b"span"}:
                 continue
-        if child.type == "jsx_text" and _DENIES_ANSWER_STORAGE.search(" ".join(child.text.decode().split())):
+        if child.type == "jsx_text" and _MISLEADING_ANSWER_HISTORY.search(" ".join(child.text.decode().split())):
             return True
     return False
 
@@ -308,8 +311,8 @@ def validate_page_workflows(files: dict[str, str], workflows: list[dict]) -> lis
             if any(_misleading_answer_help(action) for action in actions):
                 failures.append({
                     "test": "workflow_answer_copy", "path": path,
-                    "error": f"The help for {name} incorrectly says its answer is never saved.",
-                    "fix_suggestion": f"Correct only the workflow help. {PAGE_ANSWER_GUIDANCE}",
+                    "error": f"The help for {name} misstates whether the last answer can reopen.",
+                    "fix_suggestion": f"Correct only the workflow help. Keep any review cautions. {PAGE_ANSWER_GUIDANCE}",
                 })
             if path in checked_loaders:
                 continue

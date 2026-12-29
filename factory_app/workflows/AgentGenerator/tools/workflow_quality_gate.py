@@ -28,7 +28,6 @@ from mozaiksai.core.workflow.context.frozen import detach
 from .commerce_decision import decision_workflows, materialize_decision
 from .journey_input_materialization import ProducerContractError, materialize_journey_inputs
 from .launch_inputs import validate_page_answer
-from .outcome_materialization import materialize_workflow_outcomes
 from .pattern_selection import page_requests, selection_fingerprint
 from .result_write_materialization import materialize_workflow_result_write
 from .statusbar_materialization import materialize_workflow_statusbar
@@ -445,11 +444,7 @@ def validate_workflow_bundle_structure(
         try:
             entry = materialize_workflow_result_write(entry, spec)
         except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
-            report["errors"].append(f"workflow input or result materialization failed: {exc}")
-        try:
-            entry = materialize_workflow_outcomes(entry)
-        except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
-            report["errors"].append(f"outcome plan materialization failed: {exc}")
+            report["errors"].append(f"workflow input, outcome or result materialization failed: {exc}")
         try:
             entry = materialize_workflow_statusbar(entry)
         except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
@@ -880,7 +875,7 @@ def materialize_bundle_entries(
         if entry["workflow_name"] in decisions:
             compiled = materialize_decision(compiled)
         compiled = materialize_workflow_result_write(compiled, spec)
-        result.append(materialize_workflow_statusbar(materialize_workflow_outcomes(compiled)))
+        result.append(materialize_workflow_statusbar(compiled))
     return result
 
 

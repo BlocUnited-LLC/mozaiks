@@ -63,6 +63,7 @@ def test_page_author_receives_the_same_record_binding_that_validation_accepts(ag
     assert "setSelectedRecord(savedRow)" in author.system_message
     assert "reopen the last answer for this revision in this tab" in author.system_message
     assert "leaves the record unchanged" in author.system_message
+    assert "temporary or transient" in author.system_message
     files = _files(f"{IMPORT}\nexport default function Notes({{ row }}) {{ return {TAG}; }}")
     result = validate_workflow_integration_contract(files, _context())
     assert result["passed"], result["failed_tests"]
@@ -103,6 +104,9 @@ def test_selected_key_is_public_assigned_identity_but_never_a_model_input(lookup
     "Compare the selected texts. The result is not saved, does not edit either text, and never approves the pair.",
     "This answer will not be stored.",
     "The answer isn't saved.",
+    "Workflow answers are not stored.",
+    "The response is temporary.",
+    "Review results are ephemeral.",
 ])
 def test_misleading_help_next_to_a_conditional_record_action_targets_the_page(help_text):
     files = _files(f"{IMPORT} const panel = <section><p>{help_text}</p>{{ok ? {TAG} : null}}</section>;")
@@ -111,6 +115,27 @@ def test_misleading_help_next_to_a_conditional_record_action_targets_the_page(he
     assert not result["passed"] and issue["path"] == PAGE
     assert issue["test"] == "workflow_answer_copy"
     assert "reopen the last answer" in issue["fix_suggestion"]
+
+
+def test_temporary_answer_copy_after_a_conditional_action_returns_only_the_owning_page_for_repair():
+    from factory_app.workflows.DesignDocs.tools.page_input import PAGE_ANSWER_GUIDANCE
+
+    def check(copy):
+        files = _files(f"""
+            {IMPORT}
+            const panel = <div>
+              {{!ready ? <button disabled>Review</button> : ({TAG})}}
+              <p className="hint">{copy}</p>
+            </div>;
+        """)
+        return validate_workflow_integration_contract(files, _context())
+
+    caution = "Review evidence does not guarantee findings, edits, or approval."
+    result = check("Workflow answers are transient review evidence, not guaranteed findings, edits, or approval.")
+    issue, = result["failed_tests"]
+    assert (issue["test"], issue["path"]) == ("workflow_answer_copy", PAGE)
+    assert PAGE_ANSWER_GUIDANCE in issue["fix_suggestion"]
+    assert check(f"{PAGE_ANSWER_GUIDANCE} {caution}")["passed"]
 
 
 def test_direct_help_requires_a_complete_literal():
@@ -128,6 +153,10 @@ def test_direct_help_requires_a_complete_literal():
     "The answer is not saved <strong>to this record</strong>.",
     'The answer is not saved{" "}to this record.',
     "The answer is available for this revision.",
+    "Workflow answers are review evidence, not guaranteed findings, edits, or approval.",
+    "Workflow answers are not saved to this record.",
+    "The workflow uses a temporary working copy. Your approval stays unchanged.",
+    "The answer is not guaranteed to be correct.",
 ])
 def test_workflow_help_check_preserves_other_features_and_qualified_record_copy(qualified):
     files = _files(f"""

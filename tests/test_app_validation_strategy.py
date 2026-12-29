@@ -1366,7 +1366,8 @@ async def test_studio_only_dispatches_witnessed_owned_browser_defects(monkeypatc
         assert not resolve_export_gate(context)["allow_export"]
         return
     failure = await studio_validation.validate_studio_build({}, context_variables=context)
-    assert failure["status"] == context.get("app_validation_status") == "failed"
+    assert context.get("app_validation_status") == "failed"
+    assert failure["status"] == ("pending" if observation == "defect" else "failed")
     assert not context.get("integration_tests_passed") and not resolve_export_gate(context)["allow_export"]
     assert "private runner detail" not in str(failure)
     if observation == "defect":

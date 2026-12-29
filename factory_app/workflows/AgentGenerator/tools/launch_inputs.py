@@ -10,7 +10,10 @@ from factory_app.workflows._shared.workflow_integration import workflow_trigger_
 from mozaiksai.core.workflow.context.authority import CALLER_INPUT_WRITER, TRANSITION_ROUTER_WRITER
 from mozaiksai.core.workflow.declarative.contracts import (
     ContextVariableDefinitionSpec,
+    parse_a2a_config,
+    parse_agents_config,
     parse_context_variables_config,
+    parse_transition_graph_config,
 )
 from mozaiksai.core.workflow.outputs.structured import build_models_from_config
 
@@ -36,14 +39,53 @@ def bind_launch_input(context: dict[str, Any], name: str, kind: str, consumers: 
             f"{', '.join(consumers)} requires {name} as model-visible {kind} state written only by {writer}. "
             "Remove conflicting source, writer, or visibility declarations."
         )
-    definition["source"]["type"] = "state"
-    definition["type"] = spec.type or kind
-    definition["writer_ids"] = [writer]
-    definition["model_visible"] = bool(consumers)
+    # YAML aliases can share definitions and even an empty view between agents.
+    # Replace only the approved binding, leaving other readers and writers intact.
+    context["definitions"][name] = {
+        **definition,
+        "source": {**definition["source"], "type": "state"},
+        "type": spec.type or kind,
+        "writer_ids": [writer],
+        "model_visible": bool(consumers),
+    }
     for agent in consumers:
-        variables = context.setdefault("agents", {}).setdefault(agent, {}).setdefault("variables", [])
+        views = context.setdefault("agents", {})
+        view = views.get(agent, {})
+        variables = view.get("variables", [])
         if name not in variables:
-            variables.append(name)
+            views[agent] = {**view, "variables": [*variables, name]}
+
+
+def _reachable(start: str, edges: dict[str, set[str]]) -> set[str]:
+    seen: set[str] = set()
+    pending = [start]
+    while pending:
+        current = pending.pop()
+        if current not in seen:
+            seen.add(current)
+            pending.extend(edges.get(current, ()))
+    return seen
+
+
+def _page_answer_agents(files: dict[str, Any], initial: str) -> list[str]:
+    """Only local model turns on a path from launch to a successful answer need the originals."""
+    agents = parse_agents_config(yaml.safe_load(files["agents.yaml"]["content"]))["agents"]
+    graph = parse_transition_graph_config(yaml.safe_load(files["transition_graph.yaml"]["content"]))
+    forward: dict[str, set[str]] = {}
+    reverse: dict[str, set[str]] = {}
+    for rule in graph["transition_rules"]:
+        if rule.get("termination_reason") == "workflow_failed":
+            continue
+        source, target = rule["source_agent"], rule["target_agent"]
+        forward.setdefault(source, set()).add(target)
+        reverse.setdefault(target, set()).add(source)
+    path = _reachable(initial, forward) & _reachable("terminate", reverse)
+    if initial not in path:
+        raise ValueError("Page requests require a successful terminal answer reachable from the initial agent")
+    if "a2a.yaml" in files:
+        remote = parse_a2a_config(yaml.safe_load(files["a2a.yaml"]["content"]))
+        path.difference_update(item["name"] for item in remote["agents"] if item.get("enabled", True))
+    return [name for name, agent in agents.items() if name in path and not agent.get("reply_tool")]
 
 
 def materialize_launch_inputs(entry: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
@@ -63,10 +105,16 @@ def materialize_launch_inputs(entry: dict[str, Any], spec: dict[str, Any]) -> di
     parsed = parse_context_variables_config(context)
     if binding:
         actor = orchestrator.get("initial_agent")
-        if not actor or set(spec["page_input_types"]) != set(binding["fields"]):
+        if not isinstance(actor, str) or not actor or set(spec["page_input_types"]) != set(binding["fields"]):
             raise ValueError("Page input requires the exact approved fields and an initial agent")
-        for field, kind in spec["page_input_types"].items():
-            bind_launch_input(context, field, kind, [actor], event=False)
+        consumers = _page_answer_agents(files, actor)
+        if not consumers:
+            raise ValueError("Page inputs require a local model on the answer path")
+        for name, view in parsed.get("agents", {}).items():
+            if name not in consumers and set(binding["fields"]).intersection(view["variables"]):
+                raise ValueError(f"{name} cannot read page inputs outside the local answer path")
+        for field in binding["fields"]:
+            bind_launch_input(context, field, spec["page_input_types"][field], consumers, event=False)
         entry = {**entry, "page_input": binding, "design_surface_id": spec["design_surface_id"]}
     else:
         consumers = [agent for agent, view in parsed.get("agents", {}).items()

@@ -109,9 +109,15 @@ opens on demand, keeping the same decisions available when its renderer
 is offline.
 
 The page action starts a `UserDriven` workflow with `launch_behavior: auto_start`.
-Factory declares those fields as caller-supplied state and binds them to the
-initial agent. No other field may accept caller input on that workflow. The
-initial message describes the task. Every successful terminal agent appears in
+Factory declares only the approved fields as caller-supplied state. Each local
+model agent reachable from the initial agent that can reach a successful answer
+receives those fields through its own `context_variables.yaml` view. A verifier
+can check the complete original text even if the previous agent quotes only
+one word. Failure-only branches, unreachable agents, remote agents and
+reply tools receive no such prompt binding. Factory resolves typed operation
+routes before selecting these agents. Shared YAML anchors cannot grant another
+agent a copy of a field. The initial message describes the task.
+Every successful terminal agent appears in
 `visual_agents` and returns a required `agent_message` string with the answer.
 For live delivery and replay, the runtime shows only this field from a
 validated packet. It keeps the structured object hidden. When an agent has
