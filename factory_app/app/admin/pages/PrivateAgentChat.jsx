@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { History, LockKeyhole, Plus, Send } from 'lucide-react'
 import { WorkflowChat } from '@mozaiks/chat-ui'
-import { Button, Modal } from '@mozaiks/chat-ui/ui'
+import { Button, Modal, useMentionComposer, withMentionRows } from '@mozaiks/chat-ui/ui'
 import { studioFetch } from './studioApi.js'
 
 // A private advisor is text-only. It has no artifact canvas.
@@ -86,26 +86,31 @@ const suggestions = new Map([
   ['archived', ['What can I reuse?', 'Is it worth restarting?']],
 ])
 
-function FirstQuestion({ name, lifecycle, onSend, disabled }) {
+function FirstQuestion({ name, lifecycle, onSend, disabled, mentions }) {
   const [draft, setDraft] = useState('')
   const composer = useRef(null)
+  const picker = useMentionComposer({ mentions, disabled, input: composer, value: draft, change: setDraft })
   function submit(event) {
     event.preventDefault()
-    if (!disabled && draft.trim()) onSend(draft.trim())
+    if (!disabled && draft.trim() && !picker.intercept()) onSend(draft.trim())
   }
   return <form onSubmit={submit} className="min-w-0 space-y-3 p-3 sm:p-5">
     <div className="space-y-1">
       <p className="hidden font-semibold text-primary sm:block">Mozaiks</p>
       <p className="text-base leading-relaxed">How can I help with {name || 'this app'}?</p>
     </div>
+    {withMentionRows(mentions, null)}
+    {picker.panel}
     <div className="flex items-end gap-2">
+      {picker.trigger}
       <textarea ref={composer} aria-label="Ask about this app" placeholder="Ask about this app…" rows={1}
         className="max-h-28 min-h-12 min-w-0 flex-1 resize-none rounded-xl border border-border bg-muted/40 px-3 py-3 text-base placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-primary [field-sizing:content]"
-        value={draft} disabled={disabled} onChange={event => setDraft(event.target.value)}
+        {...picker.inputProps} value={draft} disabled={disabled || picker.pending} onChange={picker.onChange}
         onKeyDown={event => {
+          if (picker.onKeyDown(event)) return
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) submit(event)
         }} />
-      <Button type="submit" aria-label="Send message" disabled={disabled || !draft.trim()} className="h-12 min-w-12 gap-2 rounded-xl">
+      <Button type="submit" aria-label="Send message" disabled={disabled || picker.pending || !draft.trim()} className="h-12 min-w-12 gap-2 rounded-xl">
         <Send size={18} aria-hidden /><span className="hidden sm:inline">Send</span>
       </Button>
     </div>
@@ -120,15 +125,37 @@ function FirstQuestion({ name, lifecycle, onSend, disabled }) {
 }
 
 export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, name, lifecycle, checking, historyEnabled,
-  chatAction, chatNotice, replyActions }) {
+  chatAction, chatNotice, replyActions, mentions }) {
   const [thread, setThread] = useState(null)
+  const [restoreId, setRestoreId] = useState(() => mentions?.initialConversationId ?? null)
+  const [restoreFailed, setRestoreFailed] = useState(false)
   const [history, showHistory] = useState(false)
   const [answer, setAnswer] = useState('')
   const activeSession = useRef(null)
+  const assigned = useRef(null)
+  const [draftKey, setDraftKey] = useState(0)
   const historyButton = useRef(null)
   const conversation = useRef(null)
   const ready = advisorReady(advisor)
   const pendingFocus = useRef(null)
+
+  // A host may remember a selection, but only the authenticated session
+  // list can authorize replay. Never reinterpret an inaccessible ID as a draft.
+  useEffect(() => {
+    if (restoreId === null || restoreFailed || checking || !ready) return
+    const controller = new AbortController()
+    const { signal } = controller
+    readSessions(dashboardAppId, signal).then(sessions => {
+      if (signal.aborted) return
+      if (!sessions.some(row => row.chat_id === restoreId)) {
+        setRestoreFailed(true)
+        return
+      }
+      setThread({ id: restoreId })
+      setRestoreId(null)
+    }).catch(() => { if (!signal.aborted) setRestoreFailed(true) })
+    return () => controller.abort()
+  }, [dashboardAppId, restoreId, restoreFailed, ready, checking])
 
   // A history read can finish just before paint. Wait for React to remove the
   // dialog's focus trap and mount the selected thread before moving focus.
@@ -149,10 +176,23 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
       return
     }
     activeSession.current = null
+    assigned.current = id
+    if (!id) setDraftKey(key => key + 1)
+    mentions?.onConversationChange?.({ conversationId: id, adoptDraft: false })
     pendingFocus.current = conversation.current
     showHistory(false)
     setAnswer('')
     setThread(id ? { id } : null)
+  }
+  if (ready && restoreId !== null) {
+    if (!restoreFailed) return <p role="status" className="p-5">Checking previous chat…</p>
+    return <div className="p-5">
+      <p role="alert">Couldn’t reopen the previous chat.</p>
+      <button type="button" className="min-h-11 text-primary underline" disabled={checking}
+        onClick={() => setRestoreFailed(false)}>Try again</button>
+      <button type="button" className="ml-4 min-h-11 text-primary underline" disabled={checking}
+        onClick={() => { setRestoreId(null); choose(null) }}>New chat</button>
+    </div>
   }
   return <>
     <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-1 border-b border-border px-3 sm:min-h-14 sm:px-5">
@@ -165,7 +205,8 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
           onClick={() => showHistory(true)} className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg hover:bg-muted sm:px-2">
           <History size={18} aria-hidden /><span className="hidden sm:inline">History</span>
         </button>}
-        {thread && <button type="button" aria-label="New chat" title="New chat" onClick={() => choose(null)}
+        {(thread || mentions?.messages?.some(row => row.conversationId === null)) &&
+          <button type="button" aria-label="New chat" title="New chat" onClick={() => choose(null)}
           className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg hover:bg-muted sm:px-2">
           <Plus size={18} aria-hidden /><span className="hidden sm:inline">New chat</span>
         </button>}
@@ -183,7 +224,15 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
             presentation="studio" showHeader={false} backgroundImage={null} onArtifact={textOnly}
             brandName="Mozaiks" assistantLabel="Mozaiks" composerLabel="Ask about this app"
             transcriptLabel="Private app conversation"
-            onSessionChange={id => { activeSession.current = id }}
+            mentions={mentions} inputBlocked={checking}
+            onSessionChange={id => {
+              activeSession.current = id
+              if (id && assigned.current !== id) {
+                const adoptDraft = !thread.id && !assigned.current
+                assigned.current = id
+                mentions?.onConversationChange?.({ conversationId: id, adoptDraft })
+              }
+            }}
             onLatestMessage={message => {
               if (!chatAction && !replyActions) return
               const reply = message?.sender === 'assistant' && !message.isStreaming
@@ -191,7 +240,7 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
                 && typeof message.content === 'string' && message.content.trim()
               setAnswer(reply ? message.content : '')
             }} />
-            : <FirstQuestion name={name} lifecycle={lifecycle} disabled={checking} onSend={message => setThread({ message })} />}
+            : <FirstQuestion key={draftKey} mentions={mentions} name={name} lifecycle={lifecycle} disabled={checking} onSend={message => setThread({ message })} />}
         </div>
         {answer && replyActions?.(answer)}
       </div>}

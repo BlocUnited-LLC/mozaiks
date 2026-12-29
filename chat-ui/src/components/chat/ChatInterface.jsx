@@ -1,5 +1,6 @@
 import { designPermissionsBreakdownMessage } from './inlineSurfaces';
 import React, { useEffect, useState, useRef, useCallback } from "react";
+import { useMentionComposer, withMentionRows } from '../../ui/components/MentionComposer.jsx';
 import ChatMessage from "./ChatMessage";
 import ChatStatusBar from "./ChatStatusBar";
 import { useNavigate, useParams } from "react-router-dom";
@@ -214,6 +215,8 @@ const ModernChatInterface = ({
   sendDisabled = false,
   composerLabel,
   composerValue,
+  mentions,
+  conversationId,
   rejectedDraft,
   onComposerChange,
   transcriptLabel,
@@ -269,7 +272,12 @@ const ModernChatInterface = ({
   // Composer focus helpers
   // ---------------------------------------------------------------------------
 
-  const isComposerDisabled = composerDisabled || buttonText === 'NEXT' || hasPendingHarnessDecision || Boolean(failedWorkflowRetry);
+  const locked = composerDisabled || buttonText === 'NEXT' || hasPendingHarnessDecision || Boolean(failedWorkflowRetry);
+  const picker = useMentionComposer({
+    mentions, conversationId, input: textareaRef, value: message, change: setMessage,
+    disabled: locked || modelSaving || sendDisabled || waitingForConnection || Boolean(onStartWorkflow),
+  });
+  const isComposerDisabled = locked || picker.pending;
 
   const focusComposer = useCallback(() => {
     if (!isComposerDisabled) {
@@ -408,7 +416,7 @@ const ModernChatInterface = ({
     }
 
     if (hasPendingHarnessDecision || waitingForConnection) return;
-    if (message.trim() === '') return;
+    if (message.trim() === '' || picker.intercept()) return;
 
     const newMessage = { "sender": "user", "content": message, "artifactContext": artifactContext || null };
     followingRef.current = true;
@@ -444,6 +452,7 @@ const ModernChatInterface = ({
   };
 
   const handleKeyDown = (event) => {
+    if (picker.onKeyDown(event)) return;
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       onSubmitClick(event);
@@ -479,7 +488,7 @@ const ModernChatInterface = ({
       window.cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [messages, scrollToBottom, transcriptLabel, readFinalAnswer]);
+  }, [messages, mentions?.messages, scrollToBottom, transcriptLabel, readFinalAnswer]);
 
   useEffect(() => {
     const chatContainer = chatContainerRef.current;
@@ -664,7 +673,7 @@ const ModernChatInterface = ({
   const messageStack = (
     <div className={messageStackClass} style={{ rowGap: 'var(--chat-bubble-stack-gap, 1rem)' }}>
       {/* Messages render below */}
-      {renderedMessages}
+      {withMentionRows(mentions, conversationId, messages, renderedMessages)}
       {showReopenedFailure && (
         <div className="message-container">
           <section className="workflow-failure-message" aria-label="Workflow failure">
@@ -1015,6 +1024,7 @@ const ModernChatInterface = ({
           {message !== rejectedDraft.text && <details><summary>View unsent message</summary>
             <p className="whitespace-pre-wrap break-words">{rejectedDraft.text}</p></details>}
         </aside>}
+        {picker.panel}
         <form
           onSubmit={onSubmitClick}
           className={modelPicker
@@ -1032,9 +1042,10 @@ const ModernChatInterface = ({
           <div className="relative flex min-w-0 flex-1 items-center">
             <textarea
               ref={textareaRef}
+              {...picker.inputProps}
               value={message}
               onChange={(e) => {
-                setMessage(e.target.value);
+                picker.onChange(e);
                 if (!hasUserInteracted) setHasUserInteracted(true);
                 // Auto-resize textarea
                 e.target.style.height = 'auto';
@@ -1064,6 +1075,7 @@ const ModernChatInterface = ({
           </div>
 
           <div className={modelPicker ? 'flex items-center gap-2 px-2 pb-2 pt-1 sm:px-3' : 'contents'}>
+            {picker.trigger}
             {onUploadFile && (
               <button
                 type="button"
@@ -1089,7 +1101,7 @@ const ModernChatInterface = ({
             <button
               type="submit"
               aria-label={onStartWorkflow ? 'Start' : buttonText === 'NEXT' ? 'Continue' : 'Send message'}
-              disabled={onStartWorkflow ? startWorkflowDisabled : !message.trim() || hasPendingHarnessDecision || composerDisabled || modelSaving || ((sendDisabled || waitingForConnection) && buttonText !== 'NEXT')}
+              disabled={onStartWorkflow ? startWorkflowDisabled : picker.pending || !message.trim() || hasPendingHarnessDecision || composerDisabled || modelSaving || ((sendDisabled || waitingForConnection) && buttonText !== 'NEXT')}
               className={`
                 px-2 py-1.5 rounded-md transition-all duration-300 min-w-[36px] sm:min-w-[40px] w-auto h-8 sm:h-9 oxanium font-bold text-[13px] flex items-center justify-center letter-spacing-wide border-2 flex-shrink-0
                 ${(onStartWorkflow ? startWorkflowDisabled : !message.trim())
