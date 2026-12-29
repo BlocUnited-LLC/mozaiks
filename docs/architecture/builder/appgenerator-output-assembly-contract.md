@@ -114,6 +114,15 @@ the assignment envelope retains the full plan. Revisions and recovery retain
 their original instructions. This projection never edits the approved plan,
 the inputs seen by hooks or the saved evidence.
 
+When the verified assignment owns only custom routes as its page outputs,
+AppSchemaAgent receives the public React component exports instead of the
+declarative section property catalog. The agent still controls the layout,
+interactions, semantic styling and complete JSX. Action and workflow inventories,
+record identity and version rules, entitlement checks and design inputs stay
+available. The full catalog remains available for declarative or mixed page
+tasks, workspace prompt overrides, failed assignment checks, corrections,
+recovery and revisions. A sibling declarative task keeps its own catalog.
+
 An initial ServiceAgent task for a generated module can inherit file metadata
 from its sole accepted module contract. The plan, dispatch inventory and dependency
 digest must agree. Each authored path needs one matching standard handler,
@@ -155,6 +164,24 @@ as materialization. An omitted optional fixture path stays available to its
 contract task unless another task explicitly owns it. Read admission requires
 exact bindings when the ordinary observer defaults cannot fit the action's
 declared inputs; it does not infer business prerequisites from action names.
+
+On the first reviewed dispatch of a generated persistent module, Factory can
+complete a missing or partial list fixture after resolving action permissions.
+The contract task must own the manifest and have the right to write the fixture.
+The collection must have a create action and a canonical paged list returning
+`items` and `total`. The list must have default access or be `public_readonly`,
+with no extra permissions, subscription gate, custom filters or setup.
+Only missing required `page`, `page_size` and `search` literals can be filled.
+Factory uses page one, the default table size and an empty search, preserving
+any compatible explicit page size. The declared query must admit these values.
+Authored queries with other filters or prerequisites still need exact bindings.
+
+Within that same task, a setup label such as `seed-task` can become `seed_task`
+together with exact references to that earlier step. Collisions, dangling
+references and forward references fail validation. Module and action names,
+response paths, record identities and permissions never come from these labels.
+The emitted fixture format and its strict loader are unchanged. Other owners,
+retained fixtures, pack recipes and revisions keep their original contracts.
 
 Canonical design, action and permission validation precedes this observational
 input proof. For list actions, the fixed default `{}` is checked by the same

@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal, NamedTuple, Self
 
 import yaml
 from jsonschema import Draft7Validator
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from mozaiksai.core.runtime.app.auth_contract import AppAuthContract
 from mozaiksai.core.runtime.composition.schema_validation import validate_json_schema
@@ -168,6 +168,104 @@ def parse_module_smoke_fixtures(payload: Any) -> ModuleSmokeFixtures:
     if size > MAX_FIXTURE_BYTES:
         raise ValueError("module smoke fixtures exceed the byte bound")
     return ModuleSmokeFixtures.model_validate(payload)
+
+
+def _generated_fixture_rows(payload: Any) -> list[ModuleSmokeFixture]:
+    """Bind local setup labels only when every reference has one exact earlier producer."""
+    if payload is None:
+        return []
+    try:
+        return parse_module_smoke_fixtures(payload).fixtures
+    except ValidationError as exc:
+        if not all(error["type"] == "string_pattern_mismatch" and error["loc"][-1] in {"id", "step_id"}
+                   for error in exc.errors()):
+            raise
+    document = deepcopy(payload)
+    for fixture in document["fixtures"]:
+        earlier: dict[str, str] = {}
+        for step in [*fixture["setup"], fixture]:
+            for param in step["params"]:
+                if param["source"] == "response":
+                    source = param.get("step_id")
+                    if source not in earlier:
+                        raise ValueError("smoke fixture response requires an exact earlier setup id")
+                    param["step_id"] = earlier[source]
+            if step is fixture:
+                continue
+            label = step["id"]
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*", label):
+                raise ValueError("smoke fixture setup id must be an identifier with optional internal hyphens")
+            canonical = label.replace("-", "_")
+            if canonical in earlier.values():
+                raise ValueError("smoke fixture setup ids collide after normalization")
+            earlier[label] = step["id"] = canonical
+    return parse_module_smoke_fixtures(document).fixtures
+
+
+def _first_page_inputs(
+    module: str, action: Mapping[str, Any], fixture: ModuleSmokeFixture,
+) -> list[SmokeFixtureParam]:
+    """Complete only a standard first-page request, never infer a filter or access grant."""
+    from .code_files import _materialize_schema_contract
+    from .page_data_bindings import _server_table_contract_error
+    from .page_plan_utils import DATA_TABLE_DEFAULT_PAGE_SIZE
+
+    if (fixture.roles or fixture.setup or action.get("permissions") != [] or action.get("entitlement_gate")
+            or action.get("api_surface") not in {None, "public_readonly"}):
+        return []
+    owner = f"{module}/{fixture.action}"
+    schema = _materialize_schema_contract(action["input_schema"], closed_request=True, where=f"{owner}.input_schema")
+    query = {"page": 1, "page_size": DATA_TABLE_DEFAULT_PAGE_SIZE, "search": ""}
+    required = set(schema.get("required") or [])
+    supplied = {param.field for param in fixture.params}
+    if (set(schema.get("properties") or {}) != query.keys() or not required - supplied
+            or not supplied <= query.keys()):
+        return []
+    for param in fixture.params:
+        if param.source != "literal" or param.value_json is None:
+            return []
+        query[param.field] = _literal(param.value_json)
+    size = query["page_size"]
+    if (type(size) is not int or not 1 <= size <= 100 or type(query["page"]) is not int
+            or query["page"] != 1 or query["search"] != ""):
+        return []
+    config = {"data_key": "items", "total_key": "total", "page_size": size}
+    output = _materialize_schema_contract(action["output_schema"], where=f"{owner}.output_schema")
+    contract = {"input_schema": schema, "output_schema": output}
+    if _server_table_contract_error(config, contract):
+        return []
+    request = {key: value for key, value in query.items() if key in required | supplied}
+    if validate_json_schema(request, schema) is not None:
+        return []
+    return [
+        SmokeFixtureParam(field=field, source="literal", value_json=json.dumps(value))
+        for field, value in request.items() if field not in supplied
+    ]
+
+
+def complete_generated_fixtures(
+    bundle: dict[str, Any], collections: list[dict[str, Any]], gates: Mapping[str, str],
+) -> None:
+    """Complete the detached initial module candidate before version binding and strict admission."""
+    fixtures = _generated_fixture_rows(bundle.get("fixtures_yaml"))
+    targets = {fixture.action: fixture for fixture in fixtures}
+    actions = {action["id"]: action for action in bundle["module_yaml"]["actions"]}
+    for collection in collections:
+        name = canonical_read_action_id(collection["name"], "list")
+        create = canonical_write_action_id(collection["entity"], "create")
+        if name in gates or name not in actions or create not in actions:
+            continue
+        fixture = targets.get(name) or ModuleSmokeFixture(action=name, roles=[], setup=[], params=[])
+        extra = _first_page_inputs(bundle["module_id"], actions[name], fixture)
+        if extra:
+            fixture.params.extend(extra)
+            if name not in targets:
+                fixtures.append(fixture)
+    if fixtures:
+        bundle["fixtures_yaml"] = {
+            "schema_version": SCHEMA_VERSION,
+            "fixtures": [fixture.model_dump(mode="json", exclude_unset=True) for fixture in fixtures],
+        }
 
 
 def bind_record_versions(
