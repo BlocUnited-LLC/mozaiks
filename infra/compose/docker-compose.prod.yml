@@ -108,6 +108,11 @@ services:
   # mozaiksai Runtime - Workflow execution engine
   # ---------------------------------------------------------------------------
   runtime:
+    # Build this image from one commit before `up`, as docs/guides/self-hosting.md
+    # shows (`git archive <commit> | docker build ... -`), so it records exactly
+    # the commit it contains. A `--build` from this file sends the working tree
+    # and records no commit, so Studio refuses app downloads by name
+    # (RUNTIME_REVISION_UNKNOWN) instead of naming a commit it may not contain.
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile
@@ -132,7 +137,12 @@ services:
       AG2_RUNTIME_LOGGING: "sqlite"
       LOGS_BASE_DIR: /app/logs
       DOCKERIZED: "true"
-      MOZAIKS_WORKFLOWS_PATH: /app/factory_app/workflows
+      # Studio runs the Factory and workflows baked into the image at that
+      # revision; a workflow change needs an image rebuild. Empty values keep a
+      # host path for local Studio in the --env-file from reaching the
+      # container, where it would name a folder that does not exist.
+      MOZAIKS_WORKFLOWS_PATH: ""
+      MOZAIKS_FACTORY_APP_PATH: ""
       # Multi-tenant settings (override in .env for production)
       # DEFAULT_APP_ID: "your-app-id"
     depends_on:
@@ -143,8 +153,6 @@ services:
     volumes:
       # Persist logs outside container
       - ../../logs:/app/logs
-      # Mount factory-owned workflow packs (read-only in production)
-      - ../../factory_app/workflows:/app/factory_app/workflows:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]

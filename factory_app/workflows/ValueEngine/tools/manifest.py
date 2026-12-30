@@ -4,6 +4,7 @@ import logging
 from collections.abc import MutableMapping
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
+from unicodedata import normalize
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, StrictBool, StrictStr, ValidationError, model_validator
@@ -12,11 +13,36 @@ logger = logging.getLogger(__name__)
 
 from factory_app.app.modules.app_registry.backend.policy import is_generic_app_name
 from factory_app.app.modules.app_registry.backend.service import AppRegistryService
+from factory_app.workflows._shared.benchmarks import BenchmarkSpec
 from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows.ValueEngine.tools.opportunity_review import (
+    ground_app_basis,
+    validated_market_evidence,
+    validated_opportunity,
+)
+from factory_app.workflows.ValueEngine.validation import validate_plan
 from mozaiksai.core.artifacts import persist_summary_artifact
 from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.ui_tools import use_ui_tool
+
+
+def validate_comparison(comparison: Any) -> dict[str, Any]:
+    """Require a complete comparison without inferring that its claims are true."""
+    statements = ("current_approach", "limitation", "proposed_difference", "outcome_measure")
+    if (not isinstance(comparison, dict) or set(comparison) != {*statements, "basis"}
+            or comparison["basis"] not in ("hypothesis", "owner_report", "app_context")):
+        raise ValueError("A comparison needs four statements and their basis")
+    seen = set()
+    for key in statements:
+        value = comparison[key]
+        if not isinstance(value, str):
+            raise ValueError("Each comparison statement must be text")
+        text = " ".join(normalize("NFKC", value).casefold().split()).rstrip(".!?")
+        if not text or text in seen:
+            raise ValueError("Use four distinct, nonempty comparison statements")
+        seen.add(text)
+    return comparison
 
 
 class ConceptReviewResponse(BaseModel):
@@ -24,12 +50,15 @@ class ConceptReviewResponse(BaseModel):
     approved: StrictBool
     review_id: StrictStr
     rationale: StrictStr = Field(default="", max_length=4000)
+    benchmark: BenchmarkSpec | None = None
 
     @model_validator(mode="after")
     def validate_feedback(self) -> "ConceptReviewResponse":
         self.rationale = self.rationale.strip()
         if self.action == "request_changes" and not self.rationale:
             raise ValueError("Requested changes require feedback")
+        if self.benchmark is not None and self.action != "approve":
+            raise ValueError("Only an approval can set a benchmark")
         return self
 
 
@@ -93,6 +122,11 @@ def _concept_record_to_manifest(doc: dict[str, Any], app_id: str) -> dict[str, A
         "app_id": str(app_id),
         "app_name": app_name,
         "concept_overview": concept_overview,
+        "comparison": blueprint.get("comparison"),
+        "opportunity_review": blueprint.get("opportunity_review"),
+        "market_evidence": blueprint.get("market_evidence"),
+        **({"benchmark": blueprint["benchmark"]} if "benchmark" in blueprint else {}),
+        "validation_plan": blueprint.get("validation_plan"),
         "api_endpoints": api_endpoints,
         "capability_pack_hints": list(doc.get("capability_pack_hints") or blueprint.get("capability_pack_hints") or []),
         "surface_candidate_hints": list(doc.get("surface_candidate_hints") or blueprint.get("surface_candidate_hints") or []),
@@ -128,7 +162,7 @@ async def save_value_manifest(
         build_mode = "revision" if binding.phase == "refinement" else "genesis"
         # Structured output from GapAnalysisAgent
         structured_output = detach(context_variables.get("structured_output"))
-    if not isinstance(structured_output, dict) or not structured_output:
+    if context_variables is None or not isinstance(structured_output, dict) or not structured_output:
         return {"success": False, "outcome": "blocked", "error": "ConceptBlueprint structured output is required"}
     if not all(isinstance(value, str) and value.strip() for value in (app_id, execution_app_id, chat_id, user_id)):
         return {"success": False, "outcome": "blocked", "error": "App, chat, and user identities are required for review"}
@@ -142,6 +176,45 @@ async def save_value_manifest(
             "error": "ConceptBlueprint.app_name must be a specific product name before the app registry can be named.",
         }
     value_proposition = structured_output.get("value_proposition", "")
+    if "benchmark" in structured_output:
+        return {"success": False, "outcome": "blocked", "error": "Only the owner can approve a benchmark"}
+    # The proposal cannot invent a prior review. Older sessions can still
+    # finish their original approval without a new research turn.
+    opportunity = context_variables.get("opportunity_review")
+    if "opportunity_review" in structured_output or (
+        context_variables.get("opportunity_outcome") == "ready" and opportunity is None
+    ):
+        return {"success": False, "outcome": "blocked", "error": "The original opportunity review is unavailable"}
+    if opportunity is not None:
+        try:
+            opportunity = validated_opportunity(opportunity)
+        except ValueError:
+            return {"success": False, "outcome": "blocked", "error": "Invalid opportunity review"}
+        structured_output["opportunity_review"] = opportunity
+    evidence = context_variables.get("market_evidence")
+    if "market_evidence" in structured_output or (
+        evidence is not None and (opportunity is None or context_variables.get("opportunity_outcome") != "ready")
+    ):
+        return {"success": False, "outcome": "blocked", "error": "Market evidence requires the original comparison"}
+    if evidence is not None:
+        try:
+            evidence = validated_market_evidence(evidence)
+        except ValueError:
+            return {"success": False, "outcome": "blocked", "error": "Invalid market evidence"}
+        structured_output["market_evidence"] = evidence
+    comparison = None
+    if "comparison" in structured_output:
+        try:
+            comparison = validate_comparison(structured_output["comparison"])
+            ground_app_basis(context_variables, comparison)
+        except ValueError as exc:
+            return {"success": False, "outcome": "blocked", "error": str(exc)}
+    validation_plan = structured_output.get("validation_plan")
+    if "validation_plan" in structured_output:
+        try:
+            validate_plan(validation_plan)
+        except ValueError:
+            return {"success": False, "outcome": "blocked", "error": "The concept test plan is incomplete"}
     concept_overview = structured_output.get("concept_overview", "")
     target_user = structured_output.get("target_user", "")
     target_users = structured_output.get("target_users", [])
@@ -164,9 +237,15 @@ async def save_value_manifest(
     # Build manifest for persistence
     manifest = {
         "manifest_id": manifest_id,
+        "build_id": binding.build_id,
+        "build_registry_id": binding.build_registry_id,
         "app_id": str(app_id),
         "app_name": app_name,
         "value_proposition": value_proposition,
+        "comparison": comparison,
+        "opportunity_review": opportunity,
+        "market_evidence": evidence,
+        "validation_plan": validation_plan,
         "concept_overview": concept_overview,
         "target_user": target_user,
         "target_users": target_users,
@@ -202,7 +281,7 @@ async def save_value_manifest(
     store = BuilderArtifactStore()
     try:
         await store.save_concept(app_id=str(app_id), concept_record=concept_record, created_at=now.isoformat())
-        await persist_summary_artifact(
+        draft = await persist_summary_artifact(
             app_id=str(app_id),
             artifact_kind="concept",
             artifact_key="concept",
@@ -220,11 +299,19 @@ async def save_value_manifest(
     ui_payload = {
         "title": f"Concept Blueprint: {app_name}",
         "app_id": str(app_id),
+        "build_registry_id": binding.build_registry_id,
+        "chat_id": str(chat_id),
+        "artifact_version_id": draft.id,
         "review_id": review_id,
         "concept_overview": concept_overview,
         "blueprint": {
             "app_name": app_name,
             "value_proposition": value_proposition,
+            "comparison": comparison,
+            "opportunity_review": opportunity,
+            "market_evidence": evidence,
+            "validation_plan": validation_plan,
+            "core_jobs": core_jobs,
             "target_user": target_user,
             "target_users": target_users,
             "mvp_scope": {
@@ -257,14 +344,16 @@ async def save_value_manifest(
         if response.review_id != review_id or response.approved is not (response.action == "approve"):
             return {"success": False, "outcome": "blocked", "error": "Concept review does not match this draft"}
         outcome = {"approve": "approved", "request_changes": "changes_requested", "cancel": "cancelled"}[response.action]
+        benchmark = response.benchmark.model_dump(mode="json", exclude_none=True) if response.benchmark else None
         if not await store.finish_concept_review(
             app_id=str(app_id), review_id=review_id, status=outcome,
-            reviewed_by=str(user_id), feedback=response.rationale,
+            reviewed_by=str(user_id), feedback=response.rationale, benchmark=benchmark,
         ):
             return {"success": False, "outcome": "blocked", "error": "Concept draft is no longer awaiting this review"}
         reviewed_manifest = {
             **manifest, "status": outcome, "review_feedback": response.rationale,
             "approved_scope": core_features if outcome == "approved" else [],
+            **({"benchmark": benchmark} if benchmark else {}),
         }
         await persist_summary_artifact(
             app_id=str(app_id), artifact_kind="concept", artifact_key="concept", summary_payload=reviewed_manifest,

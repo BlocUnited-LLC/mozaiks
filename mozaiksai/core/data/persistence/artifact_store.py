@@ -17,6 +17,11 @@ from .persistence_manager import AG2PersistenceManager
 IndexSpec = tuple[Sequence[tuple[str, int]], dict[str, Any]]
 
 
+def concept_build_input(concept: dict[str, Any]) -> dict[str, Any]:
+    """Keep external reference text and evaluation fixtures out of generation prompts."""
+    return {key: value for key, value in concept.items() if key not in {"market_evidence", "benchmark"}}
+
+
 class BuilderArtifactStore:
     """Artifact-centric persistence wrapper for factory_app and related runtime flows."""
 
@@ -59,9 +64,18 @@ class BuilderArtifactStore:
             [((("app_id", 1),), {"unique": True, "name": "concept_app"})],
         )
         coll = await self._collection(BuilderCollections.CONCEPTS)
+        fields = dict(concept_record)
+        # A replacement proposal always needs its own explicit benchmark approval.
+        fields["benchmark"] = None
+        blueprint = fields.get("Blueprint")
+        if isinstance(blueprint, dict):
+            # Factory data references read Blueprint directly. Store the selected
+            # report beside it, replacing both atomically even on a fresh draft.
+            fields["Blueprint"] = concept_build_input(blueprint)
+            fields["market_evidence"] = blueprint.get("market_evidence")
         await coll.update_one(
             {"app_id": str(app_id)},
-            {"$set": dict(concept_record), "$setOnInsert": {"created_at": created_at or datetime.now(UTC).isoformat()}},
+            {"$set": fields, "$setOnInsert": {"created_at": created_at or datetime.now(UTC).isoformat()}},
             upsert=True,
         )
 
@@ -71,23 +85,78 @@ class BuilderArtifactStore:
         if not isinstance(doc, dict):
             return None
         doc.pop("_id", None)
+        evidence = doc.pop("market_evidence", None)
+        if evidence is not None:
+            doc["Blueprint"] = {**doc["Blueprint"], "market_evidence": evidence}
+        benchmark = doc.pop("benchmark", None)
+        if benchmark is not None and doc.get("status") == "approved":
+            doc["Blueprint"] = {**doc["Blueprint"], "benchmark": benchmark}
         return doc
 
     async def finish_concept_review(
         self, *, app_id: str, review_id: str, status: str, reviewed_by: str, feedback: str,
+        benchmark: dict[str, Any] | None = None,
     ) -> bool:
         """Only the current pending concept proposal can receive this review."""
         if status not in {"approved", "changes_requested", "cancelled"}:
             raise ValueError("Invalid concept review status")
+        if benchmark is not None and status != "approved":
+            raise ValueError("A benchmark requires an approved concept")
         if not all(isinstance(value, str) and value.strip() for value in (app_id, review_id, reviewed_by)):
             raise ValueError("App, review, and reviewer identities are required")
         coll = await self._collection(BuilderCollections.CONCEPTS)
         result = await coll.update_one(
             {"app_id": app_id, "review_id": review_id, "review_owner_user_id": reviewed_by, "status": "draft"},
-            {"$set": {"status": status, "review_feedback": feedback, "reviewed_by": reviewed_by,
+            {"$set": {"status": status, "benchmark": benchmark, "review_feedback": feedback, "reviewed_by": reviewed_by,
                       "reviewed_at": datetime.now(UTC).isoformat()}},
         )
         return bool(result.matched_count == 1)
+
+    async def concept_peer_invites(self):
+        """Short-lived invitations are private and never part of the owner's evidence projection."""
+        return await self._collection(BuilderCollections.CONCEPT_PEER_INVITES)
+
+    async def list_concept_observations(self, *, scope: dict[str, str]) -> list[dict[str, Any]]:
+        """Keep owner evidence separate from concept snapshots and generation inputs."""
+        coll = await self._collection(BuilderCollections.CONCEPT_OBSERVATIONS)
+        projection = {"_id": 0, "id": 1, "observation": 1, "assessment": 1, "recorded_at": 1, "benchmark_result": 1,
+                      "artifact_version_id": 1, "kind": 1, "question": 1}
+        cursor = coll.find(scope, projection).sort([("recorded_at", 1), ("_id", 1)])
+        rows: list[dict[str, Any]] = await cursor.to_list(length=None)
+        return rows
+
+    async def record_concept_observation(
+        self, *, scope: dict[str, str], observation_id: str, observation: str, artifact_version_id: str,
+        assessment: str | None = None, kind: str | None = None, question: str | None = None,
+        benchmark_result: dict[str, Any] | None = None,
+    ) -> bool:
+        """Reserve a per-review idempotency key. A retry cannot change its content or origin."""
+        from pymongo.errors import DuplicateKeyError
+
+        coll = await self._collection(BuilderCollections.CONCEPT_OBSERVATIONS)
+        await coll.create_index([("app_id", 1), ("review_id", 1)], name="concept_review_observations")
+        key = {"_id": f"{scope['review_id']}:{observation_id}"}
+        row: dict[str, Any] = {
+            **scope, "id": observation_id, "artifact_version_id": artifact_version_id, "observation": observation,
+        }
+        if kind is not None or question is not None:
+            if (kind != "peer_reply" or not question or not question.strip()
+                    or assessment is not None or benchmark_result is not None):
+                raise ValueError("Peer replies require a question and cannot assess a concept.")
+            row.update(kind=kind, question=question)
+        if assessment is not None:
+            row["assessment"] = assessment
+        if benchmark_result is not None:
+            row["benchmark_result"] = benchmark_result
+        try:
+            await coll.update_one(key, {"$setOnInsert": {**row, "recorded_at": datetime.now(UTC).isoformat()}}, upsert=True)
+        except DuplicateKeyError:
+            # A concurrent identical upsert can win between match and insert.
+            pass
+        # A retry omitting an earlier assessment or measurement must still conflict.
+        return await coll.find_one({
+            **key, **row, "assessment": assessment, "kind": kind, "benchmark_result": benchmark_result,
+        }, {"_id": 1}) is not None
 
     async def ensure_design_doc_indexes(self) -> None:
         await self._ensure_indexes(
@@ -274,12 +343,25 @@ class BuilderArtifactStore:
                     "app_url": app_url,
                     "identity": identity,
                     "theme_config": theme_config,
+                    "artifact_version_id": None,
                     "updated_at": now,
                 },
                 "$setOnInsert": {"created_at": now},
             },
             upsert=True,
         )
+
+    async def pin_theme_capture_asset(
+        self, *, app_id: str, chat_id: str, theme_config: dict[str, Any], artifact_version_id: str,
+    ) -> None:
+        """Pin background bytes only while this exact capture still owns the projection."""
+        coll = await self._collection(BuilderCollections.THEME_CAPTURES)
+        result = await coll.update_one(
+            {"app_id": str(app_id), "chat_id": str(chat_id), "theme_config": theme_config},
+            {"$set": {"artifact_version_id": artifact_version_id}},
+        )
+        if result.matched_count != 1:
+            raise ValueError("The theme capture changed before its background was pinned")
 
     async def record_workflow_export(
         self,
@@ -369,5 +451,5 @@ class BuilderArtifactStore:
         return doc
 
 
-__all__ = ["BuilderArtifactStore"]
+__all__ = ["BuilderArtifactStore", "concept_build_input"]
 

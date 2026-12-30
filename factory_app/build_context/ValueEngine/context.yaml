@@ -1,0 +1,30 @@
+context_id: ValueEngine
+applies_to_workflows: [ValueEngine, AppGenerator]
+assets:
+  - path: owner_journey.yaml
+    kind: catalog
+    projections:
+      - id: value_engine_intake
+        records: intake
+        recipients: [ValueInterviewAgent]
+        render: summary
+        marker: VALUE_ENGINE_INTAKE
+        heading: Value Engine intake
+      - id: value_engine_market
+        records: market
+        recipients: [ResearchAgent]
+        render: summary
+        marker: VALUE_ENGINE_MARKET
+        heading: Value Engine market comparison
+      - id: value_engine_validation
+        records: validation
+        recipients: [GapAnalysisAgent]
+        render: summary
+        marker: VALUE_ENGINE_VALIDATION
+        heading: Value Engine validation
+      - id: value_engine_refinement
+        records: refinement
+        recipients: [AppPlanAgent]
+        render: summary
+        marker: VALUE_ENGINE_REFINEMENT
+        heading: Approved Value Engine changes

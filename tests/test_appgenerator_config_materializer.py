@@ -46,6 +46,7 @@ def test_materializes_integrations_and_targets_without_secret_values() -> None:
                             {
                                 "service": "mozaikspay",
                                 "provider": "mozaikspay",
+                                "category": "payments",
                                 "display_name": "MozaiksPay",
                                 "kind": "managed_capability",
                                 "purpose": "Use hosted billing.",
@@ -204,6 +205,47 @@ def _persisted_v1_subscription_contract(cfg: dict) -> dict:
         ],
         "workflow_contract_updates": [],
     }
+
+
+def test_materialized_integrations_carry_the_declared_category() -> None:
+    """The declared purpose reaches config/integrations.yaml from every need source; bundle validation reads it."""
+    context = _Context(
+        {
+            "app_build_plan": {
+                "capability_packs": [
+                    {
+                        "capability_pack_id": "mozaikspay",
+                        "required_integrations": [
+                            {"service": "mozaikspay", "provider": "mozaiks_pay", "category": "payments"}
+                        ],
+                    }
+                ],
+                "build_tasks": [
+                    {
+                        "task_id": "notify",
+                        "integration_needs": [
+                            {"service": "payment_reminders", "provider": "sendgrid", "category": "email"},
+                            {"service": "maps_provider", "provider": "mapbox", "category": "maps"},
+                        ],
+                    }
+                ],
+                "external_integrations": [{"name": "Analytics", "service": "analytics_provider", "kind": "analytics"}],
+            }
+        }
+    )
+
+    files = {
+        item["filename"]: item["content"]
+        for item in materialize_app_config_contracts(
+            app_id="demo-app", app_build_plan=context.get("app_build_plan"), context_variables=context
+        )
+    }
+    requirements = {row["service"]: row for row in yaml.safe_load(files["config/integrations.yaml"])["requirements"]}
+
+    assert requirements["mozaikspay"]["category"] == "payments"
+    assert requirements["payment_reminders"]["category"] == "email"
+    assert requirements["analytics_provider"]["category"] == "analytics"
+    assert requirements["maps_provider"]["category"] == "maps"
 
 
 def test_materialize_subscriptions_yaml_returns_none_for_non_saas() -> None:
@@ -476,3 +518,63 @@ def test_materialize_app_config_contracts_omits_subscriptions_for_non_saas() -> 
 
     assert "config/subscriptions.yaml" not in files
     assert set(files) == {"config/integrations.yaml", "config/targets.json"}
+
+
+def _recording_context() -> ContextVariablesBridge:
+    return ContextVariablesBridge({"integration_needs": []})
+
+
+def test_recording_refuses_an_omitted_category_with_a_repairable_error() -> None:
+    import asyncio
+
+    from mozaiksai.core.workflow.generator_support.connector_request import record_integration_need
+
+    context = _recording_context()
+    result = asyncio.run(
+        record_integration_need(service="acme_checkout", purpose="Take checkout payments", context_variables=context)
+    )
+
+    assert result["status"] == "rejected"
+    assert result["error_code"] == "INTEGRATION_CATEGORY_REQUIRED"
+    assert "integration 'acme_checkout' has no category" in result["error"]
+    assert "payments" in result["allowed_categories"]
+    assert not context.get("integration_needs")
+
+
+def test_recording_tool_refuses_an_invalid_category() -> None:
+    import asyncio
+
+    from factory_app.workflows.AppGenerator.tools.integration_readiness import (
+        record_integration_need,
+    )
+
+    context = _recording_context()
+    result = asyncio.run(
+        record_integration_need(
+            "acme_checkout", "payment", purpose="Take checkout payments", context_variables=context,
+        )
+    )
+
+    assert result["status"] == "rejected"
+    assert "integration 'acme_checkout' has invalid category 'payment'" in result["error"]
+    assert "Declare category as one of: analytics, auth, cache" in result["error"]
+    assert not context.get("integration_needs")
+
+    recorded = asyncio.run(record_integration_need("acme_mail", "email", context_variables=context))
+    assert recorded["status"] == "recorded"
+    assert [need["category"] for need in recorded["integration_needs"]] == ["email"]
+
+
+@pytest.mark.parametrize("category", [None, "payment"])
+def test_materialization_refuses_a_missing_or_invalid_category(category) -> None:
+    from mozaiksai.core.workflow.generator_support.connector_setup import IntegrationCategoryError
+
+    need = {"service": "acme_checkout", "purpose": "Take checkout payments"}
+    if category is not None:
+        need["category"] = category
+    context = _Context({"app_build_plan": {"build_tasks": [{"task_id": "pay", "integration_needs": [need]}]}})
+
+    with pytest.raises(IntegrationCategoryError, match="INTEGRATION_CATEGORY_REQUIRED: integration 'acme_checkout'"):
+        materialize_app_config_contracts(
+            app_id="demo-app", app_build_plan=context.get("app_build_plan"), context_variables=context
+        )

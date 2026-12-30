@@ -6,7 +6,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -177,6 +177,16 @@ class TaskBatchSource(BaseModel):
         return text
 
 
+class TaskResponseIdentity(BaseModel):
+    """A response field that must equal a scalar on the assigned task."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_field: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
+    response_field: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
+    optional: bool = Field(default=False, strict=True)
+
+
 class TaskBatchWorker(BaseModel):
     """How a task item maps to an AG2 worker call."""
 
@@ -186,6 +196,29 @@ class TaskBatchWorker(BaseModel):
     agent_field: str = "initial_agent"
     prompt_field: str = "initial_message"
     context_fields: list[str] = Field(default_factory=list)
+    response_identity: list[TaskResponseIdentity] = Field(default_factory=list)
+
+    @field_validator("response_identity")
+    @classmethod
+    def _unique_response_fields(cls, bindings: list[TaskResponseIdentity]) -> list[TaskResponseIdentity]:
+        if len({binding.response_field for binding in bindings}) != len(bindings):
+            raise ValueError("response_identity must target distinct response fields")
+        return bindings
+
+    def identity_fields(self, task: dict[str, Any]) -> dict[str, str]:
+        """Resolve response fields to their validated task keys before dispatch."""
+        fields = {}
+        for binding in self.response_identity:
+            key = binding.task_field
+            if binding.optional and key not in task:
+                continue
+            value = task.get(key)
+            if type(value) not in (str, int) or (isinstance(value, str) and not value.strip()):
+                raise ValueError(f"response_identity requires a nonempty string or integer task field {key!r}")
+            fields[binding.response_field] = key
+        if self.response_identity and not fields:
+            raise ValueError("response_identity must match at least one task field")
+        return fields
 
     @field_validator("agent_field", "prompt_field")
     @classmethod
@@ -685,9 +718,13 @@ def _batch_input_fingerprint(
             path = workflow_path / name
             if path.exists():
                 contracts[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    # Keep the fingerprint of batches with no additional identity contract stable.
+    batch_evidence = batch.model_dump(mode="json")
+    if not batch.worker.response_identity:
+        batch_evidence["worker"].pop("response_identity")
     return task_evidence_digest({
         "workflow": workflow_name, "chat_id": chat_id, "app_id": app_id, "parent_channel_id": parent_channel_id,
-        "batch": batch.model_dump(mode="json"), "tasks": task_items, "contracts": contracts,
+        "batch": batch_evidence, "tasks": task_items, "contracts": contracts,
         "inputs": {key: context_variables.get(key) for key in batch.recovery.input_keys} if batch.recovery else {},
     })
 
@@ -717,24 +754,12 @@ def _restore_batch_for_recovery(
     tasks = {str(item["task_id"]): item for item in task_items}
     if set(completed_ids) & set(failed) or set(completed_ids) | set(failed) != set(tasks):
         raise ValueError("original execution evidence does not cover the complete task inventory")
-    completed = {}
     for task_id, record in failed.items():
         if task_id not in tasks or record.get("worker_agent") != str(tasks[task_id].get(batch.worker.agent_field) or ""):
             raise ValueError(f"original failed task ownership is invalid for {task_id}")
         if record.get("failure_kind") == "dependency_blocked" and record.get("attempts") != 0:
             raise ValueError(f"blocked task {task_id} has inconsistent execution evidence")
-    for task_id in completed_ids:
-        output = previous.get(task_id)
-        if not isinstance(output, dict) or (meta.get("accepted_output_digests") or {}).get(task_id) != task_evidence_digest(output):
-            raise ValueError(f"accepted output evidence is missing or changed for {task_id}")
-        if output.get("_task_id") != task_id:
-            raise ValueError(f"accepted output identity is invalid for {task_id}")
-        _reject_task_output_identity_drift(tasks[task_id], output)
-        _validate_task_output_ownership(batch, tasks[task_id], output)
-        _validate_exclusive_task_paths(tasks[task_id], output, task_items)
-        if any(dep not in completed_ids for dep in _task_dependencies(tasks[task_id], batch.execution.dependency_field)):
-            raise ValueError(f"accepted task {task_id} has an unaccepted prerequisite")
-        completed[task_id] = copy.deepcopy(output)
+    completed = _verified_task_outputs(batch, task_items, previous)
     roots = set(request.root_task_ids)
     if len(roots) != len(request.root_task_ids):
         raise ValueError("duplicate recovery roots")
@@ -766,6 +791,157 @@ def _restore_batch_for_recovery(
             break
         resumed = expanded
     return completed, failed, meta, resumed
+
+
+def _verified_task_outputs(
+    batch: TaskBatchSpec, task_items: list[dict[str, Any]], previous: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    meta = previous["_meta"]
+    completed_ids = meta.get("completed_tasks") or []
+    tasks = {item["task_id"]: item for item in task_items}
+    completed = {}
+    for task_id in completed_ids:
+        output = previous.get(task_id)
+        if not isinstance(output, dict) or (meta.get("accepted_output_digests") or {}).get(task_id) != task_evidence_digest(output):
+            raise ValueError(f"accepted output evidence is missing or changed for {task_id}")
+        if output.get("_task_id") != task_id:
+            raise ValueError(f"accepted output identity is invalid for {task_id}")
+        _reject_task_output_identity_drift(tasks[task_id], output)
+        _validate_task_output_ownership(batch, tasks[task_id], output)
+        _validate_exclusive_task_paths(tasks[task_id], output, task_items)
+        if any(dep not in completed_ids for dep in _task_dependencies(tasks[task_id], batch.execution.dependency_field)):
+            raise ValueError(f"accepted task {task_id} has an unaccepted prerequisite")
+        completed[task_id] = copy.deepcopy(output)
+    return completed
+
+
+def _check_offline_failures(
+    batch: TaskBatchSpec, tasks: dict[str, dict[str, Any]], previous: dict[str, Any],
+    missing: set[str],
+) -> None:
+    """Only terminal execution failures are eligible. Never resubmit a provider request."""
+    meta = previous["_meta"]
+    failed = previous.get("_failed")
+    if (
+        not isinstance(failed, dict) or set(failed) != missing
+        or sorted(meta["failed_tasks"]) != sorted(missing)
+        or meta["pending_tasks"] != [] or meta["in_flight"] != {}
+        or meta["failure_history"] != {key: [record] for key, record in failed.items()}
+    ):
+        raise ValueError("expected exactly the original failed tasks with no outstanding work")
+    for key, record in failed.items():
+        evidence = TaskBatchFailure.model_validate(record, strict=True)
+        if (
+            evidence.task_id != key or evidence.worker_agent != tasks[key][batch.worker.agent_field]
+            or evidence.failure_kind != "execution_failed" or evidence.recoverable or not evidence.error
+            or evidence.rejected_output is not None or evidence.blocked_by
+            or evidence.attempts != meta["task_attempts"][key]
+            or evidence.attempts != batch.execution.retry_limit + 1
+        ):
+            raise ValueError(f"task {key} is not an exhausted execution failure")
+
+
+async def complete_offline_tasks(
+    *, workflow_name: str, batch: TaskBatchSpec, context: dict[str, Any],
+    chat_id: str, app_id: str, user_id: str, channel_id: str,
+    submissions: dict[str, dict[str, Any]], policy: ContextAuthorityPolicy,
+    checkpoint_timestamp: str | None = None,
+) -> dict[str, Any]:
+    """Admit all missing outputs locally, without dispatching workers or changing attempt counts."""
+    previous = context[batch.result.context_key]
+    meta = copy.deepcopy(previous["_meta"])
+    tasks = _normalize_task_items(resolve_path_value(context, batch.source.path))
+    by_id = {item["task_id"]: item for item in tasks}
+    completed_ids = meta["completed_tasks"]
+    attempts = meta["task_attempts"]
+    missing = set(by_id) - set(completed_ids)
+    partial = meta.get("status") == "partial"
+    if (
+        not batch.recovery or not channel_id or not missing or set(submissions) != missing
+        or not batch.result.require_owned_paths or len(by_id) != len(tasks)
+        or meta.get("evidence_version") != 1 or meta.get("batch_id") != batch.id
+        or meta.get("parent_channel_id") != channel_id or meta.get("result_context_key") != batch.result.context_key
+        or context.get(batch.result.status_key) != meta.get("status") or meta.get("status") not in {"running", "partial"}
+        or meta.get("task_count") != len(tasks) or (partial and not completed_ids)
+        or sorted(completed_ids) != sorted(set(by_id) - missing)
+        or set(previous) != set(completed_ids) | ({"_meta", "_failed"} if partial else {"_meta"})
+        or set(meta["accepted_output_digests"]) != set(completed_ids)
+        or meta.get("recovery_request_ids") != [] or meta.get("recovery_attempted_tasks") != []
+        or "operator_resolution" in meta or set(attempts) != set(by_id)
+        or any(type(n) is not int or not 1 <= n <= batch.execution.retry_limit + 1 for n in attempts.values())
+    ):
+        raise ValueError("offline submissions must match the original outstanding task inventory")
+    if partial:
+        _check_offline_failures(batch, by_id, previous, missing)
+    else:
+        interrupted = next(iter(missing))
+        if (
+            len(missing) != 1 or meta.get("failed_tasks") != [] or meta.get("failure_history") != {}
+            or meta.get("pending_tasks") != [interrupted] or attempts[interrupted] != 1
+            or meta.get("in_flight") != {interrupted: {"attempt": 1, "request_id": None}}
+            or type(meta["in_flight"][interrupted]["attempt"]) is not int
+        ):
+            raise ValueError("expected one interrupted final task and an otherwise accepted batch")
+    if (
+        meta["task_inventory_digest"] != task_inventory_digest(tasks)
+        or meta["input_digests"] != {k: task_evidence_digest(context.get(k)) for k in batch.recovery.input_keys}
+        or meta["input_fingerprint"] != _batch_input_fingerprint(
+            workflow_name=workflow_name, batch=batch, context_variables=context, task_items=tasks,
+            chat_id=chat_id, app_id=app_id, parent_channel_id=channel_id,
+        )
+    ):
+        raise ValueError("interrupted task inventory, contract or input changed")
+    _validate_batch_owned_paths(batch, tasks)
+    completed = _verified_task_outputs(batch, tasks, previous)
+    from .outputs.runtime_validation import validate_agent_structured_output
+
+    replacements = {}
+    for task_id, task in by_id.items():
+        if task_id not in missing:
+            continue
+        if not set(_task_dependencies(task, batch.execution.dependency_field)) <= set(completed):
+            raise ValueError("missing accepted prerequisite")
+        agent_name = task[batch.worker.agent_field]
+        validation = validate_agent_structured_output(
+            agent_name=agent_name, reply=submissions[task_id],
+            structured_registry=_structured_registry_for_agent(workflow_name, agent_name),
+        )
+        if validation is None or not validation.validation_passed or validation.structured_data is None:
+            raise ValueError(f"replacement for {task_id} must satisfy the assigned worker's structured output")
+        # Do not change the original input fingerprint. If no build time was
+        # seeded, anchor only the missing page's provenance to its saved packet.
+        page = task.get("task_type") == "page_bundle"
+        admission = context
+        if page and context.get("build_timestamp") is None:
+            if not checkpoint_timestamp:
+                raise ValueError("page recovery needs a stable checkpoint timestamp")
+            admission = {**context, "build_timestamp": checkpoint_timestamp}
+        replacements[task_id] = await _run_one_task(
+            workflow_name=workflow_name, batch=batch, task=task, all_task_items=tasks,
+            base_context=admission, completed_task_outputs=completed, current_batch_outputs=previous,
+            agents={}, chat_id=chat_id, app_id=app_id, user_id=user_id, semaphore=asyncio.Semaphore(1),
+            fresh_agents_per_task=False, agents_factory=None, context_authority_policy=policy,
+            operator_output=validation.structured_data,
+        )
+        if page:
+            replacements[task_id]["_ag2_task_lifecycle"]["build_timestamp"] = admission["build_timestamp"]
+        meta["accepted_output_digests"][task_id] = task_evidence_digest(replacements[task_id])
+    completed.update(replacements)
+    if partial:
+        meta["operator_resolution"] = {
+            "previous_outcome": "unknown",
+            "submission_digests": {k: task_evidence_digest(v) for k, v in submissions.items()},
+        }
+    else:
+        task_id = next(iter(missing))
+        meta["operator_resolution"] = {
+            "task_id": task_id, "interrupted": meta["in_flight"].pop(task_id),
+            "previous_outcome": "unknown", "submission_digest": task_evidence_digest(submissions[task_id]),
+        }
+    meta["pending_tasks"] = []
+    return _build_batch_outputs(
+        batch=batch, completed=completed, failed={}, task_count=len(tasks), status="completed", metadata=meta,
+    )
 
 
 async def _execute_one_batch(
@@ -1162,6 +1338,7 @@ async def _run_one_task(
     prior_failure: dict[str, Any] | None = None,
     recovery_episode: bool = False,
     owned_http_clients: list[Any] | None = None,
+    operator_output: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     agent_name = str(task.get(batch.worker.agent_field) or "").strip()
     prompt = str(task.get(batch.worker.prompt_field) or "").strip()
@@ -1203,10 +1380,14 @@ async def _run_one_task(
                 "\nReturn source only for current_task.owned_paths. Factory implements current_task.factory_rendered_paths "
                 "and checks their acceptance criteria after your response."
             )
-    envelope = TaskBatchEnvelope.from_context(task_context)
-    scoped_prompt = envelope.prompt(prompt)
+    app_build_task = workflow_name == "AppGenerator" and batch.id == "app_build_tasks"
+    identity = batch.worker.identity_fields(task)
+    # Schema-bound workers use their own response keys. Keep the complete
+    # task and AG2 events for hooks, admission, checkpoints and recovery.
+    schema_bound = app_build_task or bool(identity)
+    retained_context = ""
     if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle":
-        scoped_prompt += await retained_workflow_page_prompt(base_context, _normalize_owned_paths(task.get("owned_paths")))
+        retained_context = await retained_workflow_page_prompt(base_context, _normalize_owned_paths(task.get("owned_paths")))
     retained_ask_callers: dict[str, RetainedAskRead] = {}
     retained_service_module = None
     if workflow_name == "AppGenerator" and task.get("task_type") in {"module_contract", "business_services"}:
@@ -1215,14 +1396,20 @@ async def _run_one_task(
         retained_prompt, retained_ask_callers = await retained_custom_action_context(
             base_context, module_id, all_task_items, for_service=is_service,
         )
-        scoped_prompt += retained_prompt
+        retained_context = retained_prompt
         if is_service and retained_prompt and any(
             path in (task.get("owned_paths") or ())
             for path in (f"modules/{module_id}/backend/handler.py", f"modules/{module_id}/backend/base_handler.py")
         ):
             retained_service_module = module_id
 
-    if fresh_agents_per_task:
+    if operator_output is not None:
+        # Only the trusted offline recovery entry point supplies this argument.
+        # A missing or rejected submission must never fall through to an agent.
+        if agents or agents_factory or fresh_agents_per_task or before_attempt or prior_failure:
+            raise ValueError("offline recovery cannot dispatch workers")
+        agent = None
+    elif fresh_agents_per_task:
         if agents_factory is None:
             from .agents import create_agents
 
@@ -1248,11 +1435,14 @@ async def _run_one_task(
     else:
         agent = agents.get(agent_name)
 
-    if agent is None:
+    if agent is None and operator_output is None:
         raise ValueError(f"task {task.get('task_id')!r} references unknown agent {agent_name!r}")
     if getattr(agent, "_mozaiks_tool_outcome", None) is not None:
         raise ValueError(f"task agent {agent_name!r} declares a network-only tool outcome; use the task-batch failure policy")
-    code_owned_output = _code_owned_task_output(task, task_context, workflow_name=workflow_name)
+    code_owned_output = operator_output if operator_output is not None else _code_owned_task_output(
+        task, task_context, workflow_name=workflow_name,
+        initial_dispatch=base_context if app_build_task and not recovery_episode and not prior_failure else None,
+    )
     source_candidate = None
     source_offer = None
     run_source_choice = None
@@ -1351,8 +1541,30 @@ async def _run_one_task(
             json.dumps(prior_failure["rejected_output"], separators=(",", ":"), default=str)
             if prior_failure and prior_failure.get("rejected_output") is not None else None
         )
-        stop_at = min(attempts, spent + 1) if prior_failure else attempts
+        registry = _structured_registry_for_agent(workflow_name, agent_name) if code_owned_output is None else {}
+        scope = None
+        if app_build_task and code_owned_output is None:
+            from factory_app.workflows.AppGenerator.tools.task_worker_scope import (
+                app_worker_scope,
+            )
+
+            scope = app_worker_scope(
+                agent, agent_name, registry.get(agent_name), task, task_context,
+                recovering=recovery_episode or prior_failure is not None,
+            )
+        field = batch.worker.prompt_field
+        referenced = scope and scope.assignment_view and field == "initial_message" and not (prior_failure or recovery_episode)
+        split_brief = (identity or referenced) and field not in identity.values() and prompt == str(task[field]).strip()
+        envelope = TaskBatchEnvelope.from_context(
+            task_context, include_lifecycle=not schema_bound,
+            prompt_field=field if split_brief else None,
+        )
+        scoped_prompt = envelope.prompt(prompt, echo_identity=not schema_bound, response_fields=identity) + retained_context
+        stop_at = min(attempts, spent + 1) if prior_failure or operator_output is not None else attempts
         for _attempt in range(spent, stop_at):
+            if _attempt and scope and scope.omitted_list == "pages" and scope.assignment_view:
+                # Restore the full reference on a custom page retry, keeping its response model.
+                scope = replace(scope, assignment_view=None)
             attempt_prompt = scoped_prompt
             read_repair = retained_read_repair(
                 rejected_output, str(task.get("capability_pack_id") or ""), retained_ask_callers, last_error,
@@ -1376,21 +1588,27 @@ async def _run_one_task(
                 )
             elif last_error:
                 display = rejected_output
+                if scope and display:
+                    # Undo only restored defaults in the example shown on
+                    # retry. Never erase a conflicting value or change evidence.
+                    candidate = json.loads(display)
+                    if isinstance(candidate, dict):
+                        for key in registry[agent_name].model_fields.keys() - scope.response_model.model_fields.keys():
+                            if candidate.get(key) == ([] if key == scope.omitted_list else None):
+                                candidate.pop(key, None)
+                        display = json.dumps(candidate, separators=(",", ":"))
                 if display is not None and workflow_name == "AppGenerator" and task.get("task_type") == "business_services":
                     display = _service_repair_display(display)
                 attempt_prompt += _validation_feedback(last_error, display)
             if before_attempt:
                 await before_attempt(str(task["task_id"]), _attempt + 1)
             if code_owned_output is not None:
-                # Every owned path is rendered from the contract: there is nothing for the
-                # worker to author, so the task completes without an AG2 turn.
-                logger.info(
-                    "TASK_CODE_OWNED: task=%s agent=%s skipped; owned paths are rendered from verified contracts",
-                    task.get("task_id"), agent_name,
-                )
+                # Both paths use normal file admission below without a worker turn.
+                output_source = "operator_supplied" if operator_output is not None else "code_owned"
+                logger.info("TASK_LOCAL_OUTPUT: task=%s agent=%s source=%s", task.get("task_id"), agent_name, output_source)
                 runner_result = AG2TaskBatchRunnerResult(
                     status=RunStatus.COMPLETED, output=copy.deepcopy(code_owned_output),
-                    task_id=str(task["task_id"]), lifecycle_status="code_owned",
+                    task_id=str(task["task_id"]), lifecycle_status=output_source,
                 )
             else:
                 request = AG2TaskBatchRunnerRequest(
@@ -1403,7 +1621,8 @@ async def _run_one_task(
                     agent=agent,
                     prompt=attempt_prompt,
                     context_variables=task_context,
-                    structured_registry=_structured_registry_for_agent(workflow_name, agent_name),
+                    structured_registry=registry,
+                    worker_scope=scope if response_model is None else None,
                     response_model=response_model,
                     prompt_projection=prompt_projection or envelope,
                     context_authority_policy=context_authority_policy,
@@ -1413,7 +1632,8 @@ async def _run_one_task(
                     runner_result = await run_source_choice(request, source_candidate, source_offer)
                 else:
                     runner_result = await AG2TaskBatchRunner().run(request)
-            if runner_result.status is not RunStatus.COMPLETED:
+            rejected_candidate = runner_result.status is RunStatus.FAILED and runner_result.close_reason == "output_rejected"
+            if runner_result.status is not RunStatus.COMPLETED and not rejected_candidate:
                 last_error = runner_result.error or runner_result.status.value
                 # A provider refusal (no credits, rejected key, denied model)
                 # fails every further attempt the same way until the operator acts.
@@ -1431,6 +1651,9 @@ async def _run_one_task(
             rendered_failures: list[str] = []
             try:
                 selection = runner_result.output
+                if rejected_candidate:
+                    candidate_json = json.dumps(selection, separators=(",", ":"), default=str)
+                    raise ValueError(runner_result.error or "Rejected task output")
                 used_offer = isinstance(selection, ReviewedTaskFiles)
                 if used_offer:
                     if source_offer is None or last_error:
@@ -1444,6 +1667,13 @@ async def _run_one_task(
                 # AG2 task attempts have independent streams; preserve the candidate for repair.
                 candidate_json = json.dumps(output, separators=(",", ":"), default=str)
                 _reject_task_output_identity_drift(task, output)
+                mismatches = [
+                    f"{field} must match the assigned {key} {task[key]!r}"
+                    for field, key in identity.items()
+                    if type(output.get(field)) is not type(task[key]) or output[field] != task[key]
+                ]
+                if mismatches:
+                    raise ValueError("Task response identity mismatch: " + ", ".join(mismatches))
                 if read_repair is not None:
                     output = read_repair.resolve(output)
                     candidate_json = json.dumps(output, separators=(",", ":"), default=str)
@@ -1457,11 +1687,28 @@ async def _run_one_task(
                         task.get("task_id"), agent_name, discarded,
                     )
                 authored_python = _authored_python_files(output)
+                fixture_owner = None
+                if (app_build_task and agent_name == "ConfigMiddlewareAgent" and not _attempt
+                        and code_owned_output is None and not used_offer and not recovery_episode and not prior_failure):
+                    from factory_app.workflows.AppGenerator.tools.task_integrity import (
+                        initial_fixture_owner,
+                    )
+
+                    fixture_owner = initial_fixture_owner(task, task_context)
                 output, authored_access_policy, subscription_contract, result_schemas = _close_task_module_actions(
                     output, workflow_name=workflow_name, task=task, base_context=base_context,
                     task_context=task_context, retained_ask_callers=retained_ask_callers,
+                    fixture_owner=fixture_owner,
                 )
-                # Check ownership on the same files that assembly and repair will write.
+                # Report React binding, declarative binding, plan and schema errors
+                # together so the page worker sees them all in one correction.
+                page_failures: list[str] = []
+                if workflow_name == "AppGenerator" and task.get("task_type") == "page_bundle" and not used_offer:
+                    from factory_app.workflows.AppGenerator.tools.page_module_bindings import (
+                        bind_custom_pages,
+                    )
+
+                    bind_custom_pages(output, task_context, failures=page_failures)
                 extract_files = extract_code_file_map_from_payload
                 if workflow_name == "AppGenerator" and task.get("task_type") in {"api_surface", "refinement_harness"}:
                     from factory_app.workflows.AppGenerator.tools.code_file_utils import (
@@ -1492,9 +1739,6 @@ async def _run_one_task(
                     owned_paths=task.get("owned_paths") or [],
                     subscription_contract=subscription_contract, context_variables=task_context,
                 )
-                # A page task's binding, identity and schema errors are raised
-                # together below, so its one bounded correction sees them all.
-                page_failures: list[str] = []
                 # The selected page compilation already contains resolved action endpoints.
                 # All page files still undergo final endpoint, identity and row-binding validation below.
                 if not (used_offer and task.get("task_type") == "page_bundle"):
@@ -1688,6 +1932,7 @@ def _apply_task_entitlement_gates(
 def _close_task_module_actions(
     output: dict[str, Any], *, workflow_name: str, task: dict[str, Any],
     base_context: dict[str, Any], task_context: dict[str, Any], retained_ask_callers: Mapping[str, RetainedAskRead],
+    fixture_owner: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None, dict[str, Any]]:
     """Close public, retained and result actions identically for a preview and a submitted task."""
     approved_access_policy = resolve_design_access_policy(base_context)
@@ -1707,7 +1952,7 @@ def _close_task_module_actions(
         design_surface_map=task_context.get("design_surface_map"),
         access_policy=authored_access_policy,
         subscription_contract=subscription_contract, companion_files=companion_files,
-        result_action_schemas=result_schemas,
+        result_action_schemas=result_schemas, fixture_owner=fixture_owner,
     ))
     if retained_ask_callers:
         validate_retained_ask_callers(output.get("module_contract") or {}, retained_ask_callers)
@@ -1756,10 +2001,71 @@ def _shipping_model_python(
     }
 
 
+def _reviewed_contract_serializer(task: dict[str, Any], context: dict[str, Any]) -> bool:
+    """Only the initial, reviewed single-file assignment has no migration decisions."""
+    from factory_app.workflows._shared.pack_selection import validate_reviewed_pack_choices
+    from factory_app.workflows.AppGenerator.tools.app_plan_review import (
+        _owns_only_approved_data_contract,
+    )
+    from factory_app.workflows.AppGenerator.tools.reviewed_result_module_task import (
+        require_reviewed_build_task,
+    )
+
+    if (
+        not _owns_only_approved_data_contract(task, context)
+        or task.get("surface_id") != "data_contract" or task.get("surface_kind") != "module"
+        or task.get("execution_target") != "AppGenerator"
+        or task.get("context_variables") or task.get("integration_needs")
+        or task.get("pending_schema_migration") is not None
+    ):
+        return False
+    binding = context.get("run_build_binding")
+    if (
+        context.get("build_mode") != "initial" or context.get("workflow_sequence") not in (None, "build")
+        or not isinstance(binding, Mapping) or binding.get("phase") != "genesis"
+        or context.get("revision_scope") or context.get("revision_source_artifact_version_id")
+        or context.get("change_request_id") or context.get("subscription_revision_baseline")
+        or context.get("brownfield_build_path") or context.get("brownfield_registration")
+        or context.get("pending_schema_migration") is not None
+    ):
+        return False
+    plan = context.get("app_build_plan")
+    record = context.get("design_docs_build_artifact")
+    if record is None:
+        record = context.get("design_docs_artifact")
+    if (
+        context.get("app_plan_ready") is not True or context.get("app_plan_outcome") != "ready"
+        or not isinstance(context.get("data_contract"), Mapping)
+        or not isinstance(plan, Mapping) or plan.get("pending_schema_migration") is not None
+        or not isinstance(record, Mapping) or not record.get("_id")
+        or record["_id"] != context.get("design_docs_artifact_version_id")
+    ):
+        return False
+    try:
+        require_reviewed_build_task(task, context)
+        if resolve_design_access_policy(context) is None:
+            return False
+    except ValueError:
+        # Ineligible for local completion. Normal worker admission still checks the design.
+        return False
+    # A worker cannot correct unauthorized sources or a changed pack digest.
+    validate_reviewed_pack_choices(context, plan.get("capability_packs") or [])
+    return True
+
+
 def _code_owned_task_output(
     task: dict[str, Any], task_context: dict[str, Any], *, workflow_name: str,
+    initial_dispatch: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Complete a task directly when its entire assignment has a deterministic source."""
+    if workflow_name == "AppGenerator" and task.get("task_type") == "persistence_contract":
+        # Only the original batch context can authorize a worker-free dispatch.
+        if initial_dispatch is None or not _reviewed_contract_serializer(task, initial_dispatch):
+            return None
+        return {
+            "database_files": [], "pending_schema_migration": None,
+            "agent_message": "Approved data contract ready for deterministic serialization.",
+        }
     if workflow_name == "AppGenerator" and task.get("task_type") == "module_contract":
         return pack_smoke_fixture_task_output(task, task_context)
     if str(task.get("task_type") or "").strip() != "data_models":

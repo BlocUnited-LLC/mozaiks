@@ -21,12 +21,82 @@ the same gateway process and journal throughout the build and its edits so
 they share one allowance. Reconcile the complete journal against all receipts
 for that isolated run. Repeat `--chat-id` for each participating chat. The
 reconciliation report includes receipt subtotals by workflow.
-The Windows operator harness in `scripts/isolated_journey_supervisor.py` starts
-new processes in a private Job. Use its context manager to own the Studio
-host, gateway and driver. Its deadline and cleanup apply to processes in that
-Job. Mark long-running hosts and gateways with `service=True` when starting
-them. Containers launched by a Docker daemon have a separate lifetime. Keep
-their exact task-owned IDs, stop them and verify their removal independently.
+
+Use the context manager in `scripts/isolated_journey_supervisor.py` to own
+the Studio host, gateway and driver. Mark hosts and gateways with `service=True`.
+Windows uses a private Job. On Linux each role requires a dedicated subreaper,
+pidfds and a matching procfs view. Each guardian monitors the controller and
+the deadline independently. Use only for trusted, same-user processes.
+A missing guardian receipt means cleanup is unverified. If the guardian
+itself is killed, its descendants may survive. Keep live runs gated until
+the host's independent cleanup is qualified. Docker containers have a separate
+lifetime. Record exact task-owned IDs, stop them and verify removal independently.
+
+### Docker-backed test runs
+
+On a dedicated native Linux worker, enter the guarded supervisor **before**
+starting the host, pulling images or allocating services. Keep the process-only
+supervisor for tests with no Docker work.
+
+```python
+from scripts.isolated_journey_supervisor import IsolatedJourneySupervisor
+
+with IsolatedJourneySupervisor.docker_journey(
+    timeout_seconds=900, workspace=workspace,
+) as (owner, resources):
+    resources.build(disposable_context)
+    resources.start([])
+    # Launch the host and driver with owner.start and verify the app.
+```
+
+The guard owns one disposable image and container created through that handle.
+Studio previews, MongoDB, persistent volumes, shared base images and BuildKit
+layers keep their existing owners. Hosted Docker build jobs run the same
+admission check before the first service or image pull on their ephemeral VM.
+Both repository and generated-app smoke tests independently hold the lock
+through teardown.
+
+`owner.start` automatically sets `MOZAIKS_RUN_STUDIO_DOCKER_TEST=1` in
+each acceptance child's environment, including when given an explicit
+environment. The checkout's PowerShell launchers also recognize the Docker
+smoke and proof opt-ins listed in `Assert-DockerTestPreflight`. Neither
+`CI` nor `ENV=test` alone changes interactive startup.
+
+External test runners must enter `docker_journey` before their first Docker
+allocation and launch test processes through `owner.start`. A wrapper that
+rebuilds a descendant's environment must carry the marker forward. Direct
+calls outside the supervisor do not inherit its protection. Never set the
+marker in a profile, in a shared `.env` file or on the machine.
+
+These PowerShell launchers cannot establish the guarded Docker lease or
+verify Docker Desktop's backing volume. Marked launches stop before a
+validator build, Compose, port cleanup or service startup, including when
+skip switches are supplied. Use the guarded native Linux test runner.
+Before supporting Windows, arrange an attended, read-only check to bind
+the active local daemon and selected builder to the exact attached VHDX,
+its file and host volume identities, and physical headroom for peak growth
+plus reserve. A configured path or Docker's logical usage cannot enable a
+run. No Windows deletion or storage override is provided.
+
+The default physical reserve is 8 GiB plus estimated growth of 24 GiB for a
+journey, 10 GiB for hosted setup, 8 GiB for the repo host or 6 GiB for a
+generated image. Size these estimates for the workload with positive whole
+GiB values in `MOZAIKS_TEST_RESERVE_GIB` and `MOZAIKS_TEST_PEAK_GIB`. The
+guard checks free bytes on the daemon and containerd data roots, workspace,
+temporary and receipt filesystems. Docker logical usage is reported separately.
+Desktop VMs, WSL, remote builders and unidentified storage are refused.
+
+The host lock and SQLite receipts live in
+`/var/tmp/mozaiks-docker-acceptance/`. Preserve this private directory between
+runs. Inspect `runs.db` by run ID for the source revision, runtime or wheel digest,
+bundle hash, outcome and resource IDs. A successful smoke may retain one
+owned image up to 2 GiB. On restart, cleanup requires exclusive ownership,
+an absent previous controller, confirmed process shutdown and matching
+allocation evidence. If a receipt is incomplete, a PID is live or reused,
+or ownership is ambiguous, stop and review that exact run. Do not clear
+the ledger to resume. The guard never prunes global caches or compacts disks.
+
+### Isolated journey allowance
 
 For Studio's Luna selection, authorize one allowance offline for the complete
 build and its edits. Use the model `gpt-6-luna` and the shipped
@@ -144,6 +214,24 @@ loopback URL as both `LLM_PRIMARY_BASE_URL` and `OPENAI_BASE_URL`, and use
 one gateway process and journal for its complete run. Chat streams require
 a final usage-only chunk before the end marker. Gemini needs its own
 endpoint and pricing proof.
+
+The journey meter gives each admitted provider call 240 seconds, including
+journal writes and the complete response. It overrides the HTTP client's
+read timeout for that send and limits connection setup to ten seconds.
+Launchers with a verified lease pass `lease_expiry_utc` to `ProviderGateway`
+after subtracting cleanup time. The meter checks that a full call still fits
+after queueing and before reserving funds. Client and task deadlines must also
+allow time for the request.
+
+Before dispatch, the meter records a random `client_request_id` and sends it
+as `X-Client-Request-Id`. This identifies the attempt for investigation.
+It provides no guarantee of idempotency. A timeout or ambiguous response
+stops the gateway and retains the full reservation. If the worker has
+disconnected when a verified receipt arrives, the gateway records that
+usage and blocks further sends, including queued retries. Use the journal's
+`failure_kind` and `elapsed_ms` to diagnose it. An aggregate usage total
+alone cannot confirm the outcome of a specific missing request. Do not
+replay the request or release its hold based on that total.
 
 After stopping the workers, read the scoped records from the private usage
 ledger, including auxiliary calls and any last receipts that arrived after the

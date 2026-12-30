@@ -6,17 +6,20 @@ export function getDashboardSurface(payload, scope = 'app') {
   return surface && typeof surface === 'object' ? surface : null
 }
 
-export function getDefaultPortalRoute(payload, scope = 'app') {
+export function getDefaultPortal(payload, scope = 'app') {
   const surface = getDashboardSurface(payload, scope)
   const defaultPortalId = surface?.default_portal
   const portals = Array.isArray(surface?.portals) ? surface.portals : []
-  const portal = portals.find((item) => (
+  return portals.find((item) => (
     item?.id === defaultPortalId &&
     item?.enabled !== false &&
     typeof item?.route === 'string' &&
     item.route.startsWith('/')
-  ))
-  return portal?.route || null
+  )) ?? null
+}
+
+export function getDefaultPortalRoute(payload, scope = 'app') {
+  return getDefaultPortal(payload, scope)?.route ?? null
 }
 
 export function buildAppDashboardHref(routePattern, appId) {

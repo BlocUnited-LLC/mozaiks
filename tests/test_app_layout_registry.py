@@ -321,6 +321,15 @@ class TestMatchingSemantics:
 
 
 class TestCanonicalPathCoverage:
+    def test_optional_base_handler_has_the_same_contract_in_both_scopes(self) -> None:
+        app = match_path("modules/orders/backend/base_handler.py", PathScope.APP_BUNDLE_ROOT).family
+        module = match_path("backend/base_handler.py", PathScope.MODULE_RELATIVE).family
+        assert module.kind is ArtifactKind.MODULE_BACKEND_BASE_HANDLER
+        assert module.requirement is Requirement.OPTIONAL
+        assert module.security_class is SecurityClass.EXECUTABLE_STUB
+        scope_fields = {"path_scope", "path_template", "multiplicity"}
+        assert module.model_dump(exclude=scope_fields) == app.model_dump(exclude=scope_fields)
+
     @pytest.mark.parametrize("path", sorted(app_paths.CANONICAL_APP_CONFIG_FILES))
     def test_every_current_paths_py_config_value_is_represented(self, path: str) -> None:
         match = match_path(path, PathScope.APP_BUNDLE_ROOT)

@@ -922,6 +922,19 @@ definitions:
       fields:
       - theme_config
       default: null
+  theme_capture_artifact_version_id:
+    type: string
+    model_visible: false
+    description: Exact ThemeCapture summary paired with the captured theme for this app build.
+    source:
+      type: data_reference
+      database_name: mozaiksai
+      collection: ThemeCaptures
+      query_template:
+        app_id: '{{run_build_binding.target_app_id}}'
+      fields:
+      - artifact_version_id
+      default: null
   subscription_contract:
     type: object
     description: >
@@ -1765,13 +1778,21 @@ definitions:
     source:
       type: computed
       default: null
+  admin_page_overrides:
+    type: object
+    description: >
+      Validated new-app page choices staged by save_admin_registry. Assembly
+      resolves defaults against the final module, pack and backend panels.
+    source:
+      type: computed
+      default: null
   admin_registry:
     type: object
     description: >
-      AdminRegistry dict persisted by save_admin_registry after AdminRegistryAgent runs.
+      Complete AdminRegistry after assembly or a registry repair.
       Contains schema_version and pages[] (id, label, path, icon, order, enabled, scope).
       Used by the module contract quality gate to validate that every admin.yaml panel
-      `page` field references a declared page id. Null until AdminRegistryAgent completes.
+      `page` field references a declared page id.
     source:
       type: computed
       default: null
@@ -2066,24 +2087,6 @@ agents:
     variables:
     - app_assembly_status
     - app_assembly_error
-    - app_build_plan
-    - app_task_batch_items
-    - app_task_batch_status
-    - app_task_batch_results
-    - integration_needs
-    - connector_inventory
-    - required_connector_services
-    - ready_connector_services
-    - missing_connector_services
-    - app_manifest
-    - app_pages
-    - app_theme_config_patch
-    - app_shell_config
-    - app_asset_manifest
-    - app_custom_route_bundle
-    - app_schema_ready
-    - code_files
-    - deleted_files
   IntegrationReadinessAgent:
     variables:
     - app_build_plan
@@ -2168,12 +2171,14 @@ agents:
     - dependency_task_outputs
   AdminRegistryAgent:
     variables:
+    - build_mode
+    - workflow_sequence
+    - revision_first_generation
     - bundle_repair_request
     - bundle_repair_errors
     - app_build_plan
     - capability_packs
     - admin_registry
-    - app_task_batch_results
     - generated_files
     - code_files
   ModuleContractQualityAgent:
@@ -2272,32 +2277,7 @@ agents:
     - dependency_task_outputs
   AppValidationAgent:
     variables:
-    - app_assembly_status
-    - app_assembly_error
-    - generated_files
-    - code_files
-    - deleted_files
-    - assembled_source
-    - app_task_batch_status
-    - app_task_batch_results_summary
-    - integration_readiness_status
-    - integration_readiness_result
     - app_validation_strategy
-    - app_validation_status
-    - app_validation_strategy_used
-    - app_validation_preview_url
-    - app_validation_result
-    - wiring_validation_passed
-    - wiring_validation_result
-    - module_implementation_validation_passed
-    - module_implementation_validation_result
-    - workflow_integration_validation_passed
-    - workflow_integration_validation_result
-    - bundle_repair_status
-    - bundle_repair_target
-    - bundle_repair_request
-    - bundle_repair_result
-    - bundle_repair_errors
   FrontendStubAgent:
     variables:
     - current_build_task

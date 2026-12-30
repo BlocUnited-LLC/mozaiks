@@ -95,6 +95,13 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from mozaiksai.core.runtime.app.pricing_copy import (
+    FAQ_MAX,
+    STRIP_MAX,
+    PricingCompare,
+    PricingEntryLine,
+    PricingFaqItem,
+)
 from mozaiksai.core.taxonomy import (
     SemanticCategory,
     validate_identifier_grammar,
@@ -150,6 +157,18 @@ _CONFIG_PATH = Path("config") / "subscriptions.yaml"
 
 def _validate_capability_identifier(value: str) -> str:
     return validate_identifier_grammar(SemanticCategory.CAPABILITY, value)
+
+
+def capability_id_for_feature(feature_id: str) -> str:
+    """Name a selected pricing feature once for plans and entitlement gates."""
+    def component(value: str) -> str:
+        snake = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", value)
+        return re.sub(r"[^a-z0-9_]+", "_", snake.lower()).strip("_")
+
+    parts = [component(part) for part in feature_id.split(".")]
+    if any(not part for part in parts):
+        raise ValueError(f"Feature id {feature_id!r} cannot form a capability id.")
+    return _validate_capability_identifier("feature." + ".".join(parts))
 
 
 # ---------------------------------------------------------------------------
@@ -620,6 +639,12 @@ class PricingCatalogGroupDef(BaseModel):
     Pricing catalog groups are UI metadata only. They do not grant capabilities,
     create prices, or replace the plan catalog. Runtime entitlement enforcement
     still reads ``plans[].capabilities`` and active assignment records.
+
+    Which plans a tab shows: the listed ``plan_ids``; when none are listed,
+    every plan, unless the tab is ``kind: add_on`` or sets ``show_plans: false``
+    (then no plan cards, only its add-ons and copy). The renderer and the live
+    catalog publisher apply this same rule. ``entry_line``, ``strip``, ``faq``
+    and ``compare`` are the tab's own display copy.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -631,6 +656,19 @@ class PricingCatalogGroupDef(BaseModel):
     plan_ids: list[str] = Field(default_factory=list)
     capability_groups: list[str] = Field(default_factory=list)
     add_on_ids: list[str] = Field(default_factory=list)
+    show_plans: bool = True
+    entry_line: PricingEntryLine | None = None
+    strip: list[str] | None = Field(default=None, max_length=STRIP_MAX)
+    faq: list[PricingFaqItem] | None = Field(default=None, max_length=FAQ_MAX)
+    compare: PricingCompare | None = None
+
+    @model_validator(mode="after")
+    def _hidden_plans_list_none(self) -> PricingCatalogGroupDef:
+        if not self.show_plans and self.plan_ids:
+            raise ValueError(
+                f"pricing_catalog group {self.group_id!r} sets show_plans: false, so it must not list plan_ids"
+            )
+        return self
 
     @field_validator("group_id")
     @classmethod
@@ -714,6 +752,19 @@ class PricingCatalogGroupDef(BaseModel):
                 )
             result.append(add_on_id)
         return result
+
+
+def _require_compare_plans(group: PricingCatalogGroupDef, plan_ids: set[str]) -> None:
+    """A tab's compare table names only declared plans."""
+    if group.compare is None:
+        return
+    named = set(group.compare.columns or [])
+    for row in group.compare.rows:
+        named.update(row.values)
+    if unknown := sorted(named - plan_ids):
+        raise ValueError(
+            f"pricing_catalog group {group.group_id!r} compare references unknown plan_ids: {unknown}"
+        )
 
 
 class PricingCatalogDef(BaseModel):
@@ -957,6 +1008,8 @@ class ProductDef(BaseModel):
                 raise ValueError(
                     f"product {self.product_id!r} pricing_catalog_group references unknown plan_ids: {unknown}"
                 )
+        if self.pricing_catalog_group is not None:
+            _require_compare_plans(self.pricing_catalog_group, {p.plan_id for p in self.plans})
         return self
 
     def capabilities_for_plan(self, plan_id: str) -> frozenset[str]:
@@ -1100,6 +1153,7 @@ class SubscriptionsConfig(BaseModel):
                         raise ValueError(
                             f"pricing_catalog group {group.group_id!r} references unknown plan_ids: {unknown}"
                         )
+                    _require_compare_plans(group, all_plan_ids)
         else:
             # v1 validation — preserve all existing logic exactly
             if not self.plans:
@@ -1150,6 +1204,7 @@ class SubscriptionsConfig(BaseModel):
                             f"pricing_catalog group {group.group_id!r} references "
                             f"unknown plan_ids: {unknown_plan_ids}"
                         )
+                    _require_compare_plans(group, declared_plan_ids)
         return self
 
     @property
@@ -1343,5 +1398,6 @@ __all__ = [
     "TokenWalletRecoveryDef",
     "UsageChargePolicyDef",
     "UsageLimitDef",
+    "capability_id_for_feature",
     "load_subscriptions_config",
 ]

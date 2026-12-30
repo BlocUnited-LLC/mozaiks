@@ -1,4 +1,5 @@
 visual_agents:
+- ValueOpeningAgent
 - ValueInterviewAgent
 - user
 - GapAnalysisAgent

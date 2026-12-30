@@ -21,6 +21,9 @@ sdist/
 var/
 wheels/
 *.egg-info/
+# Written only from a verified commit when a distribution or image is built;
+# a tracked copy would be trusted by a build without Git metadata.
+mozaiksai/_build_revision.json
 .installed.cfg
 *.egg
 

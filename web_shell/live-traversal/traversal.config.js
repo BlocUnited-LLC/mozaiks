@@ -14,7 +14,9 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   reporter: 'list',
-  timeout: 45 * 60 * 1000,
+  // The journey deadline in traversal.spec.js is 75 minutes; the verdict and
+  // artifact checks that follow it need headroom (the #1198 batches passed 90).
+  timeout: 90 * 60 * 1000,
   expect: { timeout: 60 * 1000 },
   use: {
     baseURL: 'http://localhost:3000',

@@ -80,6 +80,34 @@ async def test_default_plan_capability_grants_when_no_assignment() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "granted"), [
+    ("cancelled", True), ("expired", True), ("active", True),
+    ("past_due", False), ("unknown", False), ("", False),
+])
+async def test_ended_generated_plan_gets_only_the_current_default_features(status, granted):
+    shared, paid = "feature.module.reports.view", "feature.module.reports.export"
+    seed = _config().model_dump()
+    seed["plans"][1]["capabilities"].extend([shared, paid])
+    config = SubscriptionsConfig.model_validate(seed)
+    live = config.model_dump(mode="json")
+    live["plans"][0]["capabilities"].append(shared)
+
+    async def catalog(app_id):
+        return {"success": True, "app_id": app_id, "revision": 1, "live": live}
+
+    records = FakeCollection([{
+        "app_id": "app-1", "tenant_id": None, "workspace_id": None, "status": status, "plan_id": "pro",
+        "expires_at": "2020-01-01T00:00:00Z", "plan_snapshot": {"granted_capabilities": [paid]},
+    }])
+    adapter = ConfiguredEntitlementAdapter(
+        config=config, collection_resolver=lambda alias: records, live=True, catalog_source=catalog,
+    )
+    assert (await adapter.check(shared, app_id="app-1")).granted is granted
+    assert not (await adapter.check(paid, app_id="app-1")).granted
+    assert not (await adapter.check("dashboard.view", app_id="app-1")).granted
+
+
+@pytest.mark.asyncio
 async def test_assignment_grants_capability_from_granted_capabilities() -> None:
     collection = FakeCollection(
         [

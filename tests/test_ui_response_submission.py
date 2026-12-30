@@ -27,8 +27,12 @@ let release;
 const api = { getHttpBaseUrl: () => 'http://backend.test' };
 const getAccessToken = () => 'test-token';
 const lastArtifactEventRef = { current: 'review-1' };
+const artifactRevisionRef = { current: 0 };
 const artifactAutoClearRef = { current: false };
 const currentChatId = 'chat-1';
+const currentChatIdRef = { current: currentChatId };
+const conversationModeRef = { current: 'workflow' };
+const activeGeneralChatIdRef = { current: null };
 const setIsSidePanelOpen = value => changes.push(['open', value]);
 const dispatchSurfaceAction = value => changes.push(['surface', value]);
 const setCurrentArtifactMessages = value => changes.push(['artifacts', value]);
@@ -59,6 +63,7 @@ const handle = eval('(' + callback + ')');
     release();
   }
   const accepted = await pending;
+  assert.equal(artifactRevisionRef.current, [200, 'read_only'].includes(status) ? 1 : 0);
   if ([200, 'read_only', 'new_review'].includes(status)) {
     assert.equal(accepted, true);
     assert.deepEqual(updates, []);

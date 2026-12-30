@@ -1,6 +1,156 @@
 # AppGenerator Output Assembly Contract
 
+## Answers about a selected record
+
+For an approved `page_input` workflow, AppGenerator receives the bound route,
+owning module, collection and scalar fields from the pinned workflow bundle.
+The module declares the workflow capability. Its custom page imports
+`RecordWorkflowAction` from `@mozaiks/chat-ui` and supplies the selected
+saved row, literal field names and workflow name. The literal `recordKeyField`
+names the collection's canonical record key. It distinguishes two records
+with identical content and stays out of the workflow inputs.
+
+When the page owns selection, import `useRecordSelection` from
+`@mozaiks/chat-ui` in place of local selection state. Supply the complete
+saved rows returned by the current authorized list read, the same literal
+key and the qualified collection. For example, a notes page can use
+`const [row, selectRow] = useRecordSelection(rows, "sample_id", "notes.samples")`.
+The hook matches a digest scoped to the app, user, path, collection and
+key field against those rows. It restores only a unique match. Keep a
+route-controlled selection if it already restores the authorized row.
+
+A page that defaults to the first saved row can call `selectRow(rows[0])`
+synchronously in `useEffect` when the list arrives and there is no selection. The hook
+uses that default only if the saved selection cannot be restored. A user
+click or an explicit clear while the lookup is pending takes precedence.
+
+Drive list reads with stable inputs such as a page number, filter or record
+key. A loader that replaces an object in its own effect dependencies can
+issue another request on every response. The workflow page check rejects
+direct cycles through local React state and returns the page for repair.
+`useRecordSelection` retains the selected reference when a list read returns
+equivalent JSON, including reordered fields. A changed field on the same
+record still updates the selection. Browser tests check that reads settle
+and that restoring the selection does not start another workflow.
+
+Every projected field must be available for the action. An optional or
+nullable business field can make the action conditional. If a value is
+absent or null, the button names the missing fields in a visible, accessible
+hint and starts no request. Zero and false are valid. Use required, non-null
+business fields for actions that must work on every saved record.
+
+The primary button starts a fresh conversation and sends only the projected
+fields. Refreshing the same tab can restore the open completed answer for
+the matching record. **View last answer** reopens a dismissed answer.
+Changing the selection closes the old conversation. Restoration requires
+Web Crypto and session storage. The tab keeps an opaque chat ID and an
+answer digest under a hash of the app, user, workflow, record key, saved
+timestamp when present and projected inputs. It stores no raw record key,
+record text or answer body.
+For this lookup, UTC timestamps with equivalent millisecond and zero-padded
+microsecond values refer to the same version. A different microsecond value
+still invalidates the reference. The write token always remains unchanged.
+
+When explaining **View last answer**, tell users they can reopen the last
+answer for this revision in this tab. Keep cautions about accuracy and human
+approval separate from answer history. AppGenerator flags literal help beside
+the bound action that calls answers transient or denies storage outright.
+It sends the page back to its owner for correction and preserves qualified
+explanations about leaving the record unchanged.
+
+The read-only `GET /api/chats/answer/{app_id}/{workflow_name}/{chat_id}`
+requires a matching owner, app, workflow and completed run. It checks the
+hex SHA-256 of the trimmed visible UTF-8 answer supplied in
+`X-Mozaiks-Answer-SHA256` against the persisted visual projection. The digest
+supplements the host identity check. A failed lookup never opens a socket or
+starts a run. A local anonymous app still shares one development identity.
+Writing workflow results to business records requires a separate approved
+write contract.
+
+App validation resolves the route through the component registry and checks
+the launch in that source file. A missing binding names the page or manifest
+for scoped repair. A browser test must still verify that the right row was
+selected and the response addresses its contents.
+
+Assembly and validation tools read the complete workflow state. Their
+acknowledgement prompts receive assembly status and errors, or the requested
+validation strategy, respectively. Generated source, task outputs and previous
+validation reports remain available to tools and scoped repairs.
+
+## Per-task worker contracts
+
+In `app_build_tasks`, the reviewed task type, worker and owned paths select
+the response mode. A service-foundation task omits `module_contract`, a
+module task omits `service_foundation_bundle`, and an API adapter omits
+`app_backend_admin_config`. Split admin tasks retain the typed config and
+empty `code_files`. Managed clients and module routes share the adapter
+schema and get separate instructions. Module companions, fixtures, stubs,
+custom actions and authored code retain their complete nested models.
+
+AppGenerator derives these views from the registered structured outputs.
+In the two workers' `agents.yaml` prompt sections, a recognized
+`<mode>__` prefix scopes guidance to that mode. The `__example` section
+contains the complete JSON example. The projection removes the inactive
+null field from that example and schema together. Shared sections and
+dynamic hooks still run. Standalone calls, scanner repair and ambiguous
+assignments keep the full contract. Reviewed-file choices and retained-read
+corrections have their own schemas.
+
+The model and its tool-less correction twin use the same per-call scope.
+A workflow reload evicts the projected models and their provider schemas
+alongside the original model. Scope never changes the registered model.
+The runner then validates the original reply against the full registered
+model, restoring omitted defaults before recording completion. Only the
+model-facing dependency envelope drops `_ag2_task_lifecycle`. Accepted
+outputs remain in the envelope, and hooks, diagnostics and resume keep
+the complete records. Scheduling and file ownership are unchanged.
+
+For a verified initial page assignment, AppSchemaAgent reads the brief once
+under `[initial_message]`. The model-facing plan references the matching
+`current_task` in the same request. The task carries the complete acceptance
+criteria, owned paths and dependencies. Sibling tasks and design inputs stay
+visible. A differing row, a custom exposure template or a correction without
+the assignment envelope retains the full plan. Revisions and recovery retain
+their original instructions. This projection never edits the approved plan,
+the inputs seen by hooks or the saved evidence.
+
+When the verified assignment owns only custom routes as its page outputs,
+AppSchemaAgent receives the public React component exports instead of the
+declarative section property catalog. The agent still controls the layout,
+interactions, semantic styling and complete JSX. Action and workflow inventories,
+record identity and version rules, entitlement checks and design inputs stay
+available. The full catalog remains available for declarative or mixed page
+tasks, workspace prompt overrides, failed assignment checks, corrections,
+recovery and revisions. A sibling declarative task keeps its own catalog.
+
+An initial ServiceAgent task for a generated module can inherit file metadata
+from its sole accepted module contract. The plan, dispatch inventory and dependency
+digest must agree. Each authored path needs one matching standard handler,
+service or repository stub. The agent can send `path` and complete `content`
+or include the full item with its own purpose and references. The latter
+must keep the declared kind. A response can mix both forms. Duplicate paths
+and paths outside this assignment fail validation. An assignment conflict
+retains the rejected response for bounded recovery without an immediate replay.
+
+Only the request schema and its example change. The runner restores omitted
+metadata and validates the complete `ServiceOutput` before recording completion.
+The schema cache contains no module-specific values. Tasks with custom helper
+paths, missing evidence, revisions or recovery keep the full response contract.
+Policy generation, workspace extensions and service input rules stay the same.
+
 ## Runtime Smoke Fixture Ownership
+
+For a new design, select packs for requested capabilities and their required
+dependencies. Match data packs to the records and operations the user needs.
+Before requesting approval, DesignDocs checks the proposed roles against each
+mandatory pack fixture and its setup actions. Each protected action needs one
+role with every required permission. A mismatch returns `reselect` to
+DesignPackSelectionAgent and consumes a structural attempt. Owner-requested
+changes keep their separate review path. Never create grants to make a test pass.
+
+AppGenerator repeats the permission check against the approved design when
+rendering a stock recipe. Refinements can keep an app-authored fixture and
+continue to validate the actual emitted files.
 
 `ModuleContractBundle.fixtures_yaml` is the optional typed source for
 `modules/{module}/contracts/fixtures.yaml`. The module contract task reserves
@@ -15,6 +165,24 @@ contract task unless another task explicitly owns it. Read admission requires
 exact bindings when the ordinary observer defaults cannot fit the action's
 declared inputs; it does not infer business prerequisites from action names.
 
+On the first reviewed dispatch of a generated persistent module, Factory can
+complete a missing or partial list fixture after resolving action permissions.
+The contract task must own the manifest and have the right to write the fixture.
+The collection must have a create action and a canonical paged list returning
+`items` and `total`. The list must have default access or be `public_readonly`,
+with no extra permissions, subscription gate, custom filters or setup.
+Only missing required `page`, `page_size` and `search` literals can be filled.
+Factory uses page one, the default table size and an empty search, preserving
+any compatible explicit page size. The declared query must admit these values.
+Authored queries with other filters or prerequisites still need exact bindings.
+
+Within that same task, a setup label such as `seed-task` can become `seed_task`
+together with exact references to that earlier step. Collisions, dangling
+references and forward references fail validation. Module and action names,
+response paths, record identities and permissions never come from these labels.
+The emitted fixture format and its strict loader are unchanged. Other owners,
+retained fixtures, pack recipes and revisions keep their original contracts.
+
 Canonical design, action and permission validation precedes this observational
 input proof. For list actions, the fixed default `{}` is checked by the same
 native JSON Schema validator as runtime; an open object alone does not require a
@@ -24,7 +192,13 @@ require compatibility with arbitrary string IDs, including a missing-record
 probe. These checks never rewrite the admitted schema or its assertions.
 Assembly closes each module manifest again together with its authored
 `contracts/fixtures.yaml`, so a fixture admitted at the contract task meets the
-same proof at assembly. Assembly reads the fixtures and never rewrites them.
+same proof at assembly. When a versioned mutation takes its record from a
+generator-owned create or update in the same module, closure qualifies a
+bare record ID and its matching timestamp under the declared `item` field.
+This applies to setup calls and final inputs. A checkpoint keeps the original
+worker output. The emitted companion contains the closed paths. Authored
+responses, foreign modules and inherited manifests keep their own contracts.
+The runtime validates every path exactly and never searches for missing fields.
 
 Fixtures name exact actions and roles and supply bounded prerequisite calls
 and parameter bindings. They do not grant permissions, change approved domain
@@ -747,7 +921,7 @@ the same AG2 batch, within the original four-call ceiling. Dependencies continue
 to drain when a prerequisite fails. Successful outputs and original failure
 history remain authoritative; assembly writes a separate summary. Eligible
 prerequisites and blocked descendants resume without replaying successful tasks.
-Missing evidence, stale inputs, and uncertain interrupted attempts remain blocked.
+Missing evidence, stale inputs, and uncertain interrupted attempts block automatic dispatch.
 See [ADR 0011](../../adr/0011-factory-bounded-task-recovery.md).
 
 AppPlanAgent clears stale plan/task state before validating a replacement.
@@ -790,6 +964,62 @@ Task-local `context_variables` belong to individual `AppBuildPlan.build_tasks[]`
 entries, not to `AppBuildPlan` itself. The structured-output boundary rejects
 unknown plan-level fields before plan review.
 
+DesignDocs supplies the typed surface map and experience specification.
+The save tool renders the UI YAML and a single Surface Realization Map in
+the backend document. Keep bespoke design prose and code samples outside
+the map section. An incomplete code fence goes back for correction.
+
+AppPlanAgent keeps the full approved page inventory. The file contract hook
+lists the routes supplied by selected pack templates separately from the exact
+paths an app worker owns. A route such as `/pricing` stays open to app authoring
+when no selected pack supplies its path. The manifest still covers all pages.
+
+For a first plan with only module or UI surfaces and no workflow evidence,
+the hook omits the workflow examples. Workflow surfaces, source references,
+retained plans and uncertain surface maps keep the catalog. This choice only
+affects prompt guidance. DesignDocs owns the approved scope.
+
+Before the other planner hooks run, `scope_plan_instructions` checks the
+server's build binding, build mode and workflow sequence on every call.
+It selects named sections from AppPlanAgent's registered YAML prompt.
+
+| Planning context | Guidance retained |
+| --- | --- |
+| First build of a new app | General planning rules |
+| First overlay or migration of an existing app | General rules and adoption boundaries, including read-only files |
+| Confirmed revision of a generated app | General rules and revision instructions, including carry-forward decisions |
+| Revision of an adopted app, uncertain mode or conflicting evidence | All three sections |
+
+Discovery can supply a current app version on the first import. The planner
+still requires the matching adoption path and sequence and checks for prior
+work before omitting revision guidance. A brownfield discovery summary
+takes precedence over the default new-app classification when deciding
+whether to keep adoption guidance. An unrecognized base prompt passes
+through unchanged. The hook never searches the brief for section headings.
+Approved inputs, custom React pages, app-owned code, pack ownership and
+the output schema remain available under the same contracts.
+
+AppPlanAgent sees each task contract's owner, purpose and complete output
+paths, including optional React, integration and backend files. In
+`factory_app/build_context/AppGenerator/file_contracts.yaml`, a task can
+select the rules needed for planning with `planning_constraints`. Use YAML
+aliases to reference its own `hard_constraints` in order. Include rules that
+change scope, ownership, permissions, dependencies or acceptance. For example,
+the planner needs to know when a custom route is required. The page worker
+also needs the implementation details for handling a failed action.
+
+Workers receive the complete rules. A contract without a usable selection
+keeps all its rules in the planner prompt too. The approved design and
+interview corrections guide presentation choices. Subscription terms come
+from the approved contract. Category examples cannot authorize new features
+or prices.
+
+AppPlanAgent chooses each task's type, scope, dependencies and instructions.
+The strict planner output omits `initial_agent`. Plan review derives the worker
+from the canonical task-type mapping in `app_build_plan.py` before dispatch.
+Saved plans and batch rows still carry the worker. Re-review rejects a
+conflicting worker and retains the reviewed page context and dependency edges.
+
 The workflow-owned `review_app_build_plan` tool validates the strict AppBuildPlan
 model, registered pack origins, approved app-owned module identities, page
 inventory, and complete genesis task ownership. Capability sources use the
@@ -813,6 +1043,14 @@ It preserves the task ID, dependency edges, approved data, and all actual
 capabilities. Extra paths, missing approved data, another worker, or a real
 capability association cannot use this correction to gain approval. Additive
 migrations remain separate capability-owned `data_migrations` tasks.
+
+On an initial build, the task batch can serialize that one approved file
+locally. Eligibility requires a matching reviewed task and owner-bound
+DesignDocs version, approved data and verified pack choices. The normal
+admission, evidence, checkpoint and recovery rules still apply. Revisions,
+migrations and custom assignments keep their worker path. Local completion
+does not imply a model-free build. Never resume an in-flight batch against
+changed workflow definitions.
 
 An approved `ui_only` surface also retains its realization kind when its ID is
 reused by a proposed capability or task. Naming that surface does not authorize
@@ -987,6 +1225,15 @@ override runtime/operator contracts, or change authorization boundaries.
 Workers report conflicting contracts or missing prerequisite ownership instead
 of silently weakening the request. This adds no context field, decision ledger,
 runtime routing policy, or alternate validator.
+
+For an initial business-services task, ServiceAgent uses the module type from
+the same admitted `module.yaml` as its read and write ownership checks. A single
+direct dependency must match the reviewed module-contract owner. The prompt
+keeps that archetype and its matching optional behavior patterns, including
+storage and notification guidance for standard modules. Explicit task hints
+retain precedence. Missing or ambiguous evidence, repairs and revisions keep
+the existing guidance. This selection changes no file ownership, record keys,
+action signatures or workspace code.
 
 The existing module-contract persistence guidance supplies ServiceAgent with
 the supported offset-pagination path: an ownership-filtered aggregate with
@@ -1233,13 +1480,57 @@ assembly validate those schemas without replacing their sections, forms, or
 bindings with planner hints. Invalid schemas receive bounded task feedback.
 Missing worker pages fail instead of being synthesized from incomplete hints.
 
+When an initial task owns just one declarative page and matches its reviewed
+plan, the worker schema requires explicit nulls for `manifest`, `journeys` and
+`custom_route_bundle`. The page primitives, action bindings, theme, shell and
+asset contracts stay available.
+
+When the task also matches the registered dispatch and approved inventory,
+the Factory restricts unavailable fields to explicit nulls. This applies to
+declarative-only bundles of one or more pages and to complete custom React
+bundles. Manifest and journey output require their respective paths. Theme,
+shell and asset patches are optional companions. They retain their full
+schemas unless a different task owns the file. The worker's file list reflects
+the same restrictions. This changes neither the approved plan nor the final
+file admission checks.
+
+For an initial, reviewed task that owns all custom React pages, both registry
+files and no declarative pages, the worker omits the top-level `pages` field.
+It still authors the full `custom_route_bundle`, including JSX, interactions
+and route metadata. When it owns `app.json`, `manifest.pages` still covers
+the whole app's declarative inventory. The task can also own journeys,
+branding, shell settings and assets.
+
+For a verified initial assignment, AppSchemaAgent gets implementation
+instructions for its approved page format. A React-only task skips the
+declarative configuration reference. A declarative-only task skips the
+React implementation guide. Both retain the design brief, approved actions,
+record and permission rules, workflows, billing boundaries and workspace
+instructions. The filter requires both named sections exactly once. Missing
+or duplicate sections and inconclusive dispatch evidence keep all supplied
+implementation guidance.
+
+The worker and its correction turn use the same schema. An unexpected
+top-level `pages` field fails the custom task's first validation, even if
+empty. The runner then restores `pages: []` for a valid response and checks
+the canonical `AppSchemaOutput` before recording task completion. A retry
+omits only that restored empty list from its example and preserves the saved
+evidence. Mixed page ownership, ambiguous assignments, revisions, bundle
+repairs and standalone generation keep the full schema.
+
 During a feature revision, a reviewed collection page can retain its accepted
 layout and Create action while adding a result column and a selected-record
 editor. Factory checks the accepted artifact, the new public action schemas,
 the approved workflow result and the page task before offering this compilation
-to AppSchemaAgent. The worker receives the owner's request, exact old and
-proposed files, their build identities, related tasks and source-matched graph
-edges. It can select the compiled files, correct existing display text that
+to AppSchemaAgent. The worker receives the owner's request, build identities,
+related tasks and source-matched graph edges. The review prompt includes the
+unchanged manifest once when present. In `page_chunks`, shared leading and
+trailing lines appear once as `both`. Reading those chunks in order with
+`accepted` or `proposed` reconstructs either page exactly. The size and
+redaction checks still inspect both complete inputs. The offer digest binds
+the review to that evidence and the compiled file hashes.
+
+The worker can select the compiled files, correct existing display text that
 the new behavior makes inaccurate, or author the page using its ordinary task.
 The final files still pass the page schema, row-binding and ownership checks.
 Changes to copy require the offered section ID, field and exact original text.
@@ -1392,12 +1683,26 @@ binding to provider internals, facade handlers accepting synthetic payload
 wrappers, missing app-level service packages, invalid companion manifests, or
 template files that cannot be imported by the runtime loader.
 
-When `config/integrations.yaml` declares a managed setup lane, the same scanner
-also rejects raw payment-provider env handles, provider webhook/checkout routes,
-and direct provider SDK mechanics anywhere in the generated bundle. Managed
-setup is a contract boundary: provider callbacks and processor mechanics stay
-with the managed/hosted product, while the generated app uses the managed
-capability client and app-owned facade.
+The same scanner rejects every payment provider other than MozaiksPay, in
+every generated bundle and for managed and bring-your-own-key connectors
+alike. The primary rule is declared: each `config/integrations.yaml`
+requirement carries a valid `category` (otherwise `INTEGRATION_CATEGORY_REQUIRED`,
+which `record_integration_need` and assembly also refuse), a `payments`
+requirement must name provider `mozaikspay`, and nothing may live under
+`services/adapters/payments/`. A requirement declared for another purpose is
+never rejected on its name. The backstop catalog
+`factory_app/build_context/AppGenerator/payment_provider_backstop.yaml`
+(declared in that context's `assets[]`) lists precise identifiers of other
+processors. Strong evidence is rejected everywhere: SDK packages in
+`requirements*.txt` or `package.json`, Python or JS imports, env handles,
+webhook signature headers, SDK calls and API hosts. A processor-named
+`services/integrations` client, `services/adapters` file or webhook route
+counts only with that evidence or a payments-declared integration naming the
+processor; module directories are never matched by name. Hand-written code that calls an unlisted payment host without declaring it
+cannot be fully detected statically; enforcement is the declared contract, the
+generator prompts and this backstop together.
+Provider callbacks and processor mechanics stay with the hosted MozaiksPay
+product, while the generated app uses the MozaiksPay client and app-owned facade.
 
 ### Route/component registration drift
 
@@ -1473,34 +1778,35 @@ defers that check until assembly instead of inventing an action schema.
 
 ### 2b. AdminRegistryAgent
 
-`AdminRegistryAgent` runs after `AppUIQualityAgent` passes and before `AssemblyAgent`.
+`AdminRegistryAgent` runs before assembly. For a new app its normal
+`AdminRegistryOutput` contains only the registry version and an empty page list.
 
-It returns `AdminRegistryOutput` with the typed `admin_registry` page list
-(ids, labels, paths, icons, scope, order). The save tool validates the registry
-and serializes `admin/admin_registry.yaml` into the admitted bundle.
+```json
+{"admin_registry":{"schema_version":"mozaiks.admin.registry.v1","pages":[]},"agent_message":null}
+```
 
-Rules:
+The save tool validates explicit page choices. Assembly resolves defaults
+after the selected templates and admitted app modules are available.
 
-- Always emits `overview` and `settings` app-scope pages
-- Includes additional **standard** pages (`access`, `billing`, `usage`, `activity`, `operations`, `integrations`, `support`) based on `app_build_plan.capability_packs` entity domains and `auth_strategy`
-- Standard pages are modular, not a "full app" bundle preset. A generated app
-  should only receive pages whose source capability, entity domain, integration
-  need, or access model creates a real operator task for that page.
-- Includes **operator-only** pages (e.g. `hosting`) only when `capability_packs` is non-empty and explicitly targets hosted/operator app management — never in plain OSS contexts without workspace build context
-- Uses `scope: app` for all generated app pages; workspace-scope pages only for hosted operator contexts
-- Hosted global operator registries belong to hosted product workspaces and must not be emitted into standard generated app bundles
-- Page ids must cover every entity domain that `ConfigMiddlewareAgent` assigns module admin panels to
-- The module contract quality gate validates at generation time that every `admin.yaml` panel `page` field resolves to a declared page id
+- The standard catalog supplies labels, icons, paths and order. Every new
+  app gets overview, usage, operations and settings. Sign-in adds access.
+- Module and pack panels contribute their `page` values. An admitted split
+  backend contributes its typed panel sections. The Factory never imports
+  generated Python to discover them.
+- A verified pack may contribute a new page such as `/admin/commerce`.
+  For a new app-owned page, declare its id, label, path and display settings.
+  An explicit definition replaces a default by id. A panel needs an enabled
+  app page under `/admin` visible on the platform. Duplicate ids, conflicting
+  routes and unresolved destinations fail assembly.
+- Keep `show_in_navigation` and `surfaces` when customizing an existing page.
+  Workspace and operator pages require an explicit operator design. Selecting
+  a payment provider or exporting deployment files does not grant access.
+  Module permissions and runtime access checks still govern individual panels.
 
-**Operator-only pages:**
-
-| Page id | Inclusion condition | Path |
-|---|---|---|
-| `hosting` | `capability_packs` explicitly targets hosted/operator app management such as `hosting` or hosted deployment records; portable deployment artifacts alone do not qualify | `/apps/:appId/hosting` |
-
-Add new operator-only pages here when a managed capability context introduces a new operator surface. Do not add them to the standard inclusion rules.
-
-The assembly tool must include `admin/admin_registry.yaml` in the final bundle output.
+On a scoped revision, an empty list preserves the existing file byte for byte.
+For an intentional registry edit or repair supply the complete corrected list.
+Only the registry owner may repair `admin/admin_registry.yaml`. Full-page
+React routes remain in the UI route manifest and component registry.
 
 ### 3. save_app_schema
 
@@ -2118,6 +2424,9 @@ The existing attempt cap and no-progress guard remain authoritative.
 Both the standalone save tool and task-batch materializer validate custom page
 file ownership through `generator_support.code_files.validate_custom_page_files`
 and use the same route manifest, component registry, and page file renderer.
+For a custom page whose only use of the identifier `PageFrame` is as a JSX tag,
+the renderer supplies its named import from `@mozaiks/chat-ui`. Existing bindings,
+ambiguous scopes and invalid syntax stay unchanged.
 The registry is derived from typed `page_files` and their registration keys;
 agents do not supply an extra `ui_index` field or put `ui/index.js` or
 `ui/route_manifest.json` inside `page_files`. Non-page and traversal paths are
@@ -2142,6 +2451,67 @@ action contracts require repair by their owner, and failed saves remain visible
 with a retry action. These are generation instructions, not proof that emitted
 code complies: browser/runtime acceptance must verify the actual controls,
 failure recovery, and persistence behavior without weakening the approved scope.
+
+## Interrupted final service task
+
+If the process stops after dispatch but before receiving a usable result, the
+provider may already have charged for that attempt. Studio pauses the parent
+turn with `TASK_BATCH_RECOVERY_REQUIRED`. Reopening the chat cannot authorize
+another attempt. Keep the original usage reservation until separately reconciled.
+
+For a local genesis build, an operator with access to the Studio database can
+provide a replacement when the only remaining task is a first-attempt
+`business_services` task. Stop the Studio worker and use the original checkout,
+Factory workflow root and Mongo configuration. Preserve a database snapshot.
+Review the source in the local `ServiceOutput` JSON file before admitting it.
+Only the interrupted task's declared Python files are eligible. Never use
+an untrusted submission or expose this command as a web endpoint.
+
+```shell
+python -m scripts.recover_app_task --app-id <chat-app-id> --chat-id <chat-id> --build-id <build-id> --task-id <task-id> --submission <service-output.json>
+```
+
+The default operation validates the replacement and prints an approval digest
+without advancing the channel. Inspect the preserved tasks, file list, next
+agent and build identity. To commit, repeat the same command with
+`--approve <digest>`. Both operations acquire the distributed chat lease,
+hydrate the active AG2 channel, and check the owner, active build, plan,
+inventory, dependency graph, contract fingerprint and accepted file hashes.
+An approval binds one checkpoint and one normalized result.
+
+One AG2 packet records the operator-supplied output and advances the original
+turn to the declared successor. The original attempt count and unknown outcome
+are retained. A second submission is rejected. No provider client is started.
+Subsequent Studio continuation may call downstream agents. The completed
+batch still requires normal assembly, validation and app acceptance.
+
+### Recover an exhausted partial batch without provider calls
+
+When the planner has already emitted its reply, a failed Studio chat can
+have a saved `partial` batch and a build marked `needs_revision`. Stop the
+worker, preserve a database snapshot and review the local replacement
+sources before running this command against the selected local build.
+
+```shell
+python -m scripts.recover_app_task --app-id <chat-app-id> --chat-id <chat-id> --build-id <build-id> --failed-batch --submission <outputs.json>
+```
+
+Supply a JSON object keyed by the exact failed task IDs. Each value must
+match its assigned worker's structured output. This path admits only
+exhausted `execution_failed` service and custom page tasks with accepted
+prerequisites, no rejected output and no pending or in-flight batch tasks.
+The provider may still have an unsettled request. Keep its reservation.
+The tool checks both the saved session and the AG2 log. It validates the
+complete set through normal file admission. For unseeded page provenance
+it uses the saved planner packet time so repeated reviews agree.
+
+Inspect the report and repeat the same command with `--approve <digest>`
+to append one context update. This preserves the planner reply, cursor,
+accepted outputs, failure history and attempt counts. Replacement outputs
+are marked `operator_supplied`. The failed session remains an audit record.
+Continue from the recovered AG2 context through assembly and validation
+before accepting the app. Recovery never updates the provider ledger,
+authorizes another request or proves that a timed-out request was unbilled.
 
 
 

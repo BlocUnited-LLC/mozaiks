@@ -13,8 +13,8 @@ exact scope-bound pack-contract selection, and every ownership fact is
 derived from digest-verified bytes.  There is no caller-constructible
 authority token anywhere on the public resolution API.
 
-The corpus is discovered independently from the checked-in factory packs and
-pinned: 11 modules, 72 actions, all certifying end to end through
+The corpus is discovered independently from the checked-in factory packs.
+The census pins the module and action counts. Every action certifies through
 ``resolve_module_action_implementation`` with exact verified bytes for the
 manifest, leaf, base, AND pack contract (the blob-read count proves the
 contract bytes are actually read), and the #484 closed request import.
@@ -53,7 +53,8 @@ OTHER_SCOPE = ExecutionAccessScopeRef(tenant_id="tenant", workspace_id="elsewher
 OTHER_TENANT = ExecutionAccessScopeRef(tenant_id="rival", workspace_id="workspace")
 
 EXPECTED_MODULE_COUNT = 11
-EXPECTED_ACTION_COUNT = 73
+# Includes commerce.get_order_summary for the authenticated View Order page.
+EXPECTED_ACTION_COUNT = 77
 
 
 def _discover_split_modules() -> list[tuple[str, str]]:
@@ -101,11 +102,7 @@ async def _put(content_store, data: bytes) -> str:
     return digest
 
 
-# Source selections use APP_BUNDLE_ROOT: the canonical layout registry
-# registers the module_backend_base_handler family at app scope (the
-# module-relative sibling row does not exist yet — a registry asymmetry
-# outside this slice's scope).  Pack-contract selections are bounded
-# workspace-root build-context inputs.
+# Pack contracts are workspace build inputs regardless of module source scope.
 def _module_selection(*, digest: str, module: str) -> SelectedContractArtifact:
     return SelectedContractArtifact(
         contract_ref=ChildContractRef(
@@ -131,14 +128,15 @@ def _source_selection(
     module: str,
     file_name: str,
     scope: ExecutionAccessScopeRef = SCOPE,
+    module_relative: bool = False,
 ) -> SelectedAccountedArtifact:
     return SelectedAccountedArtifact(
         scope=scope,
         artifact=AccountedArtifact(
             address=ArtifactAddress(
-                path_scope=PathScope.APP_BUNDLE_ROOT,
-                placeholder_values=(),
-                path=f"modules/{module}/backend/{file_name}",
+                path_scope=PathScope.MODULE_RELATIVE if module_relative else PathScope.APP_BUNDLE_ROOT,
+                placeholder_values=(("module_id", module),) if module_relative else (),
+                path=f"backend/{file_name}" if module_relative else f"modules/{module}/backend/{file_name}",
             ),
             content_digest=digest,
         ),
@@ -704,6 +702,28 @@ async def test_cross_scope_source_selections_reject(content_store) -> None:
             )
 
 
+async def test_matching_module_relative_handlers_certify_real_pack_bytes(content_store) -> None:
+    staged = await _stage_module(content_store, "files", "files")
+    resolved = await resolve_module_action_implementation(
+        staged["module_selection"],
+        _source_selection(
+            digest=staged["handler_digest"], module="files", file_name="handler.py", module_relative=True,
+        ),
+        action_id="get_file",
+        content_store=content_store,
+        requesting_scope=SCOPE,
+        base_handler_selection=_source_selection(
+            digest=staged["base_digest"], module="files", file_name="base_handler.py", module_relative=True,
+        ),
+        pack_contract_selection=staged["contract_selection"],
+    )
+    proof = resolved.export_proof
+    assert proof.mode is HandlerCertificationMode.CANONICAL_BASE_HANDLER
+    assert proof.content_digest == staged["handler_digest"]
+    assert proof.base_content_digest == staged["base_digest"]
+    assert proof.split_contract_content_digest == staged["contract_digest"]
+
+
 async def test_base_content_hostiles_reject(content_store, tmp_path) -> None:
     staged = await _stage_module(content_store, "files", "files")
 
@@ -764,23 +784,11 @@ async def test_base_content_hostiles_reject(content_store, tmp_path) -> None:
             contract_selection=_contract_selection(digest=messaging_digest, pack="messaging"),
         )
 
-    # Scope mismatch between leaf and base selections: the module-relative
-    # base row is unregistered today, so the mismatch rejects at the layout
-    # proof; the explicit same-scope rule remains as defense-in-depth.
-    module_scope_base = SelectedAccountedArtifact(
-        scope=SCOPE,
-        artifact=AccountedArtifact(
-            address=ArtifactAddress(
-                path_scope=PathScope.MODULE_RELATIVE,
-                placeholder_values=(("module_id", "files"),),
-                path="backend/base_handler.py",
-            ),
-            content_digest=staged["base_digest"],
-        ),
+    # Both paths are registered. A leaf and its base must still share one scope.
+    module_scope_base = _source_selection(
+        digest=staged["base_digest"], module="files", file_name="base_handler.py", module_relative=True,
     )
-    with pytest.raises(
-        ImplementationArtifactError, match="no canonical layout row|same module scope"
-    ):
+    with pytest.raises(ImplementationArtifactError, match="same module scope"):
         await _resolve(module_scope_base)
 
 

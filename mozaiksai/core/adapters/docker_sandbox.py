@@ -20,6 +20,7 @@ import shutil
 import tarfile
 import tempfile
 from pathlib import PurePosixPath
+from time import monotonic
 
 _ENV_KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$", re.IGNORECASE)
 from typing import Any
@@ -232,7 +233,8 @@ class DockerSandboxAdapter:
                "--memory-swap=2g", "--log-driver=none",
                "--tmpfs", "/workspace:rw,nosuid,nodev,size=128m,uid=0,gid=10001,mode=0750",
                "--tmpfs", "/workspace/logs:rw,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700",
-               "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m,uid=10001,gid=10001,mode=0700",
+               # Allow for WiredTiger journal preallocation alongside MongoDB diagnostics within the 2 GiB limit.
+               "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m,uid=10001,gid=10001,mode=0700",
                "--tmpfs", "/opt/mozaiks/web_shell/node_modules/.vite-temp:rw,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700",
                "--tmpfs", "/opt/mozaiks/web_shell/node_modules/.vite:rw,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700",
                "--tmpfs", "/opt/mozaiks/web_shell/node_modules/.vite-apps:rw,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700"]
@@ -474,26 +476,41 @@ class DockerSandboxAdapter:
         )
         # A successful stop is not evidence that an --rm container is gone.
         # Acceptance must confirm absence before recording worker cleanup.
+        probe = ["docker", "ps", "--all", "--quiet", "--no-trunc", "--filter", f"id={session_id}"]
         attempts = 3 if stop_rc == 0 else 1
         for attempt in range(attempts):
-            rc, stdout, _ = await self._run(
-                ["docker", "ps", "--all", "--quiet", "--no-trunc", "--filter", f"id={session_id}"],
-                timeout=15.0,
-            )
+            rc, stdout, _ = await self._run(probe, timeout=15.0)
             if rc != 0:
+                logger.warning("Docker cleanup probe failed after stop (stop_rc=%d, ps_rc=%d)", stop_rc, rc)
                 return False
             if not stdout.strip():
                 return True
             if attempt < attempts - 1:
                 await asyncio.sleep(0.1)
-        # A stopped container can linger despite --rm. Force removal and
-        # require one final host-side absence check before returning success.
-        await self._run(["docker", "rm", "-f", session_id], timeout=15.0)
-        rc, stdout, _ = await self._run(
-            ["docker", "ps", "--all", "--quiet", "--no-trunc", "--filter", f"id={session_id}"],
-            timeout=15.0,
+        # Auto-removal can still be in progress when rm -f returns. Issue it
+        # once, then share the final probe's time budget across read-only checks.
+        rm_rc, _, _ = await self._run(["docker", "rm", "-f", session_id], timeout=15.0)
+        deadline = monotonic() + 15.0
+        for delay in (0, 0.1, 0.2, 0.4, 0.8, 1.0):
+            if delay:
+                if monotonic() + delay >= deadline:
+                    break
+                await asyncio.sleep(delay)
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            rc, stdout, _ = await self._run(probe, timeout=remaining)
+            if rc != 0:
+                logger.warning(
+                    "Docker cleanup probe failed after removal (stop_rc=%d, rm_rc=%d, ps_rc=%d)", stop_rc, rm_rc, rc,
+                )
+                return False
+            if not stdout.strip():
+                return True
+        logger.warning(
+            "Docker cleanup could not confirm absence after removal (stop_rc=%d, rm_rc=%d)", stop_rc, rm_rc,
         )
-        return rc == 0 and not stdout.strip()
+        return False
 
     def capabilities(self) -> dict[str, Any]:
         return {

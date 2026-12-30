@@ -47,6 +47,10 @@ Without pagination, the existing local portfolio search, filters and summary
 remain available. The shared component does not define hosted app ownership,
 provider calls, or the host's paging API.
 
+My Apps uses the enabled default app portal’s label for its management button
+on desktop and mobile. Missing, blank or non-text labels fall back to
+“Dashboard”. Hosts can still supply the destination through `navigationForApp`.
+
 ## Canonical File
 
 Apps declare dashboard structure in:
@@ -267,6 +271,76 @@ documents: Needs Revision, Review, Deploying ("Being deployed."), Archived
 build conversation, even when an earlier app version passed). An active app
 without a passing app version, such as an imported one, reads "This app is
 live." with a link to its overview.
+
+### Value Engine
+
+Studio declares the `value_engine` portal at `/apps/:appId/value-engine`.
+Its `AppValueEnginePanel` uses the Project document history for the selected
+build and opens the exact concept through the dashboard's owner-authorized
+document endpoint. The panel shows the recorded value proposition, intended
+user, jobs and agreed scope. A current document may still be awaiting review.
+Only the saved concept's review status can identify an approval.
+
+The workflow begins with an interview, before a concept exists. Its research
+step compares the task with existing solutions, records what their features
+are for and gathers possible objections from simulated peers. A new product
+needs a reason to switch. An existing app uses discovery to identify an unmet
+need. An incremental feature needs a measurable improvement over today's
+journey. The original comparison travels into gap analysis and the concept
+review. Hypotheses remain distinct from app context and owner reports.
+
+Owners can include prior anonymized peer notes when starting a saved brief.
+After reviewing simulated perspectives they can edit one question and issue a
+private link at `/peer-review`. The token is in the URL fragment. The server
+stores its digest, accepts a single response from another signed-in user and
+expires the invitation after seven days. No message goes out automatically.
+Only the reviewed question goes to the respondent. Responses are recorded on
+the original concept and excluded from the owner's experiment assessment.
+
+The owner can select another saved version, inspect its proposed test, and
+reopen their observations. Each observation is recorded separately for the
+verified proposal. Reviewing the same proposal carries its observations into
+the decision snapshot. Requesting a different draft starts a fresh test
+history. Superseded versions remain readable. Existing concepts without a
+plan still display their saved contents.
+
+An optional assessment records whether a result supports the proposed
+advantage, favors the existing approach or leaves the question open.
+The suggested next step reflects those explicit assessments. Conflicting
+results call for checking who benefits. Approval remains a separate action.
+
+The panel and the workflow artifact share the same validation controls. An
+optional host component registered as `ValueEngineExtension` renders inside
+those controls after Studio verifies the exact source chat and document.
+The panel supplies `openChat()` to recheck the source and open that chat.
+An extension can display additional evidence without submitting a workflow
+response. It receives the server-verified `scope`, plan, observations, draft
+text and current review state. Hosts must independently authorize their own
+actions and obtain consent before sharing any text with a public service.
+Draft feedback and unsaved observations stay in the current browser tab for
+up to an hour after editing, scoped to the verified owner, app, build, chat
+and review. If browser storage is disabled, drafts stay in memory.
+
+Opening this tab only reads saved records. An unfinished session can be
+resumed through the same server-checked action as Project. Before the first
+concept, a linked, eligible draft offers **Start Value Engine** even when
+the owner has not written a brief. The panel reads
+`/api/studio/apps/{dashboard_app_id}/value-engine/idea`. An authorized draft
+with an empty description opens with “What would you like to build?” A null
+response means the draft is ineligible. A failed lookup offers a retry.
+The standard manual workflow trigger sends the selected dashboard, build
+registry and draft revision. Studio rechecks ownership and applies the normal
+model policy. Only a saved brief can carry optional peer notes into the first
+turn. **Resume Value Engine** returns to the same conversation. An import,
+another active workflow, a changed description, or an unverified saved
+concept cannot start a replacement interview. Project remains available
+for empty drafts.
+
+Expand **SWOT analysis** in the tab for four questions about the idea.
+Once a comparison is saved, the selected concept supplies a proposed
+strength, an assumption that could fail, a possible unmet need and the
+existing alternative people might prefer. Missing details remain questions.
+This view makes no research call and records no observation or approval.
 
 ### Host Sections
 

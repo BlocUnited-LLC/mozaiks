@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from ag2.knowledge import MemoryKnowledgeStore
 from ag2.network import EV_CONTEXT_SET, EV_PACKET, Hub
 
 from mozaiksai.core.adapters.ag2_network_runner import (
+    TASK_BATCH_RECOVERY_REQUIRED,
     AdmittedBatchDispatch,
     AG2NetworkRunner,
     AG2NetworkRunnerRequest,
@@ -126,7 +129,8 @@ async def test_checkpoint_is_unavailable_outside_an_active_packet_hook():
 
 
 @pytest.mark.asyncio
-async def test_same_channel_resume_hydrates_inflight_evidence_before_recovery(monkeypatch):
+@pytest.mark.parametrize("completed", [False, True])
+async def test_parent_without_packet_cannot_repeat_planning_or_workers(monkeypatch, completed):
     from mozaiksai.core.workflow.task_batches import execute_task_batches_for_trigger
 
     store, checkpoints, config = MemoryKnowledgeStore(), [], _config()
@@ -156,31 +160,30 @@ async def test_same_channel_resume_hydrates_inflight_evidence_before_recovery(mo
                     bridge.set(key, value)
             await checkpoint_agent_context()
 
-        async def output_handler(agent_name, packet):
-            context = bridge.snapshot()
-            if resumed:
-                assert context["results"]["_meta"]["in_flight"]["services"]["attempt"] == 2
-                assert context["bundle_repair_attempt_count"] == 2
+        async def dispatch(context, trigger, channel_id):
             await execute_task_batches_for_trigger(
-                workflow_name="RecoveryTest", trigger_agent="Validate" if resumed else "Plan",
+                workflow_name="RecoveryTest", trigger_agent=trigger,
                 batches_config=config, agents={name: object() for name in (
                     "ModelAgent", "ServiceAgent", "PageAgent", "OtherAgent",
                 )}, context_variables=context, fresh_agents_per_task=False,
-                checkpoint=checkpoint, chat_id="chat", app_id="app", parent_channel_id=packet.channel_id,
+                checkpoint=checkpoint, chat_id="chat", app_id="app", parent_channel_id=channel_id,
             )
-            if resumed:
-                assert context["recovery_status"] == "blocked"
-                assert "interrupted" in context["recovery_result"]["blocked_reasons"][0]
-                return
+
+        async def output_handler(agent_name, packet):
+            context = bridge.snapshot()
+            await dispatch(context, "Plan", packet.channel_id)
             _request(context)
             stale.update(deepcopy(context))
             stale["bundle_repair_attempt_count"] = 0
-            context["results"]["_meta"]["in_flight"]["services"] = {"attempt": 2}
-            await checkpoint({"results": context["results"], "recovery_request": context["recovery_request"]})
+            if completed:
+                await dispatch(context, "Validate", packet.channel_id)
+            else:
+                context["results"]["_meta"]["in_flight"]["services"] = {"attempt": 2}
+                await checkpoint({"results": context["results"], "recovery_request": context["recovery_request"]})
             with _workflow_tool_invocation(bridge):
                 bridge.set("bundle_repair_attempt_count", 2)
             await checkpoint_agent_context()
-            raise RuntimeError("process lost after reserving correction")
+            raise RuntimeError("process lost before planner packet")
 
         return AG2NetworkRunnerRequest(
             workflow_name="RecoveryTest", chat_id="chat", app_id="app", agents={"Plan": planner},
@@ -194,11 +197,138 @@ async def test_same_channel_resume_hydrates_inflight_evidence_before_recovery(mo
     first = await AG2NetworkRunner().run(request())
     assert first.status is RunStatus.FAILED
     before = counts.copy()
-    resumed = await AG2NetworkRunner().run(request(resumed=True))
-    assert resumed.status is RunStatus.COMPLETED, resumed.error
-    assert resumed.channel_id == first.channel_id
+    assert counts["services"] == (2 if completed else 1)
+    for message in (None, "Please continue"):
+        attempt = request(resumed=True)
+        attempt.initial_message = message
+        resumed = await AG2NetworkRunner().run(attempt)
+        assert resumed.status is RunStatus.PAUSED
+        assert resumed.close_reason == TASK_BATCH_RECOVERY_REQUIRED
+        assert resumed.input_accepted is False and resumed.live_run is None
+        assert resumed.channel_id == first.channel_id
+        assert resumed.wal == first.wal
+        assert resumed.context_variables["bundle_repair_attempt_count"] == 2
+        meta = resumed.context_variables["results"]["_meta"]
+        if completed:
+            assert meta["status"] == "completed" and not meta["in_flight"]
+        else:
+            assert meta["in_flight"]["services"]["attempt"] == 2
+        assert not attempt.agents["Plan"].ask_calls
+        assert counts == before
+
+    await _check_recovery_pause(monkeypatch, request(resumed=True))
     assert counts == before
-    assert counts["services"] == 1
+
+
+async def _check_recovery_pause(monkeypatch, attempt):
+    from mozaiksai.core.adapters import ag2_orchestration
+    from mozaiksai.core.transport import workflow_bridge
+    from mozaiksai.core.transport.simple_transport import SimpleTransport
+    from mozaiksai.core.workflow import orchestration_patterns
+
+    persistence = SimpleNamespace(
+        chat_has_resumable_run=AsyncMock(return_value=True), append_run_user_message=AsyncMock(),
+        assert_chat_resumable=AsyncMock(return_value=None), get_or_assign_cache_seed=AsyncMock(return_value=None),
+        load_run_events=AsyncMock(return_value=[{}]), fetch_chat_session_extra_context=AsyncMock(return_value={}),
+        mark_chat_completed=AsyncMock(), mark_chat_failed=AsyncMock(), persist_context_variables=AsyncMock(),
+    )
+    transport = SimpleTransport()
+    broadcast = AsyncMock()
+    monkeypatch.setattr(transport, "_broadcast_to_websockets", broadcast)
+    monkeypatch.setattr(SimpleTransport, "get_instance", AsyncMock(return_value=transport))
+    monkeypatch.setattr(orchestration_patterns, "AG2PersistenceManager", lambda: persistence)
+    monkeypatch.setattr(orchestration_patterns, "_load_workflow_config", lambda name: {
+        "config": {"transition_graph": {"transition_rules": attempt.transition_rules}},
+        "initial_agent_name": "Plan", "max_turns": 5, "workflow_startup_mode": "AgentDriven",
+    })
+
+    result = await orchestration_patterns.run_workflow_orchestration(
+        workflow_name=attempt.workflow_name, chat_id=attempt.chat_id, app_id=attempt.app_id, user_id="owner",
+        resume_existing_only=True, knowledge_store=attempt.knowledge_store,
+        agents_factory=AsyncMock(return_value=attempt.agents), context_factory=dict,
+    )
+    assert result["run_status"] == "paused" and result["ag2_close_reason"] == TASK_BATCH_RECOVERY_REQUIRED
+    assert not (result["awaiting_user_input"] or result["run_completed"] or result["failed"])
+    broadcast.assert_awaited_once()
+    event = broadcast.await_args.args[0]
+    assert event["type"] == "chat.error"
+    assert event["data"]["error_code"] == "TASK_BATCH_RECOVERY_REQUIRED"
+    assert "checkpoint" in event["data"]["message"]
+    assert not attempt.agents["Plan"].ask_calls
+    persistence.mark_chat_completed.assert_not_awaited()
+    persistence.mark_chat_failed.assert_not_awaited()
+    persistence.persist_context_variables.assert_not_awaited()
+
+    # Enter through the real cold-input bridge and typed adapter. The refused
+    # message must never be acknowledged, appended or advertised for retry.
+    broadcast.reset_mock()
+    admitted = AsyncMock()
+    adapter = ag2_orchestration.AG2OrchestrationAdapter()
+    monkeypatch.setattr(ag2_orchestration, "get_ag2_adapter", lambda: adapter)
+    monkeypatch.setattr(adapter, "_with_network_store", lambda *args: {
+        "knowledge_store": attempt.knowledge_store,
+        "agents_factory": AsyncMock(return_value=attempt.agents), "context_factory": dict,
+    })
+    monkeypatch.setattr(workflow_bridge, "get_workflow_lifecycle_hooks", lambda name: {})
+    monkeypatch.setattr(workflow_bridge, "chat_execution_lease", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(transport, "_get_or_create_persistence_manager", lambda: persistence)
+    refused = await transport.handle_user_input_from_api(
+        workflow_name=attempt.workflow_name, chat_id=attempt.chat_id, app_id=attempt.app_id,
+        user_id="owner", message="Please continue", on_input_admitted=admitted,
+    )
+    assert refused["status"] == "error" and refused["run_status"] == "paused"
+    assert refused["outcome_announced"] and refused["input_accepted"] is False
+    assert refused["error_code"] == event["data"]["error_code"]
+    assert refused["message"] == event["data"]["message"]
+    broadcast.assert_awaited_once()
+    assert broadcast.await_args.args[0]["type"] == "chat.error"
+    admitted.assert_not_awaited()
+    persistence.append_run_user_message.assert_not_awaited()
+    assert transport.get_live_ag2_workflow_run(attempt.chat_id) is None
+    assert not attempt.agents["Plan"].ask_calls
+
+
+@pytest.mark.asyncio
+async def test_saved_batch_does_not_block_a_later_pending_turn_by_the_same_speaker():
+    store = MemoryKnowledgeStore()
+
+    def request(resume):
+        planner = _DeterministicAgent("Plan", "plan")
+        bridge = ContextVariablesBridge({})
+        planner._mozaiks_context_bridge = bridge
+
+        async def output_handler(agent_name, packet):
+            if resume:
+                bridge.set("advance", False)
+                return
+            if bridge.snapshot().get("advance"):
+                raise RuntimeError("interrupted on a different turn")
+            with _workflow_tool_invocation(bridge, writer_id=TASK_BATCH_WRITER):
+                bridge.set("results", {"_meta": {
+                    "evidence_version": 1, "parent_channel_id": packet.channel_id,
+                    "result_context_key": "results", "batch_id": "build", "status": "completed",
+                }})
+            await checkpoint_agent_context()
+            bridge.set("advance", True)
+
+        return AG2NetworkRunnerRequest(
+            workflow_name="LaterTurn", chat_id="chat", app_id="app", agents={"Plan": planner},
+            initial_agent_name="Plan", initial_message=None if resume else "Build",
+            transition_rules=[
+                {"source_agent": "Plan", "target_agent": "Plan", "transition_type": "condition",
+                 "condition_type": "context_equals", "condition_key": "advance", "condition_value": True},
+                {"source_agent": "Plan", "target_agent": "terminate", "transition_type": "after_turn"},
+            ],
+            knowledge_store=store, agent_output_handler=output_handler, resume_existing_only=resume, idle_timeout_seconds=3,
+        )
+
+    first = request(False)
+    assert (await AG2NetworkRunner().run(first)).status is RunStatus.FAILED
+    assert len(first.agents["Plan"].ask_calls) == 2
+    second = request(True)
+    result = await AG2NetworkRunner().run(second)
+    assert result.status is RunStatus.COMPLETED, result.error
+    assert len(second.agents["Plan"].ask_calls) == 1
 
 
 @pytest.mark.asyncio

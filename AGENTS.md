@@ -324,9 +324,11 @@ When working in or generating app services:
       └── {route}.py
   ```
 - Common adapter areas are `auth/`, `source_control/`, `deployment/`, `dns/`,
-  `registrar/`, `cloud/`, `storage/`, `search/`, `email/`, `database/`,
-  `secrets/`, and `payments/` when the app itself directly owns that provider
-  integration.
+  `registrar/`, `cloud/`, `storage/`, `search/`, `email/`, `database/`, and
+  `secrets/` when the app itself directly owns that provider integration. There
+  is no `payments/` area: MozaiksPay is the only payment provider, and generated
+  apps contain no other payment provider's client, adapter, webhook, SDK or
+  credentials.
 - `services/integrations/{pack_id}_client.py` is the lane for managed-capability API
   clients. Pages and app actions should bind to app-owned facade modules, not
   directly to managed-capability internals.

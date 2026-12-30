@@ -78,6 +78,14 @@ with (state / "calls.jsonl").open("a", encoding="utf-8") as calls:
 if args[:1] == ["info"]:
     sys.exit(int(os.environ["FAKE_DOCKER_INFO_EXIT"]))
 if args[:1] == ["build"]:
+    if args[-1] == "-":
+        # A context sent on standard input: record the files it holds.
+        import io
+        import tarfile
+        with tarfile.open(fileobj=io.BytesIO(sys.stdin.buffer.read())) as tar:
+            context = {member.name: tar.extractfile(member).read().decode("utf-8")
+                       for member in tar.getmembers() if member.isfile()}
+        (state / "context.json").write_text(json.dumps(context), encoding="utf-8")
     # Build output that must never leak into the resolved image ID.
     print("#1 building")
     print("sha256:" + "e" * 64)
@@ -99,9 +107,30 @@ sys.exit(2)
 '''
 
 
+def _clean_checkout(repo: Path) -> str:
+    """Make ``repo`` a committed checkout carrying this repository's revision resolver."""
+    for relative in ("mozaiksai/__init__.py", "mozaiksai/version.py", "mozaiksai/source_revision.py"):
+        (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+        (repo / relative).write_bytes((REPO_ROOT / relative).read_bytes())
+    (repo / "infra/docker").mkdir(parents=True)
+    (repo / "infra/docker/Dockerfile.preview").write_text("FROM committed\n", encoding="utf-8", newline="")
+    (repo / ".gitignore").write_text("__pycache__/\n.env\n", encoding="utf-8")
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "--quiet")
+    for key, value in (("core.autocrlf", "false"), ("commit.gpgsign", "false"),
+                       ("user.name", "Launcher Test"), ("user.email", "launcher-test@example.invalid")):
+        git("config", key, value)
+    git("add", ".")
+    git("commit", "--quiet", "-m", "checkout")
+    return git("rev-parse", "HEAD")
+
+
 def _resolve_validator_image(
     tmp_path, *, dotenv=None, shell_image=None, info_exit=0, build_exit=0, existing="", python_command=None,
-    extra_env=None,
+    extra_env=None, checkout=False, working_files=None,
 ):
     """Run Resolve-ValidatorImage against a fake docker; return (result, calls, output).
 
@@ -122,6 +151,11 @@ def _resolve_validator_image(
         shim = bin_dir / "docker"
         shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n', encoding="utf-8")
         shim.chmod(0o755)
+    if checkout:
+        _clean_checkout(repo)
+    for relative, text in (working_files or {}).items():
+        (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+        (repo / relative).write_text(text, encoding="utf-8")
     if dotenv is not None:
         (repo / ".env").write_text(dotenv, encoding="utf-8", newline="")
     env = {key: value for key, value in os.environ.items() if key != "MOZAIKS_APP_RUNTIME_IMAGE_ID"}
@@ -161,6 +195,46 @@ def test_validator_image_builds_from_the_checkout_and_returns_only_its_id(tmp_pa
     assert Path(build[build.index("--file") + 1]) == tmp_path / "repo" / "infra" / "docker" / "Dockerfile.preview"
     assert Path(build[-1]) == tmp_path / "repo"
     assert "sha256:" + "e" * 64 in output  # the build output stayed on screen
+
+
+def test_validator_image_records_a_clean_checkout_commit_and_nothing_else(tmp_path) -> None:
+    # Studio pins an app only when the image it was checked in records Studio's commit.
+    result, calls, _ = _resolve_validator_image(tmp_path, checkout=True)
+    assert result == f"RESULT={_BUILT_IMAGE_ID};COUNT=1"
+    build = next(call for call in calls if call[:1] == ["build"])
+    head = subprocess.run(["git", "-C", str(tmp_path / "repo"), "rev-parse", "HEAD"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+    assert build[build.index("--build-arg") + 1] == f"MOZAIKS_SOURCE_REVISION={head}"
+    # Built from the commit's files, sent on standard input, with the commit's own recipe.
+    assert build[-1] == "-"
+    assert build[build.index("--file") + 1] == "infra/docker/Dockerfile.preview"
+
+
+def test_validator_image_holds_exactly_the_files_of_the_commit_it_records(tmp_path) -> None:
+    # Edits outside the packaged paths keep the checkout clean for pinning, but
+    # neither a changed recipe nor an untracked file may reach the labelled image.
+    result, calls, _ = _resolve_validator_image(tmp_path, checkout=True, working_files={
+        "infra/docker/Dockerfile.preview": "FROM working-tree\nRUN patch mozaiksai\n",
+        "notes.local": "not committed\n",
+    })
+    assert result == f"RESULT={_BUILT_IMAGE_ID};COUNT=1"
+    build = next(call for call in calls if call[:1] == ["build"])
+    assert build[-1] == "-" and "--build-arg" in build
+    context = json.loads((tmp_path / "state" / "context.json").read_text(encoding="utf-8"))
+    assert context["infra/docker/Dockerfile.preview"] == "FROM committed\n"
+    assert "notes.local" not in context
+    # git archive writes working-tree line endings (CRLF under core.autocrlf on Windows); compare content.
+    assert context["mozaiksai/source_revision.py"].replace("\r\n", "\n") == (
+        REPO_ROOT / "mozaiksai/source_revision.py").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def test_validator_image_from_a_changed_or_unversioned_checkout_records_no_commit(tmp_path) -> None:
+    # tmp_path/"repo" is not a Git checkout: the image is built, unlabelled, and the owner is told.
+    result, calls, output = _resolve_validator_image(tmp_path)
+    assert result == f"RESULT={_BUILT_IMAGE_ID};COUNT=1"
+    build = next(call for call in calls if call[:1] == ["build"])
+    assert "--build-arg" not in build
+    assert "records no commit" in output
 
 
 _CONFIGURED_IMAGE_ID = "sha256:" + "a" * 64
@@ -380,3 +454,139 @@ def test_local_setup_docs_match_current_repo_dev_scripts() -> None:
 
     assert "http://localhost:8000/health" in setup_skill
     assert "http://localhost:8000/api/health" not in setup_skill
+
+
+# No real daemon or host is required. Copy only the launchers so a developer's
+# checkout, .env, ports and log files cannot participate in the test.
+_LAUNCH_PROBE = r"""
+$ErrorActionPreference = 'Stop'
+function Record-Call([string]$kind) { [IO.File]::AppendAllText($env:TRACE_PATH, $kind + [Environment]::NewLine) }
+function global:docker {
+    if ($args[0] -eq 'info') { Record-Call 'info'; $global:LASTEXITCODE = 0; return }
+    if ($args[0] -eq 'build') { Record-Call 'build'; $global:LASTEXITCODE = 36; return }
+    if ($args[0] -eq 'compose' -and $args[1] -eq 'version') {
+        Record-Call 'compose-version'; $global:LASTEXITCODE = 0; return
+    }
+    if ($args[0] -eq 'compose' -and 'up' -in $args) {
+        Record-Call 'compose-up'; $global:LASTEXITCODE = 36; return
+    }
+    Record-Call 'unexpected'; throw 'unexpected Docker action'
+}
+function global:Start-Process { Record-Call 'backend'; throw 'probe-stop' }
+function global:Stop-Process { Record-Call 'stop'; throw 'unexpected stop' }
+function global:Invoke-WebRequest { throw 'unexpected network' }
+if ((Get-Command docker).CommandType -ne 'Function') { throw 'missing fake CLI' }
+try {
+    if ($env:PROBE -eq 'resolve') {
+        . ./scripts/validator-image.ps1
+        Resolve-ValidatorImage -RepoRoot $PWD.Path
+    } elseif ($env:PROBE -eq 'skip') {
+        & ./scripts/run-studio.ps1 -SkipInfra -SkipValidatorImage -SkipBackendWait
+    } else {
+        & $env:ENTRY
+    }
+} catch {
+    if ($_.Exception.Message -ne 'probe-stop') { [Console]::Error.WriteLine($_.Exception.Message); exit 41 }
+}
+exit $global:LASTEXITCODE
+"""
+
+
+@pytest.mark.parametrize(("entry", "marker", "expected"), [
+    ("run-studio", "supervised", []),
+    ("run-backend", "supervised", []),
+    ("run-infra", "supervised", []),
+    ("skip", "supervised", []),
+    ("resolve", "supervised", []),
+    ("run-studio", "MOZAIKS_RUN_STUDIO_DOCKER_TEST", []),
+    ("run-backend", "MOZAIKS_RUN_GENERATED_APP_DOCKER_SMOKE", []),
+    ("run-infra", "MOZAIKS_RUN_REPO_HOST_DOCKER_SMOKE", []),
+    ("skip", "MOZAIKS_RUN_STUDIO_DOCKER_TEST", []),
+    ("resolve", "MOZAIKS_RUN_REPOSITORY_DOCKER_PROOF", []),
+    ("run-studio", "MOZAIKS_RUN_ACP_CONTAINER_PROOF", []),
+    ("run-studio", "MOZAIKS_RUN_ACP_WORKER_IMAGE_PROOF", []),
+    ("run-backend", "MOZAIKS_RUN_SEALED_DOCKER_SMOKE", []),
+    ("run-backend", "MOZAIKS_RUN_SUBSCRIPTION_TOKEN_DOCKER_SMOKE", []),
+    ("run-infra", "MOZAIKS_TEST_CONTAINED_SMOKE_IMAGE", []),
+    ("run-infra", "MOZAIKS_QUALIFICATION_TEST_IMAGE", []),
+    ("run-studio", None, ["info", "build", "backend"]),
+    ("run-backend", None, ["info", "compose-version", "compose-up"]),
+    ("run-infra", None, ["info", "compose-version", "compose-up"]),
+])
+def test_automated_docker_launch_refuses_before_work(tmp_path, entry, marker, expected):
+    pwsh = shutil.which("pwsh")
+    if not pwsh:
+        pytest.skip("PowerShell 7 (pwsh) is not installed")
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("run-studio", "run-backend", "run-infra", "validator-image", "listening-ports", "dev-path-selection"):
+        shutil.copyfile(REPO_ROOT / "scripts" / f"{name}.ps1", scripts / f"{name}.ps1")
+    compose = tmp_path / "infra/compose/docker-compose.yml"
+    compose.parent.mkdir(parents=True)
+    compose.write_text("services: {}\n", encoding="utf-8")
+    trace = tmp_path / "events"
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "PATHEXT", "TEMP", "TMP") if k in os.environ}
+    env.update(PATH=str(Path(pwsh).resolve().parent), HOME=str(tmp_path), CI="true", ENV="test",
+               MOZAIKS_RUN_STUDIO_DOCKER_TEST="0", POWERSHELL_TELEMETRY_OPTOUT="1",
+               POWERSHELL_UPDATECHECK="Off", ENTRY=str(scripts / f"{entry}.ps1"), PROBE=entry,
+               TRACE_PATH=str(trace))
+    command = [pwsh, "-NoProfile", "-NonInteractive", "-Command", _LAUNCH_PROBE]
+    if marker == "supervised":
+        if sys.platform not in ("linux", "win32"):
+            pytest.skip("The acceptance supervisor requires Linux or Windows")
+        from scripts.isolated_journey_supervisor import (
+            IsolatedJourneySupervisor,
+            JourneyProcessError,
+        )
+
+        log = tmp_path / "launcher.log"
+        original = env.copy()
+        with pytest.raises(JourneyProcessError, match="exit code 41"):
+            with IsolatedJourneySupervisor(timeout_seconds=30) as owner:
+                owner.wait(owner.start(entry, command, cwd=tmp_path, env=env, output_path=log))
+        assert owner.cleanup_verified
+        assert env == original
+        assert not trace.exists()
+        reason = log.read_text(encoding="utf-8")
+        assert "Docker Desktop" in reason and "VHDX" in reason and "backing volume" in reason
+        return
+    if marker:
+        env[marker] = _BUILT_IMAGE_ID if marker.endswith("_IMAGE") else "1"
+    result = subprocess.run(command, env=env, cwd=tmp_path, text=True, capture_output=True, timeout=30)
+    assert (trace.read_text(encoding="utf-8").splitlines() if trace.exists() else []) == expected
+    if marker:
+        assert result.returncode == 41
+        assert "Docker Desktop" in result.stderr and "VHDX" in result.stderr
+        assert "backing volume" in result.stderr and "native Linux" in result.stderr
+    else:
+        assert result.returncode == 36, result.stderr  # the simulated allocation failure
+
+
+async def test_windows_heavy_tests_refuse_before_configuration_or_allocation(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from scripts import _docker_test_run as guard
+    from scripts import isolated_journey_supervisor as supervisor
+    from tests import test_generated_app_container_smoke as smoke
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unverified Desktop reached configuration, allocation or materialization")
+
+    monkeypatch.setattr(guard.sys, "platform", "win32")
+    monkeypatch.setattr(supervisor, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path / "unverified"))
+    monkeypatch.setenv("MOZAIKS_RUN_REPO_HOST_DOCKER_SMOKE", "1")
+    monkeypatch.setenv("MOZAIKS_RUN_GENERATED_APP_DOCKER_SMOKE", "1")
+    monkeypatch.setattr(guard, "_exclusive", unexpected)
+    monkeypatch.setattr(guard._Docker, "command", unexpected)
+    monkeypatch.setattr(smoke, "_assemble_from_payload", unexpected)
+    message = "Docker Desktop.*VHDX.*backing volume.*native Linux"
+    with pytest.raises(guard.GuardError, match=message):
+        guard.ci_preflight()
+    with pytest.raises(guard.GuardError, match=message):
+        smoke.test_repo_host_image_serves_health()
+    with pytest.raises(guard.GuardError, match=message):
+        await smoke.test_materialized_generated_app_image_boots_and_serves_runtime(tmp_path)
+    with pytest.raises(guard.GuardError, match=message):
+        with supervisor.IsolatedJourneySupervisor.docker_journey(timeout_seconds=10, workspace=tmp_path):
+            pytest.fail("unverified Desktop reached a supervised service")

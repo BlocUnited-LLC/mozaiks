@@ -33,6 +33,7 @@ function options() {
 let storage;
 let requests;
 let tokenResponse;
+let discovery;
 let nativeWindow;
 let navigation;
 beforeEach(() => {
@@ -54,11 +55,12 @@ beforeEach(() => {
   };
   globalThis.window = nativeWindow;
   globalThis.sessionStorage = sessionStorage;
+  discovery = {
+    issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`,
+  };
   globalThis.fetch = async (url, request = {}) => {
     requests.push({ url, ...request });
-    return { ok: true, json: async () => url === `${issuer}/token` ? tokenResponse : {
-      issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`,
-    } };
+    return { ok: true, json: async () => url === `${issuer}/token` ? tokenResponse : discovery };
   };
 });
 
@@ -94,7 +96,13 @@ function nativeHost(launchUrl) {
       async open({ url }) {
         host.opens += 1;
         if (host.cancel) { browserListeners.get('browserFinished')(); return; }
-        host.callback = grant(url);
+        const request = new URL(url);
+        if (request.pathname === '/logout') {
+          assert.equal(request.searchParams.get('post_logout_redirect_uri'), callbackUri);
+          host.callback = `${callbackUri}?state=${request.searchParams.get('state')}`;
+        } else {
+          host.callback = grant(url);
+        }
         appListeners.get('appUrlOpen')({ url: host.callback });
       },
       async close() { host.closes += 1; browserListeners.get('browserFinished')?.(); },
@@ -260,6 +268,91 @@ test('a post-logout bootstrap cannot wait on an irrelevant retained native launc
     new Promise((_, reject) => setTimeout(() => reject(new Error('Bootstrap waited on retained intent')), 100)),
   ]);
   assert.equal(reloaded.getAccessToken(), null);
+});
+
+test('a retained external logout during registration cannot consume the next sign-in', async () => {
+  discovery.end_session_endpoint = `${issuer}/logout`;
+  const host = nativeHost();
+  const first = await createNativeAppAuthAdapter(options(), host.dependencies);
+  await first.login();
+  const reloaded = await createNativeAppAuthAdapter(options(), host.dependencies);
+  await reloaded.logout();
+  const logout = host.callback;
+  assert.deepEqual(navigation, ['/login']);
+  assert.equal(storage.get(receiptKey), digest(logout));
+  assert.equal(host.opens, 2);
+
+  const { addListener } = host.dependencies.App;
+  host.dependencies.App.addListener = (name, listener) => {
+    const registration = addListener(name, listener);
+    listener({ url: logout });
+    return registration;
+  };
+  const second = await createNativeAppAuthAdapter(options(), host.dependencies);
+  assert.equal(second.getAccessToken(), null);
+  await second.login();
+  assert.equal(host.opens, 3);
+  assert.equal(requests.filter(request => request.method === 'POST').length, 2);
+  assert.equal(second.getAccessToken(), 'fixture-native-access-token');
+  assert.equal(second.hasPendingAuthorization(), false);
+  assert.equal(storage.get(receiptKey), digest(host.callback));
+  assert.equal(host.closes, 3);
+  assert.equal(host.removed, 6);
+});
+
+for (const mode of ['replayed logout', 'unknown callback', 'cancel after replay']) {
+  test(`native sign-in after Browser.open handles ${mode} in delivery order`, async () => {
+    discovery.end_session_endpoint = `${issuer}/logout`;
+    const host = nativeHost();
+    const first = await createNativeAppAuthAdapter(options(), host.dependencies);
+    await first.login();
+    await first.logout();
+    const logout = host.callback;
+    const { App, Browser } = host.dependencies;
+    const { addListener } = App;
+    const { open } = Browser;
+    let deliver;
+    App.addListener = (name, listener) => {
+      deliver = listener;
+      return addListener(name, listener);
+    };
+    Browser.open = request => {
+      deliver({ url: mode === 'unknown callback' ? `${logout}&unexpected=1` : logout });
+      host.cancel = mode === 'cancel after replay';
+      return open(request);
+    };
+    const second = await createNativeAppAuthAdapter(options(), host.dependencies);
+    if (mode === 'replayed logout') {
+      await second.login();
+      assert.equal(second.getAccessToken(), 'fixture-native-access-token');
+      assert.equal(storage.get(receiptKey), digest(host.callback));
+    } else {
+      await assert.rejects(second.login(), mode === 'cancel after replay' ? /cancelled/ : /Invalid sign-in callback state/);
+      assert.equal(second.getAccessToken(), null);
+    }
+    assert.equal(requests.filter(request => request.method === 'POST').length, mode === 'replayed logout' ? 2 : 1);
+    assert.equal(second.hasPendingAuthorization(), false);
+    assert.equal(host.opens, 3);
+    assert.equal(host.closes, 3);
+    assert.equal(host.removed, 6);
+  });
+}
+
+test('a wrong state from the opened native browser still fails sign-in before token exchange', async () => {
+  const host = nativeHost();
+  const { addListener } = host.dependencies.App;
+  let deliver;
+  host.dependencies.App.addListener = (name, listener) => {
+    deliver = listener;
+    return addListener(name, listener);
+  };
+  host.dependencies.Browser.open = async () => deliver({ url: `${callbackUri}?code=example&state=wrong` });
+  const adapter = await createNativeAppAuthAdapter(options(), host.dependencies);
+  await assert.rejects(adapter.login(), /Invalid sign-in callback state/);
+  assert.equal(requests.some(request => request.method === 'POST'), false);
+  assert.equal(adapter.getAccessToken(), null);
+  assert.equal(adapter.hasPendingAuthorization(), false);
+  assert.equal(host.removed, 2);
 });
 
 test('cancelled native authorization creates no receipt and a fresh attempt can succeed', async () => {

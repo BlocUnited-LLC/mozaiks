@@ -17,6 +17,7 @@ try:
 except Exception:  # pragma: no cover - import failures are surfaced by tests.
     yaml = None  # type: ignore[assignment]
 
+from mozaiksai.core.app_context.context_graph import _tree_sitter_parser
 from mozaiksai.core.runtime.app.auth_contract import APP_AUTH_COMPONENTS
 from mozaiksai.core.runtime.app.page_schema import (
     VALID_PAGE_TYPES,
@@ -157,15 +158,43 @@ def _parse_public_imports(content: str) -> list[str]:
     return imported
 
 
+def jsx_nodes(source: str, *, tsx: bool = False, kinds=("jsx_self_closing_element", "jsx_opening_element", "import_statement")):
+    """Visit selected syntax nodes, including JSX nested in expressions."""
+    parser = _tree_sitter_parser("tsx" if tsx else "javascript")
+    if parser is None:
+        return
+    pending = [parser.parse(source.encode()).root_node]
+    while pending:
+        node = pending.pop()
+        if node.type in kinds:
+            yield node
+        pending.extend(node.named_children)
+
+
 def _class_literals(content: str) -> list[str]:
-    literals: list[str] = []
-    for match in CLASS_LITERAL_RE.finditer(content):
-        for group_name in ("double", "single", "tick", "brace"):
-            value = match.group(group_name)
-            if value:
-                literals.append(value)
-                break
-    return literals
+    return [value for match in CLASS_LITERAL_RE.finditer(content) for value in match.groups() if value]
+
+
+def _jsx_quality_input(content: str, suffix: str) -> tuple[int, str]:
+    """A styled input is not a panel. Its placeholder value is still user copy."""
+    if "className" not in content and "placeholder" not in content:
+        return 0, content
+    source = bytearray(content.encode())
+    shells = 0
+    for node in jsx_nodes(content, tsx=suffix in {".ts", ".tsx"}):
+        tag = node.child_by_field_name("name")
+        if tag is None:
+            continue
+        for attr in node.children_by_field_name("attribute"):
+            if attr.type != "jsx_attribute" or not attr.named_child_count:
+                continue
+            name = attr.named_children[0]
+            if name.text == b"placeholder":
+                source[name.start_byte:name.end_byte] = b" " * (name.end_byte - name.start_byte)
+            if name.text == b"className" and tag.text not in {b"input", b"select", b"textarea", b"button"}:
+                if any(_looks_like_local_card_shell(value) for value in _class_literals(attr.text.decode())):
+                    shells += 1
+    return shells, source.decode()
 
 
 def _looks_like_local_card_shell(class_names: str) -> bool:
@@ -638,11 +667,7 @@ def audit_generated_react_files(
                 f"{filename} renders a raw primary-styled <button>; use the shared Button primitive with a semantic variant."
             )
 
-        local_card_shell_count = sum(
-            1
-            for class_names in _class_literals(content)
-            if _looks_like_local_card_shell(class_names)
-        )
+        local_card_shell_count, copy_source = _jsx_quality_input(content, suffix)
         if local_card_shell_count > 2:
             warnings.append(
                 f"{filename} reimplements {local_card_shell_count} local card/panel shells; use SurfaceCard, Panel, ResourceList, or SummaryStrip."
@@ -671,7 +696,7 @@ def audit_generated_react_files(
                 )
                 break
 
-        matched_copy_flags = copy_flags(content)
+        matched_copy_flags = copy_flags(copy_source)
         if matched_copy_flags:
             warnings.append(
                 f"{filename} contains placeholder/internal copy ({', '.join(sorted(set(matched_copy_flags)))})."

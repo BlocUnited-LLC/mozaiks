@@ -73,7 +73,7 @@ def context(tmp_path, monkeypatch):
     return bridge
 
 
-def _task(task_id, task_type, initial_agent, owned_paths, *, depends_on=()):
+def _task(task_id, task_type, owned_paths, *, depends_on=()):
     return {
         "task_id": task_id,
         "task_type": task_type,
@@ -81,7 +81,6 @@ def _task(task_id, task_type, initial_agent, owned_paths, *, depends_on=()):
         "surface_id": "entries_page" if task_type == "page_bundle" else "content",
         "surface_kind": "ui_only" if task_type == "page_bundle" else "module",
         "execution_target": "AppGenerator",
-        "initial_agent": initial_agent,
         "description": f"Implement {task_id} within its declared files.",
         "initial_message": "Emit only the declared canonical files.",
         "owned_paths": owned_paths,
@@ -117,18 +116,18 @@ def _candidate():
         "readiness_profile": "none", "revenue_model": "free",
         "external_integrations": [], "agent_backend_required": False,
         "build_tasks": [
-            _task("content.contract", "module_contract", "ConfigMiddlewareAgent", [
+            _task("content.contract", "module_contract", [
                 "modules/content/module.yaml", "modules/content/contracts/events.yaml",
             ]),
-            _task("content.models", "data_models", "ModelAgent", ["modules/content/backend/schemas.py"],
+            _task("content.models", "data_models", ["modules/content/backend/schemas.py"],
                   depends_on=["content.contract"]),
-            _task("content.services", "business_services", "ServiceAgent", [
+            _task("content.services", "business_services", [
                 "modules/content/backend/handler.py", "modules/content/backend/service.py",
                 "modules/content/backend/repo.py", "modules/content/backend/policy.py",
             ], depends_on=["content.models"]),
-            _task("content.fixtures", "module_contract", "ConfigMiddlewareAgent", [FIXTURES],
+            _task("content.fixtures", "module_contract", [FIXTURES],
                   depends_on=["content.contract"]),
-            _task("entries.page", "page_bundle", "AppSchemaAgent", [PAGE],
+            _task("entries.page", "page_bundle", [PAGE],
                   depends_on=["content.services", "content.fixtures"]),
         ],
         "pending_schema_migration": None,
@@ -157,6 +156,8 @@ def test_exact_app_plan_json_releases_pack_backend_and_preserves_app_work(regist
     stored = detach(context.get("app_build_plan"))
     tasks = {task["task_id"]: task for task in stored["build_tasks"]}
     assert set(tasks) == {"content.fixtures", "entries.page"}
+    assert tasks["content.fixtures"]["initial_agent"] == "ConfigMiddlewareAgent"
+    assert tasks["entries.page"]["initial_agent"] == "AppSchemaAgent"
     assert tasks["content.fixtures"]["owned_paths"] == [FIXTURES]
     assert tasks["content.fixtures"]["depends_on"] == []
     assert tasks["entries.page"]["owned_paths"] == [PAGE]
@@ -185,7 +186,7 @@ def test_app_authored_module_keeps_optional_event_ownership_beside_a_template_pa
         "label": "Notes", "summary": "App-owned annotation behavior.",
     })
     plan["build_tasks"].append({
-        **_task("notes.contract", "module_contract", "ConfigMiddlewareAgent", ["modules/notes/module.yaml"]),
+        **_task("notes.contract", "module_contract", ["modules/notes/module.yaml"]),
         "capability_pack_id": "notes", "surface_id": "notes",
     })
     plan["generation_order"].append("notes.contract")
@@ -200,6 +201,7 @@ def test_app_authored_module_keeps_optional_event_ownership_beside_a_template_pa
     assert tasks["notes.contract"]["owned_paths"] == [
         "modules/notes/module.yaml", "modules/notes/contracts/events.yaml",
     ]
+    assert tasks["notes.contract"]["initial_agent"] == "ConfigMiddlewareAgent"
     assert tasks["content.fixtures"]["owned_paths"] == [FIXTURES]
     assert not pack_owned_output_paths(context).intersection(
         path for task in tasks.values() for path in task["owned_paths"]
@@ -214,6 +216,7 @@ def test_app_authored_module_keeps_optional_event_ownership_beside_a_template_pa
     (("AppBuildPlan", "build_tasks", 0, "task_type"), "generate_everything", "enum"),
     (("AppBuildPlan", "unexpected_runtime_owner"), "model", "extra_forbidden"),
     (("AppBuildPlan", "build_tasks", 0, "owner"), "model", "extra_forbidden"),
+    (("AppBuildPlan", "build_tasks", 0, "initial_agent"), "ConfigMiddlewareAgent", "extra_forbidden"),
 ])
 def test_invalid_pack_planning_json_rejects_before_any_plan_is_saved(registry, context, path, value, error):
     candidate = _candidate()

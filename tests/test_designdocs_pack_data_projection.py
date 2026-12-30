@@ -275,6 +275,41 @@ def test_strict_design_saves_pack_data_and_optional_app_collection_after_review(
     persistence[2].assert_awaited_once()
 
 
+def test_unusable_pack_reselects_before_review_then_saves_app_only(content_context, persistence, monkeypatch):
+    _select(content_context)
+    review = AsyncMock(side_effect=AssertionError("An unusable pack cannot reach owner review"))
+    monkeypatch.setattr(save_design_doc, "use_ui_tool", review)
+    bundle = inventory._bundle(pricing=False)
+    result = inventory._save(content_context, bundle)
+    assert result["outcome"] == "reselect", result
+    assert result["reason"] == "pack_role_mismatch"
+    assert "content.create_entry" in content_context.get("design_docs_save_feedback")
+    assert content_context.get("design_docs_save_attempts") == 1
+    assert not content_context.get("design_docs_review_requested_changes")
+    assert content_context.get("access_policy") is None
+    assert content_context.get("data_contract") is None
+    persistence[2].assert_not_awaited()
+    review.assert_not_awaited()
+    assert select_capability_packs([], context_variables=content_context)["status"] == "selected"
+    assert inventory._save(content_context, bundle)["outcome"] == "saved"
+    assert not content_context.get("access_policy")["grants"]
+    assert all(row["surface_id"] != "content" for row in content_context.get("data_contract")["surfaces"])
+    persistence[2].assert_awaited_once()
+    review.assert_not_awaited()
+
+
+def test_repeated_unsatisfied_pack_choice_exhausts_the_structural_budget(content_context, persistence, monkeypatch):
+    review = AsyncMock()
+    monkeypatch.setattr(save_design_doc, "use_ui_tool", review)
+    for attempt, outcome in enumerate(("reselect", "reselect", "blocked"), start=1):
+        _select(content_context)
+        inventory._save(content_context, inventory._bundle(pricing=False))
+        assert content_context.get("design_docs_save_outcome") == outcome
+        assert content_context.get("design_docs_save_attempts") == attempt
+    review.assert_not_awaited()
+    persistence[2].assert_not_awaited()
+
+
 @pytest.mark.parametrize("selection", [[], ["mobile"]])
 def test_pack_data_reference_requires_a_verified_collection(content_context, persistence, monkeypatch, selection):
     assert select_capability_packs(selection, context_variables=content_context)["status"] == "selected"

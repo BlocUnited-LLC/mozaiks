@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { scheduleArtifactRestore } from '../session/artifactRestore';
 
 import resolveWorkflow from '../utils/resolveWorkflow';
 import {
@@ -52,6 +53,7 @@ const filterArtifactPanelMessages = (messages) => {
 };
 
 export function useConversationModeController({
+  wsRef,
   activeGeneralChatId,
   conversationMode,
   refreshGeneralSessions,
@@ -70,6 +72,8 @@ export function useConversationModeController({
   setIsSidePanelOpen,
   setCurrentArtifactMessages,
   currentChatId,
+  artifactRevisionRef,
+  currentChatIdRef,
   setCurrentChatId,
   activeChatId,
   sanitizeVisibleWorkflowMessages,
@@ -503,8 +507,52 @@ export function useConversationModeController({
     }
 
     const resolvedWorkflow = targetWorkflow || currentWorkflowName || resolveWorkflow();
+    const sharedWorkflowMessages = sanitizeVisibleWorkflowMessages(workflowMessagesSharedRef.current);
+    const cachedWorkflowMessages = sanitizeVisibleWorkflowMessages(workflowMessagesCacheRef.current);
+    const pendingInlineIds = new Set();
+    const storedWorkflowTranscript = readStoredWorkflowTranscriptSnapshot(targetChatId, pendingInlineIds);
+    const storedWorkflowTranscriptMatches = Boolean(
+      storedWorkflowTranscript
+      && (
+        !storedWorkflowTranscript.workflowName
+        || !resolvedWorkflow
+        || storedWorkflowTranscript.workflowName === resolvedWorkflow
+      )
+    );
+    const storedWorkflowMessages = storedWorkflowTranscriptMatches
+      ? sanitizeVisibleWorkflowMessages(storedWorkflowTranscript.messages)
+      : [];
+    const selectedWorkflowTranscript = selectBestWorkflowTranscriptMessages([
+      { source: 'shared', messages: sharedWorkflowMessages },
+      { source: 'cached', messages: cachedWorkflowMessages },
+      { source: 'stored', messages: storedWorkflowMessages },
+    ]);
+    const selectedWorkflowMessages = selectedWorkflowTranscript?.messages || [];
+
+    // A fresh Ask tab may have only the disk transcript, which omits pending
+    // decisions. Ask the current socket for a scoped replay in that case.
     const replayOnSwitch = options?.replayOnSwitch !== false;
-    const suppressConnectReplay = !replayOnSwitch;
+    const missingReview = storedWorkflowTranscript?.workflowName === resolvedWorkflow
+      && [...pendingInlineIds].some(id => currentChatIdRef?.current !== targetChatId
+        || currentWorkflowNameRef.current !== resolvedWorkflow
+        || !selectedWorkflowMessages.some(row => row.toolCall?.tool_call_id === id
+          && row.toolCall.workflow_name === resolvedWorkflow));
+
+    // The authenticated Ask socket can have a pending review before there is any disk snapshot.
+    const connection = wsRef?.current;
+    const hint = connection?.askReviews;
+    const missingSocketReview = hint && hint.chat_id === targetChatId && hint.workflow_name === resolvedWorkflow
+      && hint.app_id === currentAppId && hint.user_id === currentUserId
+      && currentChatIdRef.current === targetChatId && currentWorkflowNameRef.current === resolvedWorkflow
+      && [...hint.ids].some(([id, expected]) => {
+        const cached = selectedWorkflowMessages.find(row => row.toolCall?.tool_call_id === id
+          && row.toolCall.workflow_name === resolvedWorkflow);
+        if (expected.completed) return Boolean(cached && !cached.tool_call_completed);
+        if (cached?.tool_call_completed) return false;
+        return !cached || cached.toolCall.payload?.review_id !== expected.reviewId
+          || (cached.toolCall.response_available !== false) !== expected.available;
+      });
+    const suppressConnectReplay = !replayOnSwitch && !missingReview && !missingSocketReview;
 
     setCurrentChatId(targetChatId);
     setActiveChatId(targetChatId);
@@ -525,40 +573,25 @@ export function useConversationModeController({
     logChatPersistence('workflow_resume_requested', {
       chatId: targetChatId,
       workflowName: resolvedWorkflow,
-      replayOnSwitch,
+      replayOnSwitch: !suppressConnectReplay,
       suppressConnectReplay,
     });
-
-    const sharedWorkflowMessages = sanitizeVisibleWorkflowMessages(workflowMessagesSharedRef.current);
-    const cachedWorkflowMessages = sanitizeVisibleWorkflowMessages(workflowMessagesCacheRef.current);
-    const storedWorkflowTranscript = readStoredWorkflowTranscriptSnapshot(targetChatId);
-    const storedWorkflowTranscriptMatches = Boolean(
-      storedWorkflowTranscript
-      && (
-        !storedWorkflowTranscript.workflowName
-        || !resolvedWorkflow
-        || storedWorkflowTranscript.workflowName === resolvedWorkflow
-      )
-    );
-    const storedWorkflowMessages = storedWorkflowTranscriptMatches
-      ? sanitizeVisibleWorkflowMessages(storedWorkflowTranscript.messages)
-      : [];
-    const selectedWorkflowTranscript = selectBestWorkflowTranscriptMessages([
-      { source: 'shared', messages: sharedWorkflowMessages },
-      { source: 'cached', messages: cachedWorkflowMessages },
-      { source: 'stored', messages: storedWorkflowMessages },
-    ]);
-    const selectedWorkflowMessages = selectedWorkflowTranscript?.messages || [];
 
     const sent = sendWsMessage({
       type: 'chat.switch_workflow',
       chat_id: targetChatId,
-      replay_on_switch: replayOnSwitch,
+      replay_on_switch: !suppressConnectReplay,
     });
 
     if (sent) {
+      if (hint) connection.askReviews = null;
+      if (!replayOnSwitch && !suppressConnectReplay && connection?.chatId === targetChatId) {
+        connection.awaitingAskReplay = true;
+      }
       setConversationMode('workflow');
       generalMessagesCacheRef.current = messagesRef.current;
+      // URL synchronization must not submit a second switch on Ask return.
+      if (!replayOnSwitch && queryResumeHandledRef) queryResumeHandledRef.current = `${targetChatId}:${resolvedWorkflow}`;
       if (suppressConnectReplay) {
         const restoredWorkflowMessages = [...selectedWorkflowMessages];
         workflowReplayPendingRef.current = false;
@@ -580,17 +613,19 @@ export function useConversationModeController({
         workflowMessagesCacheRef.current = [];
       }
       if (typeof restoreStoredArtifactForChat === 'function') {
-        setTimeout(() => {
+        scheduleArtifactRestore(artifactRevisionRef, () => {
+          if (currentChatIdRef && currentChatIdRef.current !== targetChatId) return;
           const restored = restoreStoredArtifactForChat(targetChatId, resolvedWorkflow);
-          if (!restored && typeof hydrateServerArtifactForChat === 'function') {
+          // Revalidate serialized artifacts independently of inline replay.
+          if ((!restored || !replayOnSwitch) && typeof hydrateServerArtifactForChat === 'function') {
             Promise.resolve(hydrateServerArtifactForChat({
               chatId: targetChatId,
               workflowName: resolvedWorkflow,
-              reason: 'resume_workflow_session_artifact_restore_miss',
+              reason: restored ? 'revalidate_workflow_artifact' : 'resume_workflow_session_artifact_restore_miss',
               force: true,
             }));
           }
-        }, 100);
+        });
       }
       return true;
     }
@@ -601,6 +636,9 @@ export function useConversationModeController({
   }, [
     currentWorkflowName,
     currentWorkflowNameRef,
+    wsRef,
+    currentAppId,
+    currentUserId,
     generalMessagesCacheRef,
     messagesRef,
     sanitizeVisibleWorkflowMessages,
@@ -613,6 +651,9 @@ export function useConversationModeController({
     setMessagesWithLogging,
     rememberWorkflowChat,
     selectBestWorkflowTranscriptMessages,
+    artifactRevisionRef,
+    queryResumeHandledRef,
+    currentChatIdRef,
     restoreStoredArtifactForChat,
     readStoredWorkflowTranscriptSnapshot,
     hydrateServerArtifactForChat,
@@ -671,7 +712,8 @@ export function useConversationModeController({
     try {
       if (mode === 'ask') {
         queryResumeHandledRef.current = null;
-        consumeNavigationQueryParams(['mode', 'resume', 'chat_id', 'force_ask', 'general_chat_id', 'generalChatId']);
+        // Leaving the workflow query behind would immediately route Ask back to the workflow.
+        consumeNavigationQueryParams(['mode', 'workflow', 'resume', 'chat_id', 'force_ask', 'general_chat_id', 'generalChatId']);
         ensureGeneralMode(queryGeneralChatId);
         if (queryGeneralChatId) {
           setActiveGeneralChatId(queryGeneralChatId);
@@ -828,6 +870,8 @@ export function useConversationModeController({
                 refreshWorkflowSessions();
                 return;
               }
+              // A failed replay request must not reactivate a stale cached approval.
+              if (!workflowConnectReplayPolicyRef?.current?.suppressHistoryReplay) return;
               // Chat exists but WS send failed (e.g. dead connection during mode toggle).
               // Restore mode/messages from cache and let the WS reconnect naturally — do
               // NOT fall through to startEntryWorkflowSession which would create a new
@@ -886,6 +930,8 @@ export function useConversationModeController({
               return;
             }
 
+            // Stay in Ask until this chat can be revalidated. Do not try another chat.
+            if (!workflowConnectReplayPolicyRef?.current?.suppressHistoryReplay) return;
             // Chat exists but WS send failed — record the first valid candidate so we
             // can restore from it below without starting a new workflow.
             if (!foundExistingSessionChatId) {

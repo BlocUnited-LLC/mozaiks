@@ -13,7 +13,7 @@ import { fetchProjectDocument } from './projectRoomApi.js'
 import { documentContent, documentDecisionMatches, documentName, projectDocumentPath, versionDate, versionStatus } from './projectRoomModel.js'
 import { studioFetch } from './studioApi.js'
 
-function ResumeDocument({ appId, descriptor }) {
+export function ResumeDocument({ appId, descriptor }) {
   const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)

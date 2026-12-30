@@ -59,7 +59,7 @@ def _context(pack_id, *, subscription=None):
         "owned_mutations": ["create_product", "update_product", "archive_product", "adjust_inventory", "add_cart_item",
                             "update_cart_item", "remove_cart_item", "clear_cart", "start_checkout",
                             "record_checkout_result", "update_order_status"],
-        "custom_reads": ["list_products", "get_product", "get_cart", "list_orders", "get_order"],
+        "custom_reads": ["list_products", "get_product", "get_cart", "list_orders", "get_order", "get_order_summary"],
     }]} if pack_id == "commerce" else None
     return Context(reviewed_pack_fixture(factory_context({
         "app_id": "pack-compiler-proof", "capability_packs": [row], "data_contract": contract,

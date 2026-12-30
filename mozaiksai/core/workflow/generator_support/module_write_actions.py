@@ -1,12 +1,10 @@
 """Construct canonical writes and typed record shapes from approved entity ownership.
 
-Every collection a generated module writes through module actions receives
-code-owned ``create_<entity>``, ``update_<entity>`` and ``delete_<entity>``
-actions, a code-rendered ``backend/schemas.py`` and the handler, service and
-repository functions that implement them. The data contract decides the record
+For module-action collections, render only the approved canonical operations,
+``backend/schemas.py`` and the handler, service and repository functions
+that implement those operations. The data contract decides the record
 id field, the stamped timestamps and the writable fields; the runtime scopes
-and stamps ownership. ServiceAgent adds business logic only through the
-optional module-level hooks the rendered service calls.
+and stamps ownership. ServiceAgent owns custom actions and optional write hooks.
 """
 from __future__ import annotations
 
@@ -28,10 +26,14 @@ from mozaiksai.core.runtime.app.module_loader import (
 from mozaiksai.core.runtime.app.paths import APP_AUTH_CONFIG_PATH, normalize_app_path
 from mozaiksai.core.runtime.app.result_schema import result_object_schema
 from mozaiksai.core.runtime.persistence.collection_writes import (
+    EXPECTED_UPDATED_AT,
     SCOPE_FIELDS,
     approved_write_request,
     canonical_write_fields,
     canonical_write_input_schema,
+    checked_version_target,
+    version_identity,
+    versioned_record_target,
 )
 from mozaiksai.core.semantics.closed_contract_schema import import_closed_contract_schema
 from mozaiksai.core.workflow.context.frozen import detach
@@ -67,14 +69,19 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     unapproved_module_actions_error,
 )
 from mozaiksai.core.workflow.generator_support.module_authored_code import (
+    RECORD_PRECONDITION_HINT,
+    action_input_keys,
     canonical_handler_class,
     parse_rendered_python,
     prune_repository,
+    reads_record_precondition,
     reconcile_emit_literals,
+    service_entrypoints,
     source_lines,
 )
 from mozaiksai.core.workflow.generator_support.module_read_actions import (
     _owned_collections,
+    _property,
     _replace_functions,
     close_module_read_actions,
 )
@@ -173,6 +180,10 @@ def _record_schema(shape: dict[str, Any]) -> dict[str, Any]:
         properties[field_name] = declaration
         if field.get("required"):
             required.append(field_name)
+    # Keep the response in sync with the generated record serializer and list/get.
+    if shape["id_field"] == "_id" and "_id" not in properties:
+        properties["_id"] = {"type": "string"}
+        required.append("_id")
     result: dict[str, Any] = {"type": "object", "properties": properties}
     if required:
         result["required"] = required
@@ -795,6 +806,69 @@ def _require_declared_design_actions(module_id: str, manifest: dict[str, Any], d
         )
 
 
+def _close_record_versions(
+    module_id: str, bundle: dict[str, Any], collections: list[dict[str, Any]],
+    design_surface_map: Any, excluded: set[str], write_shapes: list[dict[str, Any]],
+) -> None:
+    """Bind a reviewed custom mutation to the version its caller actually saw."""
+    if not collections:
+        return
+    mutations = {
+        name for surface in (detach(design_surface_map) or {}).get("surfaces") or []
+        if surface.get("surface_id") == module_id and surface.get("surface_kind") == "module"
+        and surface.get("owner") == "app" for name in surface.get("owned_mutations") or []
+    }
+    if not mutations:
+        return
+    for collection in collections:
+        mutations.difference_update(canonical_write_action_id(collection["entity"], op) for op in CANONICAL_WRITE_OPERATIONS)
+        mutations.difference_update(canonical_read_action_id(collection["name"], op) for op in ("get", "list"))
+    mutations -= excluded
+    selectors: dict[str, str] = {}
+    for action in bundle["module_yaml"].get("actions") or []:
+        name = action.get("id")
+        if name not in mutations or action.get("api_surface") in _RESTRICTED_SURFACES:
+            continue
+        schema = action.get("input_schema")
+        if not isinstance(schema, dict):
+            continue
+        where = f"{module_id}/{name}.input_schema"
+        request = _materialize_schema_contract(schema, closed_request=True, where=where)
+        target = checked_version_target(collections, request.get("required") or [])
+        if target is None:
+            continue
+        _, key = target
+        import_closed_contract_schema(request)
+        properties = request["properties"]
+        version = EXPECTED_UPDATED_AT
+        if properties[key]["type"] != "string" or properties.get(version, {"type": "string"}) != {"type": "string"}:
+            raise ValueError(f"{where}: {key} and {version} must be string inputs without a fixed version")
+        if name in selectors:
+            raise ValueError(f"{where}: duplicate selected-record mutation")
+        selectors[name] = key
+        if version in request["required"]:
+            continue
+        if isinstance(schema["properties"], list):
+            member = next((field for field in schema["properties"] if field["name"] == version), None)
+            if member is None:
+                schema["properties"].append(_property(version, "string", required=True))
+            else:
+                member["required"] = True
+        else:
+            properties[version] = {"type": "string"}
+            request["required"].append(version)
+    if selectors and bundle.get(_FIXTURES_KEY) is not None:
+        from .module_smoke_fixtures import bind_record_versions
+
+        # Only writes implemented by the generator guarantee the item envelope.
+        keys = {row["name"]: version_identity(row) for row in collections}
+        item_actions = {
+            canonical_write_action_id(shape["entity"], op): keys[shape["name"]]
+            for shape in write_shapes for op in shape["operations"] if op in {"create", "update"}
+        }
+        bundle[_FIXTURES_KEY] = bind_record_versions(module_id, bundle[_FIXTURES_KEY], selectors, item_actions)
+
+
 def _companions_from_files(module_id: str, files: Mapping[str, str]) -> dict[str, Any]:
     companions: dict[str, Any] = {}
     for key, relative in _COMPANION_PATHS.items():
@@ -1000,11 +1074,49 @@ def _warn_read_fixture_diagnostic_failure() -> None:
         pass  # A logging failure must not replace the rejected write's feedback.
 
 
+_BACKEND_STUBS = {
+    "backend/base_handler.py": ("handler", "Custom action dispatch"),
+    "backend/handler.py": ("handler", "Workspace entrypoint"),
+    "backend/service.py": ("service", "Business logic"),
+    "backend/repo.py": ("repo", "Scoped persistence"),
+    "backend/policy.py": ("policy", "Collection scope"),
+    "backend/schemas.py": ("schemas", "Data shapes"),
+}
+
+
+def _complete_backend_stubs(module_id: str, bundle: dict[str, Any], plan: dict[str, Any]) -> None:
+    """Describe only files already assigned by the plan. No stub grants file ownership."""
+    paths = {
+        path for task in plan.get("build_tasks") or []
+        if isinstance(task, dict) and task.get("capability_pack_id") == module_id
+        and task.get("task_type") in ("business_services", "data_models")
+        for path in task.get("owned_paths") or []
+    }
+    if not paths:
+        return
+    stubs = bundle.get("python_stubs") or []
+    declared: set[str] = set()
+    for stub in stubs:
+        path = stub["path"]
+        if path in declared:
+            raise ValueError(f"{module_id}: duplicate python_stubs path {path!r}")
+        declared.add(path)
+        if path in _BACKEND_STUBS and stub["kind"] != _BACKEND_STUBS[path][0]:
+            raise ValueError(f"{module_id}: {path} requires python_stubs kind {_BACKEND_STUBS[path][0]!r}")
+    for path, (kind, purpose) in _BACKEND_STUBS.items():
+        if path not in declared and f"modules/{module_id}/{path}" in paths:
+            stubs.append({"path": path, "kind": kind, "purpose": purpose, "contract_refs": []})
+    if stubs:
+        bundle["python_stubs"] = stubs
+
+
 def close_module_actions(
     payload: Any, *, app_build_plan: Any, data_contract: Any = None, design_surface_map: Any = None,
     subscription_contract: Any = None, declared_auth_scopes: frozenset[str] | None = None,
     companion_files: Mapping[str, str] | None = None, validate_generated_permissions: bool = True,
+    admit_record_versions: bool = True,
     access_policy: Any = None, result_action_schemas: dict[str, dict[str, dict[str, Any]]] | None = None,
+    fixture_owner: str | None = None,
 ) -> Any:
     """Return detached output with every canonical write and read declared.
 
@@ -1056,7 +1168,7 @@ def close_module_actions(
             match = re.fullmatch(r"modules/([^/]+)/module\.yaml", path)
             if match and not any(
                 f"modules/{match[1]}/{relative}" in files
-                for relative in ("module.yaml", _EVENTS_PATH, *_COMPANION_PATHS.values())
+                for relative in ("module.yaml", _EVENTS_PATH, _FIXTURES_PATH, *_COMPANION_PATHS.values())
             ):
                 # A service task cannot repair an inherited manifest. Retain
                 # owners of edited contract companions for event normalization.
@@ -1065,13 +1177,15 @@ def close_module_actions(
             module_inputs, app_build_plan=plan, data_contract=contract,
             design_surface_map=design_surface_map, subscription_contract=subscription_contract,
             declared_auth_scopes=granted,
+            inherited_manifest_paths=frozenset(module_inputs.keys() - files.keys()),
             access_policy=access_policy, result_action_schemas=result_action_schemas,
         )
-        # A manifest's events companion travels with it: code declares canonical write events.
+        # A manifest's generated events and fixture versions travel with it.
         changes = {
             path: content for path, content in changes.items()
-            if path in files or (
-                path.endswith(f"/{_EVENTS_PATH}") and path.removesuffix(_EVENTS_PATH) + "module.yaml" in files
+            if path in files or any(
+                path.endswith(f"/{relative}") and path.removesuffix(relative) + "module.yaml" in files
+                for relative in (_EVENTS_PATH, _FIXTURES_PATH)
             )
         }
         if changes:
@@ -1088,7 +1202,10 @@ def close_module_actions(
         key: bundle[key] for key in _COMPANION_PATHS if isinstance(bundle.get(key), dict)
     } or _companions_from_files(module_id, companion_files)
     role_permissions = role_grants.get(module_id, {})
-    grants = reviewed_read_grant_actions(module_id, _owned_collections(module_id, plan, contract), design_surface_map, manifest)
+    collections = _owned_collections(module_id, plan, contract)
+    if collections:
+        _complete_backend_stubs(module_id, bundle, plan)
+    grants = reviewed_read_grant_actions(module_id, collections, design_surface_map, manifest)
     declarations = manifest.setdefault("actions", [])
     for name, grant in grants.items():
         matches = [action for action in declarations if action.get("id") == name]
@@ -1136,13 +1253,23 @@ def close_module_actions(
     closed = output["module_contract"]
     from .module_smoke_fixtures import validate_module_fixture_record_identities
 
-    if receiver_schemas := (result_action_schemas or {}).get(module_id):
+    receiver_schemas = (result_action_schemas or {}).get(module_id, {})
+    if receiver_schemas:
         _close_result_actions(closed["module_yaml"], receiver_schemas)
     _check_handler_dependency(module_id, closed["module_yaml"], plan)
     _require_declared_design_actions(module_id, closed["module_yaml"], design_surface_map)
     _close_user_data_scope(module_id, closed["module_yaml"], plan, contract)
+    write_shapes = _built_write_shapes(module_id, closed["module_yaml"], plan, contract, subscription_contract, role_permissions)
     if validate_generated_permissions:
         assert_generated_action_permissions(module_id, closed["module_yaml"], plan, granted)
+        if fixture_owner == module_id and collections and f"modules/{module_id}/{_FIXTURES_PATH}" not in companion_files:
+            from .module_smoke_fixtures import complete_generated_fixtures
+
+            complete_generated_fixtures(closed, collections, _approved_gates(module_id, subscription_contract))
+        if admit_record_versions:
+            _close_record_versions(
+                module_id, closed, collections, design_surface_map, set(grants) | set(receiver_schemas), write_shapes,
+            )
     validate_module_fixture_record_identities(
         module_id, closed.get("fixtures_yaml"), data_contract=contract, manifest=closed["module_yaml"],
     )
@@ -1150,7 +1277,7 @@ def close_module_actions(
     events = close_module_events(
         module_id, closed["module_yaml"], closed.get("events_yaml"),
         {key: closed[key] for key in _COMPANION_PATHS if isinstance(closed.get(key), dict)},
-        shapes=_built_write_shapes(module_id, closed["module_yaml"], plan, contract, subscription_contract, role_permissions),
+        shapes=write_shapes,
         aliases=canonical_write_event_aliases(contract), design_surface_map=design_surface_map,
     )
     close_read_grant_events(grants, closed["module_yaml"]["actions"], events)
@@ -1204,6 +1331,7 @@ def materialize_module_actions(
     design_surface_map: Any = None, subscription_contract: Any = None,
     declared_auth_scopes: frozenset[str] | None = None,
     pack_owned_manifest_paths: frozenset[str] = frozenset(),
+    inherited_manifest_paths: frozenset[str] = frozenset(),
     access_policy: Any = None, result_action_schemas: dict[str, dict[str, dict[str, Any]]] | None = None,
 ) -> dict[str, str]:
     """Render closed module manifests and their event companions for an admitted app bundle."""
@@ -1213,7 +1341,7 @@ def materialize_module_actions(
     granted = declared_auth_scopes if declared_auth_scopes is not None else auth_contract_scopes(
         files_map, app_build_plan=app_build_plan, data_contract=data_contract,
     )
-    companion_paths = {_EVENTS_KEY: _EVENTS_PATH, **_COMPANION_PATHS}
+    companion_paths = {_EVENTS_KEY: _EVENTS_PATH, _FIXTURES_KEY: _FIXTURES_PATH, **_COMPANION_PATHS}
     for path, content in files_map.items():
         match = re.fullmatch(r"modules/([^/]+)/module\.yaml", path)
         if not match:
@@ -1235,23 +1363,12 @@ def materialize_module_actions(
             if isinstance(document, dict):
                 bundle[key] = document
                 authored[key] = document
-        # Closure checks every read the observer cannot call by default against
-        # the authored fixtures, so they travel with the manifest. Closure reads
-        # them and never rewrites them (mozaiks#1198 run 43: a contract task's
-        # admitted get fixture was left behind and assembly refused the read).
-        raw_fixtures = files_map.get(f"modules/{module_id}/{_FIXTURES_PATH}")
-        if raw_fixtures is not None:
-            try:
-                fixtures = yaml.safe_load(raw_fixtures)
-            except yaml.YAMLError:
-                fixtures = None  # The companion manifest gate reports unparseable YAML.
-            if isinstance(fixtures, dict):
-                bundle[_FIXTURES_KEY] = fixtures
         closed = close_module_actions(
             {"module_contract": bundle}, app_build_plan=app_build_plan, data_contract=data_contract,
             design_surface_map=design_surface_map, subscription_contract=subscription_contract,
             declared_auth_scopes=granted, companion_files=files_map,
             validate_generated_permissions=path not in pack_owned_manifest_paths,
+            admit_record_versions=path not in inherited_manifest_paths,
             access_policy=access_policy,
             result_action_schemas=result_action_schemas if path not in pack_owned_manifest_paths else None,
         )["module_contract"]
@@ -1360,6 +1477,12 @@ def _render_collection_schema(module_id: str, shape: dict[str, Any]) -> str:
         f'    """Assign the generated {shape["id_field"]} value for a new {shape["entity"]} record."""\n'
         f"    return uuid.uuid4().hex\n"
     ) if shape["id_field"] != "_id" else ""
+    # An empty canonical filter silently discards even a valid custom edit.
+    update_helper = (
+        f"def {identifier}_update_changes(values: Mapping[str, Any]) -> dict[str, Any]:\n"
+        f'    """Keep only declared writable fields; ids, ownership and timestamps are never client-set."""\n'
+        f"    return {{field: values[field] for field in {update_fields} if field in values}}\n\n\n"
+    ) if shape["write_policy"] is None or "update" in shape["write_policy"] else ""
     return (
         f"{_render_record_class(shape)}\n\n{_render_input_classes(shape)}\n\n"
         f"{prefix}_COLLECTION = {shape['name']!r}\n"
@@ -1383,9 +1506,7 @@ def _render_collection_schema(module_id: str, shape: dict[str, Any]) -> str:
         f"    for field in {prefix}_NULLABLE_FIELDS:\n"
         f"        prepared.setdefault(field, None)\n"
         f"    return prepared\n\n\n"
-        f"def {identifier}_update_changes(values: Mapping[str, Any]) -> dict[str, Any]:\n"
-        f'    """Keep only declared writable fields; ids, ownership and timestamps are never client-set."""\n'
-        f"    return {{field: values[field] for field in {update_fields} if field in values}}\n\n\n"
+        f"{update_helper}"
         f"def {identifier}_hook_values(values: Mapping[str, Any], operation: str) -> dict[str, Any]:\n"
         f'    """Allowlist a write hook result; the id and managed timestamps stay code-owned.\n\n'
         f"    A create hook's owner value is left for the runtime to verify (a foreign owner is\n"
@@ -1513,8 +1634,30 @@ def _hook_signature(kind: str, identifier: str) -> str:
     return f"async def {kind}_{identifier}({', '.join(_HOOK_SIGNATURES[kind])})"
 
 
-def validate_write_hooks(path: str, source: str, identifiers: list[str]) -> None:
-    """Reject hooks the rendered service could not call as written."""
+def versioned_service_inputs(
+    actions: list[dict[str, Any]], collections: list[dict[str, Any]],
+) -> dict[str, list[str]]:
+    """Project the admitted wire schema onto the parameters that survive dispatch."""
+    result = {}
+    for action in actions:
+        schema = action.get("input_schema")
+        if not isinstance(schema, dict):
+            continue
+        required = schema.get("required") or []
+        if EXPECTED_UPDATED_AT not in required or versioned_record_target(collections, required) is None:
+            continue
+        fields = schema.get("properties") or {}
+        if isinstance(fields, list):
+            fields = [f["name"] for f in fields]
+        result[action["handler_method"]] = sorted((set(fields) | set(required)) - {EXPECTED_UPDATED_AT})
+    return result
+
+
+def validate_write_hooks(
+    path: str, source: str, identifiers: list[str], *, versioned_inputs: dict[str, list[str]] | None = None,
+    handlers: Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef] | None = None,
+) -> None:
+    """Reject service boundaries the rendered module could not call as written."""
     try:
         tree = ast.parse(source)
     except SyntaxError as exc:
@@ -1548,6 +1691,16 @@ def validate_write_hooks(path: str, source: str, identifiers: list[str]) -> None
                 f"{path}:{node.lineno}: hook {node.name!r} has signature ({', '.join(positional)}); "
                 f"expected {signature}"
             )
+    if versioned_inputs:
+        entries = service_entrypoints(tree)
+        errors = []
+        for name, fields in versioned_inputs.items():
+            method = entries.get(name)
+            handler = handlers.get(name) if handlers else None
+            if method and reads_record_precondition(method, action_input_keys(method, set(fields), handler=handler)):
+                errors.append(f"{path}:{method.lineno}: {name} receives only {fields}. {RECORD_PRECONDITION_HINT}")
+        if errors:
+            raise ValueError("\n".join(errors))
 
 
 def _docstring_node(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
@@ -1599,10 +1752,50 @@ def normalize_placeholder_write_hooks(path: str, source: str, identifiers: list[
     return "".join(lines)
 
 
-def _reject_stale_schema_imports(module_id: str, files: Mapping[str, str], rendered_schemas: str) -> None:
+def disabled_update_helpers(collections: list[dict[str, Any]]) -> set[str]:
+    """Canonical update filters unavailable under this module's reviewed write policy."""
+    return {
+        f"{entity_identifier(row['entity'])}_update_changes" for row in collections
+        if (policy := canonical_write_fields(row)) is not None and "update" not in policy
+    }
+
+
+def custom_change_failures(path: str, tree: ast.Module, disabled: set[str]) -> list[dict[str, str]]:
+    """Reject direct and qualified references, including in previously generated modules."""
+    if not disabled:
+        return []
+    aliases: set[str] = set()
+    sites: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom) or node.level != 1:
+            continue
+        for item in node.names:
+            if node.module == "schemas" and item.name in disabled:
+                sites.setdefault(item.name, item.lineno)
+            elif node.module is None and item.name == "schemas":
+                aliases.add(item.asname or item.name)
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and node.attr in disabled
+                and isinstance(node.value, ast.Name) and node.value.id in aliases):
+            sites.setdefault(node.attr, node.lineno)
+    return [{
+        "test": "module_custom_changes", "path": path,
+        "error": f"{path}:{line}: {name} is unavailable because lifecycle.module_writes omits canonical update.",
+        "fix_suggestion": "For a custom mutation, explicitly allowlist the supplied editable fields for that action. "
+                          "Handle server-derived changes separately. Preserve the reviewed lifecycle, identity, "
+                          "scope and managed timestamps.",
+    } for name, line in sorted(sites.items())]
+
+
+def _reject_stale_schema_imports(
+    module_id: str, files: Mapping[str, str], rendered_schemas: str, disabled: set[str], allowed: set[str] | None,
+) -> None:
+    # Ownership limits writes. All three companions must still compile together.
+    paths = [f"modules/{module_id}/backend/{name}.py" for name in ("handler", "service", "repo")]
+    if allowed is not None and allowed.isdisjoint(paths):
+        return
     available = rendered_schema_names(rendered_schemas, path=f"modules/{module_id}/backend/schemas.py")
-    for filename in ("handler.py", "service.py", "repo.py"):
-        path = f"modules/{module_id}/backend/{filename}"
+    for path in paths:
         source = files.get(path)
         if not source:
             continue
@@ -1610,6 +1803,8 @@ def _reject_stale_schema_imports(module_id: str, files: Mapping[str, str], rende
             tree = ast.parse(source)
         except SyntaxError:
             continue  # The module implementation gate reports syntax errors.
+        if failures := custom_change_failures(path, tree, disabled):
+            raise ValueError("\n".join(f"{issue['error']} {issue['fix_suggestion']}" for issue in failures))
         for node in ast.walk(tree):
             if not isinstance(node, ast.ImportFrom) or node.level != 1 or node.module != "schemas":
                 continue
@@ -1645,6 +1840,7 @@ def _hook_call(name: str, arguments: str, *, guard: str | None = None, explicit_
 
 def _write_functions(
     module_id: str, shape: dict[str, Any], operation: str, event_type: str | None = None,
+    *, versioned: bool = False,
 ) -> tuple[str, str, str]:
     """Render the handler method, service function and repo function for one write.
 
@@ -1716,6 +1912,25 @@ def _write_functions(
             + "    return record\n"
         )
     elif operation == "update":
+        # A canonical update can race a reviewed custom write on the same row.
+        # Reuse the read before the hook, keeping the public CRUD request unchanged.
+        updated_at = shape["timestamps"].get("updated_at")
+        imports = (
+            ("    import datetime as _dt\n" if updated_at else "")
+            + "    from mozaiksai.core.runtime import ModuleRecordNotFoundError\n"
+        )
+        stamp = f"    update[{updated_at!r}] = _dt.datetime.now(_dt.timezone.utc)\n" if updated_at else ""
+        miss = "            raise ModuleRecordNotFoundError('Record not found')\n"
+        if versioned:
+            imports = "    from mozaiksai.core.runtime.persistence.collection_writes import RecordConflictError, next_record_timestamp\n"
+            stamp = (
+                "    if previous is None:\n"
+                f"        previous = (await {load_method}(ctx, id))['updated_at']\n"
+                "    filters['updated_at'] = previous\n"
+                "    update['updated_at'] = next_record_timestamp(previous)\n"
+            )
+            miss = "            raise RecordConflictError\n"
+        previous_arg = ", previous=previous" if versioned else ""
         handler = (
             f"async def {method}(self, ctx, **values):\n"
             "    from . import service\n"
@@ -1730,25 +1945,25 @@ def _write_functions(
             f"        raise ModuleInputValidationError('{id_field} is required')\n"
             f"    changes = schemas.{identifier}_update_changes(values)\n"
             f"    record = await repo.{load_method}(ctx, id)\n"
+            + ("    previous = record['updated_at']\n" if versioned else "")
             + _hook_call(f"before_{method}", "ctx, record, changes", guard=f"changes:{identifier}_hook_values:update",
                          explicit_inputs=shape["write_policy"] is not None)
-            + f"    record = await repo.{method}(ctx, id, changes)\n"
+            + f"    record = await repo.{method}(ctx, id, changes{previous_arg})\n"
             + _hook_call(f"after_{method}", "ctx, record, changes")
             + respond
         )
-        updated_at = shape["timestamps"].get("updated_at")
+        signature = ", *, previous=None" if versioned else ""
         repo = (
-            f"async def {method}(ctx, id, changes):\n"
-            + ("    import datetime as _dt\n" if updated_at else "")
-            + "    from mozaiksai.core.runtime import ModuleRecordNotFoundError\n"
+            f"async def {method}(ctx, id, changes{signature}):\n"
+            + imports
             + f"    filters = {lookup}\n"
             + "    update = dict(changes)\n"
-            + (f"    update[{updated_at!r}] = _dt.datetime.now(_dt.timezone.utc)\n" if updated_at else "")
+            + stamp
             + collection
             + "    if update:\n"
             "        result = await collection.update_one(filters, {'$set': update})\n"
             "        if result.matched_count == 0:\n"
-            "            raise ModuleRecordNotFoundError('Record not found')\n"
+            + miss
             + f"    return await {load_method}(ctx, id)\n"
         )
     else:
@@ -1842,7 +2057,8 @@ def materialize_module_write_implementations(
         if not match:
             continue
         module_id = match[1]
-        if not _owned_collections(module_id, plan, contract):
+        owned = _owned_collections(module_id, plan, contract)
+        if not owned:
             continue
         manifest = yaml.safe_load(content)
         collections = _write_collections(module_id, plan, contract)
@@ -1851,7 +2067,7 @@ def materialize_module_write_implementations(
         emits = {action["id"]: list(action.get("emits") or []) for action in actions}
         read_ids = _canonical_read_ids(module_id, plan, contract)
         functions: list[dict[str, str]] = [{}, {}, {}]
-        grants = reviewed_read_grant_actions(module_id, _owned_collections(module_id, plan, contract), design_surface_map, manifest)
+        grants = reviewed_read_grant_actions(module_id, owned, design_surface_map, manifest)
         for name, grant in grants.items():
             if name not in declared:
                 raise ValueError(f"{module_id}: construct {name!r} in module.yaml before its implementation")
@@ -1860,12 +2076,25 @@ def materialize_module_write_implementations(
         write_events: dict[str, str] = {}
         canonical_events: set[str] = set()
         if collections:
-            rendered_schemas = render_module_schemas(module_id, _owned_collections(module_id, plan, contract))
-            _reject_stale_schema_imports(module_id, files, rendered_schemas)
-            identifiers = [entity_identifier(collection["entity"]) for collection in collections]
-            service_source = files.get(f"modules/{module_id}/backend/service.py")
-            if service_source:
-                validate_write_hooks(f"modules/{module_id}/backend/service.py", service_source, identifiers)
+            rendered_schemas = render_module_schemas(module_id, owned)
+            _reject_stale_schema_imports(module_id, files, rendered_schemas, disabled_update_helpers(owned), allowed)
+        identifiers = [entity_identifier(collection["entity"]) for collection in collections]
+        service_path = f"modules/{module_id}/backend/service.py"
+        service_source = files.get(service_path)
+        if service_source:
+            guarded = versioned_service_inputs(actions, owned) if allowed is None or service_path in allowed else {}
+            handlers: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+            if guarded:
+                # The workspace class may override a dispatch inherited from the generated base.
+                for filename in ("base_handler.py", "handler.py"):
+                    handler_source = files.get(f"modules/{module_id}/backend/{filename}")
+                    if handler_source:
+                        try:
+                            handlers.update(service_entrypoints(ast.parse(handler_source)))
+                        except SyntaxError:
+                            continue  # The implementation gate owns handler syntax diagnostics.
+            if collections or guarded:
+                validate_write_hooks(service_path, service_source, identifiers, versioned_inputs=guarded, handlers=handlers)
         for collection in collections:
             if _uses_authored_writes(
                 module_id, collection, actions, read_ids,
@@ -1873,6 +2102,12 @@ def materialize_module_write_implementations(
             ):
                 continue  # Explicitly declared protected app-wide writes keep their authored implementation.
             shape = collection_record_shape(module_id, collection)
+            versioned = any(
+                EXPECTED_UPDATED_AT in required and versioned_record_target([collection], required) is not None
+                for action in actions
+                if isinstance(schema := action.get("input_schema"), dict)
+                and (required := schema.get("required"))
+            )
             if shape["id_field"] == "_id":
                 functions[2]["_id_filter"] = _ID_FILTER
             functions[2][f"load_{shape['identifier']}"] = _load_function(module_id, shape)
@@ -1884,7 +2119,7 @@ def materialize_module_write_implementations(
                 canonical_events.add(event_type)
                 if event_type in emits[method]:
                     write_events[method] = event_type
-                rendered = _write_functions(module_id, shape, operation, write_events.get(method))
+                rendered = _write_functions(module_id, shape, operation, write_events.get(method), versioned=versioned)
                 for layer, source in zip(functions, rendered, strict=True):
                     layer[method] = source
         sources = {
@@ -1901,7 +2136,6 @@ def materialize_module_write_implementations(
             sources[target] = _replace_functions(
                 files.get(target, ""), functions[index], path=target, class_name=class_name,
             )
-        service_path = f"modules/{module_id}/backend/service.py"
         if collections and service_path in sources and (allowed is None or service_path in allowed):
             sources[service_path] = normalize_placeholder_write_hooks(service_path, sources[service_path], identifiers)
         events_source = files.get(f"modules/{module_id}/contracts/events.yaml")
@@ -1965,6 +2199,8 @@ __all__ = [
     "close_module_actions",
     "code_owned_schema_paths",
     "collection_record_shape",
+    "custom_change_failures",
+    "disabled_update_helpers",
     "auth_contract_scopes",
     "materialize_module_actions",
     "module_write_implementation_ownership",
@@ -1974,4 +2210,5 @@ __all__ = [
     "render_module_schemas",
     "rendered_schema_names",
     "validate_write_hooks",
+    "versioned_service_inputs",
 ]

@@ -349,12 +349,13 @@ def test_scan_generated_bundle_rejects_direct_provider_refund_calls() -> None:
 def test_scan_generated_bundle_rejects_raw_payment_provider_imports() -> None:
     errors = scan_generated_bundle(
         {
-            "modules/billing/backend/service.py": "import stripe\nfrom paddle import Client\n",
+            "modules/billing/backend/service.py": "import stripe\n",
+            "modules/shop/backend/service.py": "from paddle_billing import Client\n",
         }
     )
 
-    assert any("raw payment provider SDK" in error and "stripe" in error for error in errors)
-    assert any("raw payment provider SDK" in error and "paddle" in error for error in errors)
+    for path in ("modules/billing/backend/service.py", "modules/shop/backend/service.py"):
+        assert any(error.startswith(f"{path}: imports another payment provider's SDK") for error in errors)
 
 
 def test_scan_generated_bundle_rejects_app_local_wallet_and_usage_ledgers() -> None:
@@ -489,61 +490,86 @@ def test_scan_generated_bundle_rejects_page_binding_to_selected_managed_capabili
     assert any("calls managed capability endpoint" in error for error in errors)
 
 
-def test_scan_generated_bundle_rejects_managed_setup_raw_provider_env_handles() -> None:
-    errors = scan_generated_bundle(
-        {
-            "config/integrations.yaml": """
+_MOZAIKSPAY_REQUIREMENT = """
 schema_version: mozaiks.integrations.v1
 requirements:
   - integration_id: payments
     service: mozaikspay
+    provider: mozaiks_pay
+    category: payments
     preferred_setup_lane: managed
     allowed_setup_lanes: [managed, bring_your_own_key]
-""",
+"""
+
+_BYOK_STRIPE_REQUIREMENT = """
+schema_version: mozaiks.integrations.v1
+requirements:
+  - integration_id: stripe
+    service: stripe
+    provider: stripe
+    category: payments
+    kind: api_key
+    preferred_setup_lane: bring_your_own_key
+    allowed_setup_lanes: [bring_your_own_key]
+"""
+
+_BYOK_STRIPE_CLIENT = (
+    "import httpx\n\n"
+    "class StripeClient:\n"
+    "    async def create_session(self, amount):\n"
+    "        async with httpx.AsyncClient() as client:\n"
+    "            return await client.post('https://api.stripe.com/v1/checkout/sessions', data={'amount': amount})\n"
+)
+
+
+def _payment_provider_errors(errors: list[str]) -> list[str]:
+    return [error for error in errors if "MozaiksPay is the only payment provider" in error]
+
+
+def test_scan_generated_bundle_rejects_other_payment_provider_env_handles() -> None:
+    errors = scan_generated_bundle(
+        {
+            "config/integrations.yaml": _MOZAIKSPAY_REQUIREMENT,
             ".env.example": "STRIPE_SECRET_KEY=\nSTRIPE_WEBHOOK_SECRET=\n",
         }
     )
 
-    assert any("raw payment-provider environment handles" in error for error in errors)
+    assert any(
+        error.startswith(".env.example: declares another payment provider's credential handles")
+        for error in _payment_provider_errors(errors)
+    )
 
 
-def test_scan_generated_bundle_rejects_managed_setup_provider_webhook_routes() -> None:
+def test_scan_generated_bundle_rejects_other_payment_provider_webhook_routes() -> None:
     errors = scan_generated_bundle(
         {
-            "config/integrations.yaml": """
-schema_version: mozaiks.integrations.v1
-requirements:
-  - integration_id: payments
-    service: mozaikspay
-    preferred_setup_lane: managed
-    allowed_setup_lanes: [managed, bring_your_own_key]
-""",
-            "services/routes/webhooks.py": '@router.post("/webhooks/stripe")\nasync def webhook(): pass\n',
+            "config/integrations.yaml": _MOZAIKSPAY_REQUIREMENT,
+            "services/routes/webhooks.py": (
+                '@router.post("/webhooks/stripe")\n'
+                "async def webhook(request):\n"
+                "    return request.headers['Stripe-Signature']\n"
+            ),
         }
     )
 
-    assert any("raw payment-provider webhook or checkout routes" in error for error in errors)
+    leaks = _payment_provider_errors(errors)
+    assert any("webhook or checkout route" in error for error in leaks)
+    assert any("verifies another payment provider's webhook signature" in error for error in leaks)
 
 
-def test_scan_generated_bundle_rejects_managed_setup_provider_sdk_mechanics() -> None:
+def test_scan_generated_bundle_rejects_other_payment_provider_sdk_mechanics() -> None:
     errors = scan_generated_bundle(
         {
-            "config/integrations.yaml": """
-schema_version: mozaiks.integrations.v1
-requirements:
-  - integration_id: payments
-    service: mozaikspay
-    preferred_setup_lane: managed
-    allowed_setup_lanes: [managed, bring_your_own_key]
-""",
+            "config/integrations.yaml": _MOZAIKSPAY_REQUIREMENT,
             "modules/billing/backend/service.py": "session = stripe.checkout.Session.create()\n",
         }
     )
 
-    assert any("raw payment-provider SDK mechanics" in error for error in errors)
+    assert any("calls another payment provider's SDK" in error for error in _payment_provider_errors(errors))
 
 
-def test_scan_generated_bundle_allows_provider_env_handles_when_no_managed_setup_lane() -> None:
+def test_scan_generated_bundle_rejects_byok_payment_provider_without_managed_lane() -> None:
+    """A bring-your-own-key payment connector is not an escape from MozaiksPay."""
     errors = scan_generated_bundle(
         {
             "config/integrations.yaml": """
@@ -551,6 +577,7 @@ schema_version: mozaiks.integrations.v1
 requirements:
   - integration_id: direct_payments
     service: direct_payments
+    category: payments
     preferred_setup_lane: bring_your_own_key
     allowed_setup_lanes: [bring_your_own_key]
 """,
@@ -558,7 +585,282 @@ requirements:
         }
     )
 
-    assert not any("managed setup lane" in error for error in errors)
+    leaks = _payment_provider_errors(errors)
+    assert any(
+        "requirement 'direct_payments' is declared for payments with a provider other than MozaiksPay" in e
+        for e in leaks
+    )
+    assert any(error.startswith(".env.example:") for error in leaks)
+
+
+def test_scan_generated_bundle_rejects_commerce_with_byok_payment_client_and_webhook() -> None:
+    """Commerce plus another processor's BYOK HTTP client and webhook is a provider leak (PR #1298 review)."""
+    errors = scan_generated_bundle(
+        {
+            "config/integrations.yaml": _BYOK_STRIPE_REQUIREMENT,
+            "services/integrations/stripe_client.py": _BYOK_STRIPE_CLIENT,
+            "services/adapters/payments/stripe.py": "def normalize(event):\n    return event\n",
+            "services/routes/payment_webhooks.py": (
+                '@router.post("/api/stripe/webhook")\n'
+                "async def webhook(request):\n"
+                "    signature = request.headers['Stripe-Signature']\n"
+            ),
+            "requirements.txt": "httpx>=0.27\nstripe==11.0.0\n",
+            "ui/package.json": json.dumps({"dependencies": {"@stripe/stripe-js": "^4.0.0", "react": "^19.0.0"}}),
+        },
+        capability_packs=[{"id": "commerce"}],
+    )
+
+    leaks = _payment_provider_errors(errors)
+    assert any("requirement 'stripe' is declared for payments with a provider other than MozaiksPay" in e for e in leaks)
+    assert any(e.startswith("services/integrations/stripe_client.py: is another payment provider's client") for e in leaks)
+    assert any(e.startswith("services/integrations/stripe_client.py: calls another payment provider's API") for e in leaks)
+    assert any(e.startswith("services/adapters/payments/stripe.py: is an app-owned payment adapter") for e in leaks)
+    assert any(e.startswith("services/routes/payment_webhooks.py: declares another payment provider's webhook") for e in leaks)
+    assert any(e.startswith("services/routes/payment_webhooks.py: verifies another payment provider's webhook") for e in leaks)
+    assert any(e.startswith("requirements.txt: depends on another payment provider's SDK ['stripe']") for e in leaks)
+    assert any(e.startswith("ui/package.json: depends on another payment provider's SDK ['@stripe/stripe-js']") for e in leaks)
+
+
+def test_scan_generated_bundle_allows_non_payment_byok_integration() -> None:
+    """Email, maps and other non-payment connectors are unaffected by the MozaiksPay-only rule."""
+    errors = scan_generated_bundle(
+        {
+            "config/integrations.yaml": """
+schema_version: mozaiks.integrations.v1
+requirements:
+  - integration_id: sendgrid
+    service: email_provider
+    provider: sendgrid
+    category: email
+    kind: api_key
+    preferred_setup_lane: bring_your_own_key
+    allowed_setup_lanes: [bring_your_own_key]
+  - integration_id: mapbox
+    service: maps_provider
+    provider: mapbox
+    category: maps
+    preferred_setup_lane: bring_your_own_key
+    allowed_setup_lanes: [bring_your_own_key]
+""",
+            "services/integrations/sendgrid_client.py": (
+                "import httpx\n\nasync def send(message):\n"
+                "    async with httpx.AsyncClient() as client:\n"
+                "        return await client.post('https://api.sendgrid.com/v3/mail/send', json=message)\n"
+            ),
+            "services/adapters/email/sendgrid.py": "def deliver(message):\n    return message\n",
+            "services/routes/sendgrid_webhooks.py": '@router.post("/webhooks/sendgrid")\nasync def events(): pass\n',
+            ".env.example": "SENDGRID_API_KEY=\nMAPBOX_TOKEN=\n",
+            "requirements.txt": "httpx>=0.27\nsendgrid==6.11.0\n",
+            "ui/package.json": json.dumps({"dependencies": {"mapbox-gl": "^3.0.0"}}),
+        },
+        capability_packs=[{"id": "commerce"}],
+    )
+
+    assert _payment_provider_errors(errors) == []
+
+
+def test_scan_generated_bundle_allows_email_integration_named_for_payment_reminders() -> None:
+    """A payment-reminder email connector is email by declared category, not payments by name (#1298 re-review)."""
+    errors = scan_generated_bundle(
+        {
+            "config/integrations.yaml": """
+schema_version: mozaiks.integrations.v1
+requirements:
+  - integration_id: payment_reminders
+    service: email_provider
+    provider: sendgrid
+    category: email
+    preferred_setup_lane: bring_your_own_key
+    allowed_setup_lanes: [bring_your_own_key]
+""",
+        }
+    )
+
+    assert _payment_provider_errors(errors) == []
+
+
+def test_scan_generated_bundle_rejects_declared_payments_integration_with_other_provider() -> None:
+    """Classification comes from the declared category, whatever the provider is called."""
+    errors = scan_generated_bundle(
+        {
+            "config/integrations.yaml": """
+schema_version: mozaiks.integrations.v1
+requirements:
+  - integration_id: store_checkout
+    service: acme_checkout
+    provider: acme_checkout
+    category: payments
+    preferred_setup_lane: bring_your_own_key
+    allowed_setup_lanes: [bring_your_own_key]
+""",
+        }
+    )
+
+    assert any(
+        "requirement 'store_checkout' is declared for payments with a provider other than MozaiksPay" in e
+        for e in _payment_provider_errors(errors)
+    )
+
+
+def test_scan_generated_bundle_accepts_declared_payments_integration_for_mozaikspay() -> None:
+    errors = scan_generated_bundle(
+        {
+            "config/integrations.yaml": """
+schema_version: mozaiks.integrations.v1
+requirements:
+  - integration_id: checkout_payments
+    service: checkout_payments
+    provider: mozaikspay
+    category: payments
+    preferred_setup_lane: managed
+    allowed_setup_lanes: [managed, bring_your_own_key]
+""",
+        }
+    )
+
+    assert _payment_provider_errors(errors) == []
+
+
+def test_scan_generated_bundle_backstop_rejects_paystack_client_and_host() -> None:
+    errors = scan_generated_bundle(
+        {
+            "config/integrations.yaml": """
+schema_version: mozaiks.integrations.v1
+requirements:
+  - integration_id: paystack
+    service: paystack
+    provider: paystack
+    category: payments
+    kind: api_key
+    preferred_setup_lane: bring_your_own_key
+    allowed_setup_lanes: [bring_your_own_key]
+""",
+            "services/integrations/paystack_client.py": (
+                "import httpx\n\nasync def initialize(amount):\n"
+                "    async with httpx.AsyncClient() as client:\n"
+                "        return await client.post('https://api.paystack.co/transaction/initialize', json={'amount': amount})\n"
+            ),
+        }
+    )
+
+    leaks = _payment_provider_errors(errors)
+    assert any("requirement 'paystack' is declared for payments with a provider other than MozaiksPay" in e for e in leaks)
+    assert any(e.startswith("services/integrations/paystack_client.py: is another payment provider's client") for e in leaks)
+    assert any(e.startswith("services/integrations/paystack_client.py: calls another payment provider's API") for e in leaks)
+
+
+def test_scan_generated_bundle_backstop_rejects_authorizenet_import_and_dependency() -> None:
+    errors = scan_generated_bundle(
+        {
+            "modules/orders/backend/service.py": (
+                "from authorizenet import apicontractsv1\n"
+                "from authorizenet.apicontrollers import createTransactionController\n"
+            ),
+            "requirements.txt": "httpx>=0.27\nauthorizenet==1.1.5\n",
+        }
+    )
+
+    leaks = _payment_provider_errors(errors)
+    assert any(e.startswith("modules/orders/backend/service.py: imports another payment provider's SDK") for e in leaks)
+    assert any(e.startswith("requirements.txt: depends on another payment provider's SDK ['authorizenet']") for e in leaks)
+
+
+def test_payment_backstop_catalog_is_declared_and_covers_common_processors() -> None:
+    """The backstop is one declared build-context catalog of precise identifiers."""
+    context = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "factory_app/build_context/AppGenerator/context.yaml").read_text()
+    )
+    assert {"path": "payment_provider_backstop.yaml", "kind": "catalog"}.items() <= next(
+        asset for asset in context["assets"] if asset["path"] == "payment_provider_backstop.yaml"
+    ).items()
+    from factory_app.workflows.AppGenerator.tools.generated_bundle_scanner import _payment_backstop
+
+    ids = _payment_backstop().ids
+    assert {
+        "stripe", "paypal", "square", "paddle", "braintree", "adyen", "paystack", "authorize_net", "flutterwave",
+        "mollie", "checkout_com", "worldpay", "two_checkout", "gocardless", "klarna", "afterpay",
+        "coinbase_commerce", "mercado_pago", "razorpay", "lemon_squeezy", "chargebee", "recurly",
+    } <= ids
+    assert not ids & {"mozaikspay", "mozaiks_pay", "payment", "payments", "checkout", "email", "sendgrid"}
+
+
+def test_scan_generated_bundle_allows_a_module_named_like_a_processor() -> None:
+    """A module directory is never matched by name: modules/square/ may compute areas (#1298 round 3)."""
+    errors = scan_generated_bundle(
+        {
+            "modules/square/backend/service.py": "def area(side: float) -> float:\n    return side * side\n",
+        }
+    )
+
+    assert _payment_provider_errors(errors) == []
+
+
+def test_scan_generated_bundle_allows_non_payments_integration_named_like_a_processor() -> None:
+    """A maps connector whose id is ``square`` is maps by declared category; its name alone is not evidence."""
+    errors = scan_generated_bundle(
+        {
+            "config/integrations.yaml": """
+schema_version: mozaiks.integrations.v1
+requirements:
+  - integration_id: square
+    service: maps_provider
+    provider: mapbox
+    category: maps
+    preferred_setup_lane: bring_your_own_key
+    allowed_setup_lanes: [bring_your_own_key]
+""",
+            "services/integrations/square_client.py": (
+                "import httpx\n\nasync def tiles(z, x, y):\n"
+                "    async with httpx.AsyncClient() as client:\n"
+                "        return await client.get(f'https://api.mapbox.com/v4/{z}/{x}/{y}.png')\n"
+            ),
+        }
+    )
+
+    assert _payment_provider_errors(errors) == []
+    assert not any("INTEGRATION_CATEGORY_REQUIRED" in error for error in errors)
+
+
+def test_scan_generated_bundle_rejects_processor_client_with_sdk_import() -> None:
+    errors = scan_generated_bundle(
+        {"services/integrations/square_client.py": "from squareup import Client\n\nclient = Client()\n"}
+    )
+
+    leaks = _payment_provider_errors(errors)
+    assert any(e.startswith("services/integrations/square_client.py: imports another payment provider's SDK") for e in leaks)
+    assert any(e.startswith("services/integrations/square_client.py: is another payment provider's client") for e in leaks)
+
+
+@pytest.mark.parametrize("category_line", ["", "    category: payment\n"])
+def test_scan_generated_bundle_requires_a_declared_integration_category(category_line: str) -> None:
+    errors = scan_generated_bundle(
+        {
+            "config/integrations.yaml": (
+                "schema_version: mozaiks.integrations.v1\n"
+                "requirements:\n"
+                "  - integration_id: acme_checkout\n"
+                "    service: acme_checkout\n"
+                "    purpose: Take checkout payments\n"
+                f"{category_line}"
+                "    preferred_setup_lane: bring_your_own_key\n"
+                "    allowed_setup_lanes: [bring_your_own_key]\n"
+            ),
+        }
+    )
+
+    required = [error for error in errors if "INTEGRATION_CATEGORY_REQUIRED" in error]
+    assert len(required) == 1
+    # The repair agent gets the integration, what it carried and every allowed value.
+    assert "integration 'acme_checkout'" in required[0]
+    assert ("invalid category 'payment'" if category_line else "no category") in required[0]
+    assert "payments, push, search, sms, source_control, storage" in required[0]
+
+
+def test_scan_generated_bundle_accepts_mozaikspay_requirement() -> None:
+    errors = scan_generated_bundle({"config/integrations.yaml": _MOZAIKSPAY_REQUIREMENT})
+
+    assert _payment_provider_errors(errors) == []
 
 
 def test_scan_generated_bundle_accepts_mozaikspay_saas_contract_with_deployment_artifacts() -> None:
@@ -1862,3 +2164,13 @@ def test_mutation_missing_api_endpoint_module_caught_early() -> None:
     )
     errors = scan_generated_bundle(bundle)
     assert any("module 'ghost_module' which is not declared" in e for e in errors)
+
+
+def test_payment_provider_id_cannot_replace_connector_service():
+    from factory_app.workflows.AppGenerator.tools.generated_bundle_scanner import (
+        _scan_payment_provider_leaks,
+    )
+
+    wrong_key = _MOZAIKSPAY_REQUIREMENT.replace("service: mozaikspay", "service: mozaiks_pay")
+    errors = _scan_payment_provider_leaks({"config/integrations.yaml": wrong_key})
+    assert any("must use service 'mozaikspay'" in error for error in errors)

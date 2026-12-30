@@ -16,6 +16,7 @@ from factory_app.workflows._shared.surface_ownership import (
     UserAdministration,
     auth_contract_routes,
 )
+from factory_app.workflows.AppGenerator.tools.save_admin_registry import materialize_admin_registry
 from mozaiksai.core.runtime.persistence.indexes import _iter_indexed_collections
 from mozaiksai.core.runtime.persistence.intent_loader import index_data_contract_by_entity
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
@@ -1721,10 +1722,13 @@ def test_user_administration_names_the_admin_panel_but_no_route():
     # The panel is not served end to end yet: nothing may point a generated app at it.
     assert "route" not in declared["user_administration"]
     assert "/admin" not in json.dumps(declared)
-    # AdminRegistryAgent declares the Access page, where the built-in users panel renders.
-    agents = (workflow_context_path("AppGenerator", "capability_routing.yaml").parents[2]
-              / "workflows" / "AppGenerator" / "agents.yaml").read_text(encoding="utf-8")
-    assert any(line.strip().startswith(f"- `{administration.admin_page}` —") for line in agents.splitlines())
+    # Assembly supplies the users panel's destination without an agent-authored page.
+    registry = materialize_admin_registry(
+        {}, overrides={"pages": []}, auth_strategy="basic-login",
+        backend_sections=set(), pack_paths=frozenset(),
+    )
+    access, = [page for page in registry["pages"] if page["id"] == administration.admin_page]
+    assert access["enabled"] and access["show_in_navigation"] and access["scope"] == "app"
     for invalid in ({"builtin_panel": "people"}, {"admin_page": "people"}, {"entity_names": []}):
         with pytest.raises(ValidationError):
             UserAdministration.model_validate({**administration.model_dump(), **invalid})

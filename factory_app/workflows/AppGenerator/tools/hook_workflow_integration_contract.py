@@ -13,6 +13,7 @@ from factory_app.workflows._shared.workflow_integration import (
     workflow_integration_source_error,
     workflow_integration_source_pin,
 )
+from factory_app.workflows.DesignDocs.tools.page_input import PAGE_ANSWER_GUIDANCE, page_record_key
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.pack.config import compose_global_pack_graph
 from mozaiksai.core.workflow.pack.registry_context import project_registry_context
@@ -66,6 +67,54 @@ def inject_workflow_integration_contract(agent, messages: list[dict[str, Any]]) 
         if "launch_context_variables" in workflow:
             block += "\nDeclared caller-writable launch inputs: " + json.dumps(workflow["launch_context_variables"], sort_keys=True)
             block += "\nUse only these names in page workflow context_variables; bind record/version identity from the selected authorized resource."
+        if binding := workflow.get("page_input"):
+            module = binding["module_id"]
+            if agent.name == "ConfigMiddlewareAgent":
+                block = (
+                    f"Only {module}/module.yaml declares workflow capability {capability_id} targeting {name}. "
+                    "Launched by the page. No event reaction or result action."
+                )
+            else:
+                collection = f"{module}.{binding['collection']}"
+                block += (
+                    f"\nOn approved custom_react_page {binding['route']} include a direct workflow_touchpoint "
+                    f"for {name} using a saved {collection} record. "
+                    f"{module}/module.yaml declares capability {capability_id} targeting {name}. "
+                    f"No event, result write or extra module action. {PAGE_ANSWER_GUIDANCE}"
+                )
+                if agent.name in {"AppSchemaAgent", "FrontendStubAgent", "AppUIQualityAgent"}:
+                    try:
+                        row_key = page_record_key(workflow, context.get("data_contract"))
+                    except (TypeError, ValueError):
+                        update_agent_section(
+                            agent, SECTION_HEADER,
+                            "Restore the approved data contract before binding a page workflow. Do not guess a record key.",
+                        )
+                        return
+                    block += (
+                        "\nImport { RecordWorkflowAction } from '@mozaiks/chat-ui'. Pass complete, freshly authorized "
+                        "rows. Replace the rows array only on a completed list read. "
+                        "Drive list effects with stable query inputs, never the returned rows or selected objects."
+                        "\nFor editable records import { useRecordEditor } from '../../lib/recordEditor.js'. "
+                        "Factory supplies the file. Define emptyDraft with only editable field defaults."
+                        "\nconst { selectedRecord, setSelectedRecord, mode, draft, setDraft } = "
+                        f"useRecordEditor(rows, {json.dumps(row_key)}, {json.dumps(collection)}, emptyDraft);"
+                        "\nUse setSelectedRecord(savedRow) on selection/save, null for New. Use setDraft for edits. "
+                        "Render from mode ('create' or 'edit') and draft. Send selectedRecord's ID and updated_at "
+                        "directly, including after reload. The hook pins both on first edit. Never duplicate mode or "
+                        "the edit target, or reset drafts in effects. Shared React Button takes onClick, not action."
+                        "\nFor selection alone preserve route-controlled selection or import useRecordSelection "
+                        f"from '@mozaiks/chat-ui' and use useRecordSelection(rows, {json.dumps(row_key)}, {json.dumps(collection)})."
+                        "\nRender this button with a product-specific label. Keep the literal key on the row, "
+                        "never in fields or workflow inputs."
+                        f"\n<RecordWorkflowAction workflow={json.dumps(name)} fields={{{json.dumps(binding['fields'])}}} "
+                        f'record={{selectedRecord}} recordKeyField={json.dumps(row_key)} label="Review" />'
+                        "\nOn refresh, derive the visible editor and action from the restored selectedRecord. "
+                        "Keep the draft with its original version and preserve unsaved edits on list refresh. "
+                        "Let the component restore the answer. Never relaunch, cache contents or show the start receipt. "
+                        "For View last answer help, explain reopening in this tab for this revision. "
+                        "Keep accuracy cautions separate. Never call answers temporary or transient or promise permanent access."
+                    )
         for plan in workflow.get("result_write_plans", []):
             write = plan["result_write"]
             block += (

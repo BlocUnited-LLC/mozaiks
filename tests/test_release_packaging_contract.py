@@ -25,6 +25,18 @@ def test_workspace_parser_install_paths_exclude_the_crashing_tree_sitter_release
         assert "0.27.0" in parser.specifier
 
 
+def test_e2b_extra_excludes_sdk_releases_that_cap_wcmatch_below_its_fix() -> None:
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+    dependencies = (Requirement(line) for line in extras["e2b"])
+    sdk, = (dependency for dependency in dependencies if dependency.name == "e2b")
+    # e2b 2.44.0 (the oldest e2b-code-interpreter 2.10.0 accepts) through 2.68.0
+    # require wcmatch<13; 13.0.0 is the first release fixed for GHSA-5fhc-4v76-7q52.
+    assert not any(version in sdk.specifier for version in ("2.44.0", "2.55.1", "2.67.1", "2.68.0"))
+    assert "2.68.1" in sdk.specifier
+    # The dependency audit installs dev, so dev must carry the same e2b requirements.
+    assert set(extras["e2b"]) <= set(extras["dev"])
+
+
 def test_setup_maps_chat_ui_to_importable_package_bundle() -> None:
     setup_py = (ROOT / "setup.py").read_text(encoding="utf-8")
 
@@ -87,6 +99,8 @@ def test_distribution_revision_covers_every_packaged_ui_source(
     )
     (root / "MANIFEST.in").write_text("recursive-include chat-ui/src *\n", encoding="utf-8")
     (root / "mozaiksai/__init__.py").write_text("", encoding="utf-8")
+    # setup.py checks the checkout with the source tree's own revision resolver.
+    (root / "mozaiksai/source_revision.py").write_bytes((ROOT / "mozaiksai/source_revision.py").read_bytes())
     (root / "chat-ui/src/tracked.js").write_text("export const tracked = true;\n", encoding="utf-8")
     if source_state == "ignored":
         (root / ".gitignore").write_text("chat-ui/src/extra.js\n", encoding="utf-8")
@@ -117,10 +131,10 @@ def test_distribution_revision_covers_every_packaged_ui_source(
     result = subprocess.run(command, cwd=root, capture_output=True, text=True)
     archives = list((root / "dist").glob("*")) if (root / "dist").exists() else []
     if source_state != "tracked":
+        # Refused before packaging, by the same check Studio applies to its checkout.
         assert result.returncode != 0
-        assert "Package input is not part of the exact Git commit: chat-ui/src/extra.js" in (
-            result.stdout + result.stderr
-        )
+        expected = "ignored files under packaged paths" if source_state == "ignored" else "uncommitted packaged changes"
+        assert f"RUNTIME_REVISION_DIRTY: {expected}: chat-ui/src/extra.js" in result.stdout + result.stderr
         assert not archives
         return
 

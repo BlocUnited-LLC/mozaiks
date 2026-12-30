@@ -6,17 +6,31 @@ Routes:
     GET  /api/chats/{app_id}/{workflow_name}
     GET  /api/chats/exists/{app_id}/{workflow_name}/{chat_id}
     GET  /api/chats/meta/{app_id}/{workflow_name}/{chat_id}
+    GET  /api/chats/answer/{app_id}/{workflow_name}/{chat_id}
     GET  /api/chats/model-options/{app_id}/{workflow_name}
     GET  /api/chats/model/{app_id}/{workflow_name}/{chat_id}
     PUT  /api/chats/model/{app_id}/{workflow_name}/{chat_id}
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
+import re
 from collections import Counter
 from typing import Annotated, Any, get_args
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+)
 from pydantic import BaseModel, ConfigDict, Field
 
 from logs.logging_config import get_workflow_logger
@@ -29,6 +43,7 @@ from mozaiksai.core.auth.dependencies import (
     validate_user_id_against_principal,
 )
 from mozaiksai.core.chat_attachments.attachments import handle_chat_upload
+from mozaiksai.core.data.models import WorkflowStatus
 from mozaiksai.core.multitenant import build_app_scope_filter
 from mozaiksai.core.runtime.app.ai_config import chat_model_picker_metadata
 from mozaiksai.core.runtime.persistence.distributed_lock import (
@@ -313,6 +328,64 @@ async def chat_meta(
         }
     except Exception as exc:
         raise HTTPException(status_code=500, detail="Failed to load chat meta") from exc
+
+
+@router.get("/api/chats/answer/{app_id}/{workflow_name}/{chat_id}")
+async def chat_answer(
+    app_id: str,
+    workflow_name: str,
+    chat_id: str,
+    response: Response,
+    digests: Annotated[list[str] | None, Header(alias="X-Mozaiks-Answer-SHA256")] = None,
+    principal: UserPrincipal = Depends(require_user_scope),
+) -> dict[str, str]:
+    """Read the same final visual answer the caller saw, without opening a session."""
+    from mozaiksai.core.workflow.workflow_manager import get_workflow_manager
+
+    validate_path_id(app_id, "app_id")
+    validate_path_id(workflow_name, "workflow_name")
+    validate_path_id(chat_id, "chat_id")
+    validate_path_app_id(principal, app_id)
+    validate_path_chat_id(principal, chat_id)
+
+    missing = HTTPException(404, "Answer not found.", headers={"Cache-Control": "no-store"})
+    if not digests or len(digests) != 1 or not re.fullmatch(r"[0-9a-f]{64}", digests[0]):
+        raise missing
+    # Even the shared development principal may only restore its own answer.
+    coll = await runtime_app._chat_coll()
+    doc = await coll.find_one(
+        {
+            "_id": chat_id, **build_app_scope_filter(app_id), "workflow_name": workflow_name,
+            "user_id": principal.user_id, "status": int(WorkflowStatus.COMPLETED),
+        },
+        {"transport_purpose": 1},
+    )
+    if doc is None or _is_ask_carrier_session(doc):
+        raise missing
+
+    history = await runtime_app.persistence_manager.load_run_history(chat_id=chat_id, app_id=app_id)
+    if not history or history[-1].get("role") != "assistant":
+        raise missing
+    # Only the validated agent_message projection is an answer. Never return
+    # raw packets, arbitrary assistant text, tool output or hidden trace data.
+    message = history[-1]
+    metadata = message.get("metadata") or {}
+    agent = message.get("name")
+    manager = get_workflow_manager()
+    content = message.get("content")
+    answer = content.strip() if isinstance(content, str) else ""
+    if (
+        metadata.get("source") != "ag2_network_wal"
+        or metadata.get("presentation_only") is not True
+        or metadata.get("ui_visibility") is not None
+        or agent not in manager.get_visual_agents(workflow_name)
+        or agent in manager.get_auto_tool_agents(workflow_name)
+        or not answer
+        or not hmac.compare_digest(hashlib.sha256(answer.encode()).hexdigest(), digests[0])
+    ):
+        raise missing
+    response.headers["Cache-Control"] = "no-store"
+    return {"chat_id": chat_id, "workflow_name": workflow_name, "answer": answer}
 
 
 async def _workflow_model_options(

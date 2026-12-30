@@ -202,6 +202,7 @@
      ],
      "required_integrations": [
       {
+       "category": "payments",
        "allowed_setup_lanes": [
         "managed"
        ],

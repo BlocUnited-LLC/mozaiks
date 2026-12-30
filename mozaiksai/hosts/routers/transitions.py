@@ -107,6 +107,17 @@ async def resolve_transition_route(
             from mozaiksai.hosts.studio_model_policy import select_studio_model
 
             selected_model = await select_studio_model(principal, body.refinement_model)
+        if (
+            studio_create and body.transition_id == "app_type_selector" and body.option_id == "greenfield_app"
+            and body.build_registry_id and not body.source_chat_id
+        ):
+            from mozaiksai.hosts.studio_validator import check_selector_build, local_studio
+
+            if local_studio():
+                await check_selector_build(
+                    _load_pack_graph_or_404(), app_id=app_id, user_id=user_id,
+                    build_registry_id=body.build_registry_id,
+                )
         launch_result = await launch_transition(
             app_id=app_id,
             user_id=user_id,

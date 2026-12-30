@@ -11,11 +11,12 @@ assets:
     kind: templates
 pack:
   id: mozaikspay
-  version: "0.1.13"
+  version: "0.1.16"
   status: active
   capability_source: managed_capability
   required_integrations:
     - service: mozaikspay
+      category: payments
       provider: mozaiks_pay
       display_name: MozaiksPay
       kind: api_key
@@ -74,6 +75,8 @@ facades:
       - create_billing_portal_session
       - subscription_status
       - get_subscription_status
+      - review_subscription_change
+      - decide_subscription_change
       - subscription_checkout
       - create_subscription_checkout_session
       - start_subscription_checkout
@@ -88,6 +91,15 @@ facades:
       - name: Billing
         route: /billing
         page_type_hint: analytics_dashboard
+        primary_actions:
+          - get_subscription_status
+          # The customer's own plan on their profile (/me?tab=billing).
+          - get_my_subscription
+          - review_subscription_change
+          - decide_subscription_change
+          - list_plans
+          - start_subscription_checkout
+          - open_billing_portal
       - name: Usage
         route: /usage
         page_type_hint: analytics_dashboard

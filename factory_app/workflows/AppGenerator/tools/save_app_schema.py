@@ -190,6 +190,12 @@ def resolve_app_theme_config(
     if patch is not None and not isinstance(patch, dict):
         raise ValueError("theme_config_patch must be an object or null")
     resolved = _deep_merge_dicts(captured or {}, patch or {})
+    captured_assets = (captured or {}).get("assets")
+    if isinstance(captured_assets, dict) and "chatbackgroundImage" in captured_assets:
+        assets = resolved.get("assets")
+        if not isinstance(assets, dict):
+            raise ValueError("theme assets must be an object")
+        assets["chatbackgroundImage"] = captured_assets["chatbackgroundImage"]
     if app_name:
         identity = resolved.get("identity") or {}
         if not isinstance(identity, dict):
@@ -1496,11 +1502,14 @@ def save_app_schema(
         shell_config = _normalize_shell_config(shell_config)
         asset_manifest = _strip_none(_to_plain(asset_manifest))
         custom_route_bundle = _normalize_custom_route_bundle(custom_route_bundle)
+        from factory_app.workflows.AppGenerator.tools.page_module_bindings import bind_custom_pages
 
         # One rejection carries every defect it can see. Reporting the first one and
         # stopping meant a page with three independent faults needed three turns
         # against a two-turn budget, and the run died one fix short.
         page_defects: list[str] = []
+        bind_custom_pages({"custom_route_bundle": custom_route_bundle}, context_variables,
+                          modules=modules, failures=page_defects)
         for page in page_list:
             if not isinstance(page, dict):
                 raise ValueError("Each entry in pages must be a dict (AppPageSchema)")

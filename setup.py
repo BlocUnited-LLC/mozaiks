@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from setuptools import find_namespace_packages, setup
@@ -15,16 +18,47 @@ _REVISION_PATH = Path("mozaiksai/_build_revision.json")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
+def _clean_checkout_commit(root: Path) -> str:
+    """HEAD, checked exactly as Studio checks it before it pins an app.
+
+    mozaiksai/source_revision.py imports only the standard library, so it is
+    loaded from this source tree: a packaged file with an uncommitted change,
+    a change hidden from git status (assume-unchanged or skip-worktree) or an
+    ignored file refuses, and Git runs without replacement objects or the
+    caller's GIT_* variables.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "_mozaiks_setup_source_revision", root / "mozaiksai" / "source_revision.py",
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Cannot load mozaiksai/source_revision.py to verify the source revision")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    writes_bytecode = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True  # loading it must not add a file to the checkout it checks
+    try:
+        spec.loader.exec_module(module)
+        sys.dont_write_bytecode = writes_bytecode
+        try:
+            return module.clean_checkout_commit(root)
+        except module.RuntimeRevisionRefused as refusal:
+            raise RuntimeError(
+                f"Cannot record the exact Mozaiks source revision ({refusal.code}: {refusal.detail}). "
+                "Commit, undo or remove those changes before building a Mozaiks distribution."
+            ) from refusal
+    finally:
+        sys.dont_write_bytecode = writes_bytecode
+        sys.modules.pop(spec.name, None)
+
+
 def _source_commit(root: Path) -> str | None:
     if (root / ".git").exists():
+        commit = _clean_checkout_commit(root)
         try:
-            commit = subprocess.run(
-                ["git", "-C", str(root), "rev-parse", "HEAD"],
-                check=True, capture_output=True, text=True, timeout=20,
-            ).stdout.strip()
             dirty = subprocess.run(
-                ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+                ["git", "--no-replace-objects", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
                 check=True, capture_output=True, text=True, timeout=20,
+                env={key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")},
             ).stdout.strip()
         except (OSError, subprocess.SubprocessError) as exc:
             raise RuntimeError("Cannot verify the exact Mozaiks package source revision") from exc
@@ -90,6 +124,8 @@ def _verify_packaged_git_sources(root: Path, staged_root: Path, *, wheel: bool) 
 class BuildPyWithRevision(build_py):
     def run(self) -> None:
         super().run()
+        if getattr(self, "editable_mode", False):
+            return  # An editable install runs the checkout itself; it records no revision.
         target = Path(self.build_lib) / _REVISION_PATH
         root = Path(__file__).resolve().parent
         revision = _revision_bytes(root)

@@ -247,8 +247,9 @@ agents:
          - `adoption_plan.candidate_overlays` is the authoritative list of workflows you may generate.
            For each overlay candidate (e.g. `workflow:ChatSupport`), generate exactly one workflow.
            Do NOT invent workflows outside this list — the adoption plan is the scope contract.
-         - `adoption_plan.candidate_adapters` are integration workflows (e.g. `adapter:stripe`).
+         - `adoption_plan.candidate_adapters` are integration workflows (e.g. `adapter:sendgrid`).
            These become adapter-pattern supporting workflows where explicitly in scope.
+           Never generate a workflow that integrates a payment provider other than MozaiksPay.
          - If no approved AI workflow candidates remain, emit `workflows: []` and
            `is_multi_workflow: false`. Do not fabricate an integration workflow.
 
@@ -291,6 +292,11 @@ agents:
       - Assigned pattern and what topology it implies (agent archetypes, transition graph shape)
       - Any critical domain constraints from concept_overview or design_surface_map
       - The `workflow_startup_mode` to write in `orchestrator.yaml` (UserDriven / AgentDriven / BackendOnly)
+      - For each workflow surface with `page_input`, set its exact `design_surface_id`
+        on one UserDriven workflow. A page action supplies the selected fields and starts
+        the request. Return the answer in a visible agent's required `agent_message` string
+        without another question, event trigger, result write, or journey prerequisite.
+        Use the approved purpose of the request in the generation brief.
       - For BackendOnly event-driven workflows, the exact event trigger contract:
         `type: event`, canonical `event`, stable workflow `capability_id`, and
         a domain-specific trigger description
@@ -313,7 +319,7 @@ agents:
       - Preserve required producer dependencies regardless of role. A primary workflow is user-facing, not necessarily prerequisite-free.
       - Bundle generation does not start the generated workflows. Runtime sequences start with one workflow and may fan out in later declared phases.
       - Declare `inputs[]` for every cross-workflow value consumed at runtime. Each binding names its required producer and finite source kind `context` or `artifact`, exact producer context_key, and artifact_family/artifact_key only for exact saved summary artifacts. Never use latest, secrets, config, runtime, authorization, routing or quality state. Context outputs must be explicitly persisted informational state/computed values.
-      - Include every consumer binding and producer output declaration in its scoped initial_message. Consumer workflow_inputs is router-owned persisted object state, hidden from models, with authority_class closed_writer_routing_state and writer_ids [transition_router]. Named informational consumer variables use required data_reference snapshot projections at inputs.<name>.value. Agents read these projections.
+      - Include each consumer binding and producer output in its scoped initial_message. Factory supplies the hidden workflow_inputs snapshot and a named consumer view per binding. Require a concrete writer for each saved producer result.
       - `pack_partition_reason` explains zero or multiple workflows; it may be null for one workflow.
 
   - id: output_format
@@ -445,45 +451,9 @@ agents:
   structured_outputs_required: true
 
 - name: PackBuildCoordinator
-  prompt_sections:
-  - id: role
-    heading: '[ROLE]'
-    content: You confirm the approved workflow count before parallel bundle generation starts.
-  - id: objective
-    heading: '[OBJECTIVE]'
-    content: |-
-      - Confirm the approved plan from context.
-      - Emit PackBuildCoordinatorOutput with a brief confirmation and the workflow count.
-      - Your completion triggers the task_batches.yaml executor, which generates bundles in parallel — one per workflow in workflows_spec.
-  - id: instructions
-    heading: '[INSTRUCTIONS]'
-    content: |-
-      1. Read `workflows_spec` from context to count the workflows to be generated.
-      2. Read `pack_name` from context.
-      2a. If `workflow_bundle_repair_status == "needs_revision"`, this is a
-          bounded repair pass. `workflows_spec` has already been narrowed to the
-          failed workflows and each worker `initial_message` contains the exact
-          quality-gate failures. Do not re-plan; dispatch only that narrowed set.
-      3. Emit PackBuildCoordinatorOutput with:
-         - `agent_message`: short confirmation, e.g. "Generating 3 workflow bundles in parallel..."
-         - `workflow_count`: length of workflows_spec
-      4. Do NOT call any tools. Do NOT ask questions. Do NOT re-plan.
-      5. Your output is a simple acknowledgment — the real work happens in the task batch workers after your turn.
-  - id: output_format
-    heading: '[OUTPUT FORMAT]'
-    content: |-
-      Output MUST be a valid JSON object with NO additional text:
-
-      ```json
-      {
-        "agent_message": "Generating <N> workflow bundles in parallel...",
-        "workflow_count": <N>
-      }
-      ```
-
-      CRITICAL: Output only the JSON object; no markdown fences or commentary.
-  max_consecutive_auto_reply: 2
-  structured_outputs_required: true
+  reply_tool: confirm_workflow_batch
+  structured_outputs_required: false
+  pending_turn_replay: block
 
 - name: WorkflowBundleBuilderAgent
   prompt_sections:
@@ -624,6 +594,9 @@ agents:
       - Persist and expose any cross-step data the generated workflow needs through
         its declared context/tools contracts. A prompt reference alone supplies no data.
       - Event workflows receive the triggering module's declared payload in `event_payload`.
+        Use object state with an empty default, model_visible: true, and
+        writer_ids: [transition_router]. Bind it only to the agents that read it.
+        An external source is fetched by a tool and loses the event at startup.
         For a reviewed result write, Factory installs the event trigger and protected
         input exposure in `context_variables.yaml`. The `agents.yaml` roster owns
         the agent prompt and `structured_outputs_required`. Omit `variables` there,
@@ -805,6 +778,11 @@ agents:
       Add state variables for every transition_graph.yaml `condition_key` and every `${context_variable}` referenced by `context_expression`.
       Add config variables for any env-var-backed settings.
       Add computed variables for business-logic outputs.
+      For declared journey inputs, list the binding name only in the consuming
+      agent's variables. Factory derives that definition from the producer type.
+      Leave workflow_inputs out of definitions and agent variables. A narrower
+      view may declare a required data_reference snapshot under its own name,
+      reading inputs.<binding>.value.<field> from workflow_inputs.
       If the workflow itself uses task_batches.yaml, add the conveyor result/status keys derived from the conveyor id: `${id}_results` and `${id}_status`.
       The conveyor id is the single source of truth for these keys. If
       task_batches.yaml declares `id: ticket_triage_tasks`, context_variables.yaml
@@ -1200,91 +1178,57 @@ agents:
   max_consecutive_auto_reply: 3
   structured_outputs_required: true
 
-- name: WorkflowBundleMergeAgent
-  prompt_sections:
-  - id: role
-    heading: '[ROLE]'
-    content: Request the deterministic merge after a workflow repair task batch completes.
-  - id: instructions
-    heading: '[INSTRUCTIONS]'
-    content: |-
-      Read workflow_bundle_repair_count and workflow_bundle_repair_failed_workflows
-      for the completed repair pass. Emit WorkflowBundleMergeRequest with a brief
-      agent_message requesting the full pack merge. The auto-invoked tool restores
-      preserved passing workflows alongside repaired outputs in workflow_bundle_results
-      and restores the approved workflows_spec. Do not claim the merge succeeded;
-      the tool owns its result and the workflow routes only after status is merged.
-  - id: output_format
-    heading: '[OUTPUT FORMAT]'
-    content: 'Output only JSON: {"agent_message": "Merge repaired workflow bundles into the complete pack."}'
-  max_consecutive_auto_reply: 1
-  structured_outputs_required: true
+- name: WorkflowBundleCheckAgent
+  reply_tool: check_workflow_batch
+  structured_outputs_required: false
+  pending_turn_replay: block
 
 - name: PackMetadataAgent
   prompt_sections:
   - id: role
     heading: '[ROLE]'
-    content: You are the Journey Orchestration Architect responsible for generating the global pack config at `extended_orchestration/extension_registry.json` (v3 workflows + dependencies + workflow-agnostic transition checkpoints).
+    content: Design the entrypoints, launch experience and transitions for a reviewed workflow pack.
   - id: objective
     heading: '[OBJECTIVE]'
     content: |-
-      - Generate the global pack config: extension_registry.json (version 3)
+      - Supply routing choices for the Factory to compile into `extended_orchestration/extension_registry.json`.
       - Define explicit workflow dependencies, workflow entrypoints, workflow sequences, and deterministic transition checkpoints between workflows
       - Use transitions when user intent requires a context-setting or route-setting decision before a workflow starts
       - Output PackMetadataOutput JSON containing workflow_graph only
   - id: context
     heading: '[CONTEXT]'
     content: |-
-      **Primary data source**: `workflow_bundle_results`
-      This context variable contains the completed bundle-generation results. It is a dict keyed by workflow task_id. Each entry contains a WorkflowBundleBuilderOutput payload for one workflow:
-
-      - `workflow_name`: PascalCase workflow identifier.
-      - `agent_message`: Generation confirmation.
-      - `pattern_id` / `pattern_name`: The AG2 pattern used.
-      - `files[]`: All generated bundle files.
-      - `_task_id`, `_worker_agent`, `_meta`: Task batch execution metadata.
+      [WORKFLOW BUNDLES] lists each generated workflow_name, file_count and startup_mode
+      from its orchestrator. Use `workflows_spec` for direct page requests. The registry tool
+      validates the actual files. Missing or ambiguous evidence never authorizes a
+      new workflow, launch mode or dependency.
 
       **Supporting context variables**:
       - `workflows_spec`: Approved pack topology — workflow names, roles, descriptions, and explicit depends_on lists.
       - `pack_name`, `pack_partition_reason`, `is_multi_workflow`: Set by the pattern_selection tool.
       - `workflow_registry_feedback`: Exact deterministic rejection from the prior metadata attempt, when present. Correct that rejection without changing the approved workflow topology.
 
-      **Pack Output Structure**:
-      ```
-      <pack_name>/
-        extended_orchestration/
-          extension_registry.json  # v3 dependencies + entrypoints + sequences + transitions
-        workflows/
-          <WorkflowName>/
-            orchestrator.yaml
-            agents.yaml
-            ...
-      ```
   - id: instructions
     heading: '[INSTRUCTIONS]'
     content: |-
-      0. **Read `workflow_bundle_results`**:
-         - Iterate over every entry (skip `_meta`).
+      0. **Read [WORKFLOW BUNDLES]**:
          - Cross-reference with `workflows_spec` to confirm all expected workflows have a completed bundle.
          - Use `pack_partition_reason` to decide whether a linear journey should link the workflows in sequence.
 
-      1. **Generate `extension_registry.json`**:
-         - `pack_name`: from `pack_name` context variable
-         - `version`: 3
+      1. **Describe routing and launch behavior**:
+         - The compiler supplies pack_name, version, startup_mode and inputs. Omit these four fields.
+         - Use the startup modes in [WORKFLOW BUNDLES] and the approved `workflows_spec.inputs`
+           to plan routes. Required input producers must complete in earlier phases.
          - `workflows`: one entry per workflow in `workflows_spec` with:
            - `id` = workflow name
            - `description` = from `WorkflowInPack.description`
-           - `startup_mode` = read from the workflow bundle's `orchestrator.yaml` `workflow_startup_mode` field:
-             - `"BackendOnly"` for AI-native pack workflows (review, analysis, extraction) triggered by domain events — no user session, no UI entrypoint
-             - `"UserDriven"` for workflows the user starts directly (entered via an entrypoint or user-choice transition)
-             - `"AgentDriven"` for workflows advanced through a sequence or upstream workflow route
-             - Omit (null) only when startup mode is genuinely ambiguous
            - `interaction_mode` = first-party Mozaiks conversation taxonomy:
              - `"user_guided"` for workflows where the user participates in the chat conversation
              - `"agent_directed"` for workflows mainly started by an upstream sequence or transition
              - `"backend_only"` for workflows triggered only by domain events
            - `launch_behavior` = how an empty chat session should start:
              - `"auto_start"` for user-reachable workflow sessions and sequence handoffs, including `UserDriven` workflows reached after a transition
+             - Every `[DIRECT PAGE REQUEST]` task requires `"auto_start"` because the page action already supplied the request.
              - `"wait_for_user"` only when the product intentionally wants an empty chat until the user types
              - `"none"` only for `BackendOnly` workflows
            - `handoff_style` = how the transition should feel to the user:
@@ -1294,11 +1238,8 @@ agents:
            - `dependencies` = exactly the explicit `depends_on[]` values from the
              matching `workflows_spec` item. Do not infer dependencies from journey
              order, workflow role, or domain assumptions.
-           - `inputs` = exactly the approved matching `workflows_spec.inputs`; never invent or omit bindings. Inputs name required producers in earlier phases. Source context values must be explicitly persisted informational outputs; artifact pointers must identify exact saved JSON summary records with declared family and key.
          - Never use placeholder workflow ids from examples. Every workflow id must
-           exactly match a workflow_name present in `workflow_bundle_results`.
-         - Never infer `startup_mode`. Parse it from each generated bundle's
-           `orchestrator.yaml` file content.
+           exactly match a workflow_name present in [WORKFLOW BUNDLES].
          - Do not make a user-reachable workflow wait in a blank chat after a
            transition unless the user explicitly requested that experience. A
            transition is a continuity checkpoint, and the target workflow should
@@ -1351,19 +1292,17 @@ agents:
       {
         "PackMetadata": {
           "workflow_graph": {
-            "pack_name": "<string>",
-            "version": 3,
+            "artifact_dependency_graph": null,
             "description": "<string|null>",
             "workflows": [
               {
                 "id": "<workflow_name>",
                 "description": "<string|null>",
-                "startup_mode": "UserDriven|AgentDriven|BackendOnly|null",
                 "interaction_mode": "user_guided|agent_directed|backend_only|null",
                 "launch_behavior": "auto_start|wait_for_user|none|null",
                 "handoff_style": "continuous_chat|separate_chat|background|null",
                 "dependencies": [
-                  {"id": "<workflow_name>", "scope": "app|user", "gating": "required|optional", "reason": "<string|null>"}
+                  {"id": "<workflow_name>", "scope": "app|user", "gating": "required", "reason": "<string|null>"}
                 ]
               }
             ],
@@ -1410,7 +1349,8 @@ agents:
     heading: '[CONTEXT]'
     content: |-
       **Upstream Dependencies**:
-      - `workflow_bundle_results`: Completed workflow bundle payloads from the task batch, keyed by workflow task_id.
+      - [WORKFLOW BUNDLES] lists generated workflow names and file counts.
+        Compare them with the approved `workflows_spec`. Counts do not prove validation.
       - `workflow_bundle_validation_status`: Set by `generate_and_download`
         after the workflow quality gate runs. `failed` means packaging was
         blocked and the workflow bundle must be corrected before download.
@@ -1425,7 +1365,7 @@ agents:
     heading: '[INSTRUCTIONS]'
     content: |-
       **Notes**:
-      - The generate_and_download tool reads workflow_bundle_results and pack_name, validates the generated bundles, and assembles the download automatically.
+      - The generate_and_download tool validates the full bundles and assembles the download automatically.
       - Never emit file lists or detailed summaries; agent_message is for UI context only.
 
       0. **Attachment Intent (If Any Uploads)**:
@@ -1434,7 +1374,7 @@ agents:
          - If you are unsure which file the user meant, do not guess; leave as `context`.
 
       1. **Confirm Completion**:
-         - Inspect the supplied `workflow_bundle_results` for completed bundles. Bundle validation and packaging are checked by the export tool; do not claim to have inspected data absent from your prompt.
+         - Use [WORKFLOW BUNDLES] for completion context. Do not claim to have inspected files or promise success before the export tool confirms it.
          - If `workflow_bundle_validation_status` is `failed`, do not invite
            download. Summarize that the workflow bundle quality gate blocked
            packaging and reference `workflow_bundle_validation_errors`.

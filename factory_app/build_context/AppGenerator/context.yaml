@@ -20,6 +20,9 @@ assets:
     kind: catalog
   - path: module_archetypes.yaml
     kind: catalog
+  - path: payment_provider_backstop.yaml
+    kind: catalog
+    description: Precise identifiers of payment processors other than MozaiksPay, read by the generated bundle scanner as a defense-in-depth backstop.
   - path: shell_presets.yaml
     kind: catalog
   - path: templates/services

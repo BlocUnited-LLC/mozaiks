@@ -445,6 +445,16 @@ models:
         items: str
         description: Pricing catalog group ids affected by this decision.
 
+  PlanLabelChange:
+    type: model
+    fields:
+      plan_id:
+        type: str
+        description: Exact stable id from the current review.
+      label:
+        type: str
+        description: New display name requested by the owner.
+
   SubscriptionContractOutput:
     type: model
     fields:
@@ -468,6 +478,10 @@ models:
       app_name:
         type: str
         description: App name.
+      plan_label_change:
+        type: union
+        variants: [PlanLabelChange, 'null']
+        description: Only for a name-only edit to one reviewed plan. Leave subscription_config_file null for this edit.
       subscription_config_file:
         type: union
         variants: [SubscriptionConfigDesign, 'null']

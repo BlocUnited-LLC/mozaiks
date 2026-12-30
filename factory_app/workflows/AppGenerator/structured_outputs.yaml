@@ -379,6 +379,33 @@ models:
       setup; connect_account = OAuth/provider account connection;
       bring_your_own_key = user supplies setup fields; not_required = optional
       integration may be skipped.
+  AppIntegrationCategory:
+    type: literal
+    values:
+    - payments
+    - email
+    - sms
+    - push
+    - notifications
+    - llms
+    - storage
+    - database
+    - cache
+    - search
+    - maps
+    - analytics
+    - crm
+    - auth
+    - source_control
+    - hosting
+    - other
+    description: >
+      What an integration is used for. payments covers every money movement:
+      checkout, subscriptions, top-ups, invoices, payouts and refunds. MozaiksPay
+      is the only payment provider, so a payments integration must name
+      provider mozaikspay; any other provider is rejected by bundle
+      validation. Declare payments for any money movement, whatever the
+      integration's name; never use other to avoid it.
   AppBuildIntegration:
     type: model
     fields:
@@ -404,7 +431,8 @@ models:
         - messaging
         - database
         description: >
-          Canonical integration category. payments = billing/subscription provider;
+          Canonical integration category. payments = any money movement (its only
+          allowed provider is MozaiksPay);
           email = transactional or marketing email; analytics = event tracking/reporting;
           agent-backend = LLM/AI API; storage = blob/file/object store; external-api =
           third-party REST/GraphQL API; auth = identity/SSO provider; messaging =
@@ -510,6 +538,9 @@ models:
       service:
         type: str
         description: Normalized connector service id such as email_provider, analytics_provider, crm_provider, storage_provider, or model_provider.
+      category:
+        type: AppIntegrationCategory
+        description: Declared purpose of this integration. Use payments for any money movement; its only allowed provider is mozaikspay.
       display_name:
         type: optional_str
         description: Human-readable label for inline credential collection.
@@ -576,6 +607,9 @@ models:
       service:
         type: str
         description: Normalized app-scoped connector service id required by the capability pack.
+      category:
+        type: AppIntegrationCategory
+        description: Declared purpose of this connector. Use payments for any money movement; its only allowed provider is mozaikspay.
       provider:
         type: optional_str
         description: Provider id used by the backing integration or managed capability.
@@ -971,24 +1005,22 @@ models:
         - page_bundle
         - refinement_harness
         description: >
-          Explicit build-task type used for downstream execution planning. Persistent
-          app pages use the declarative AppSchemaAgent path. `page_bundle` means a
-          declarative page/schema bundle and must be paired with AppSchemaAgent.
+          Factory assigns the worker from this type. `page_bundle` realizes the
+          approved declarative pages or custom routes.
           No task owns config/subscriptions.yaml: assembly writes it from the
           approved subscription contract.
           `module_contract` emits only module.yaml, contracts/*.yaml, and optional
           runtime_extensions.yaml; it must not own backend/*.py.
-          `data_models` emits modules/{module_id}/backend/schemas.py and must start
-          at ModelAgent.
+          `data_models` emits modules/{module_id}/backend/schemas.py.
           `persistence_contract` serializes the approved data/contract.json only,
-          with initial_agent=DatabaseAgent, surface_id=data_contract,
+          with surface_id=data_contract,
           surface_kind=module, and capability_pack_id=null. It is app-level
           structural work, not an additional module or capability.
           `business_services` emits module backend implementation files such as
-          handler.py, service.py, repo.py, policy.py, and declared hooks; it must
-          start at ServiceAgent and must not own schemas.py in task-batch execution.
+          handler.py, service.py, repo.py, policy.py, and declared hooks. It must
+          not own schemas.py in task-batch execution.
           `data_migrations` emits additive data migration JSON files under
-          data/migrations/. Must start at DatabaseAgent and must declare
+          data/migrations/. Must declare
           capability_pack_id. owned_paths must only contain data/migrations/*.json
           files. Use this for capability-pack-owned collection and alias declarations
           that extend the app data contract (e.g. entitlement_dispatch collections).
@@ -1006,8 +1038,8 @@ models:
           deployment.manifest.json, or .github/workflows/*. Those are emitted by
           the deployment contract renderer during download/export.
           `refinement_harness` is required for surface_kind=refinement tasks and
-          emits an optional app-local `refinement_harness/` bundle. It must start
-          at RefinementHarnessAgent — do NOT use service_foundation, api_surface, or
+          emits an optional app-local `refinement_harness/` bundle.
+          Do NOT use service_foundation, api_surface, or
           module_contract for refinement surfaces.
           surface_kind=external_integration may use `api_surface` for thin
           clients, `service_foundation` for direct app-owned provider adapters under
@@ -1031,7 +1063,7 @@ models:
           and capability_pack_id=null, scoped to approved experience_spec pages.
           This structural scope cannot identify a capability or module task.
           The approved data/contract.json serializer uses surface_id=data_contract only
-          with task_type=persistence_contract, initial_agent=DatabaseAgent,
+          with task_type=persistence_contract,
           surface_kind=module, and capability_pack_id=null. This structural
           identity grants no new module or capability authority.
       surface_kind:
@@ -1046,9 +1078,6 @@ models:
       execution_target:
         type: str
         description: Runtime or generator system responsible for executing the task.
-      initial_agent:
-        type: str
-        description: Agent that should execute this task batch item.
       description:
         type: str
         description: Human-readable summary of the task.
@@ -1991,13 +2020,6 @@ models:
   ModuleContractQualityReviewRequest:
     type: model
     fields:
-      max_revision_attempts:
-        type: int
-        description: >
-          Maximum automated revision loops before blocking. Reserved for future
-          loop-back support; currently unused because ConfigMiddlewareAgent runs
-          as a scoped task batch worker and cannot be revisited from the main workflow.
-        default: 1
       agent_message:
         type: str
         description: >
@@ -2489,6 +2511,12 @@ models:
         - 'null'
         description: Optional input schema for workflow/hosted/page capability invocation.
 
+  AdminPageSurface:
+    type: literal
+    values:
+    - platform
+    - studio
+
   AdminRegistryPage:
     type: model
     fields:
@@ -2513,6 +2541,14 @@ models:
       enabled:
         type: bool
         description: Whether this page appears in the nav. Defaults to true.
+      show_in_navigation:
+        type: bool
+        default: true
+        description: Keep false for a page accessible by route but hidden from the admin menu.
+      surfaces:
+        type: optional_list
+        items: AdminPageSurface
+        description: Preserve explicit platform or studio visibility. Null leaves the page unrestricted by host.
       scope:
         type: literal
         values:
@@ -2529,7 +2565,7 @@ models:
       pages:
         type: list
         items: AdminRegistryPage
-        description: All admin pages for this app's admin portal, ordered by scope then order field.
+        description: Explicit new-app page overrides only (usually empty). For registry edits and repairs supply the complete page list.
 
   ModuleAdminPanel:
     type: model
@@ -2917,7 +2953,7 @@ models:
         - account_data_handler
         - helper
         description: >
-          Stub family. Keep this finite and contract-driven. Layered module backends should declare handler, service, repo, policy, and schemas when a durable module is generated. Declare account_data_handler when module.yaml sets user_data_scope: true — the file must export AccountDataHandler with async delete_user_data(*, app_id, user_id) and async export_user_data(*, app_id, user_id) methods.
+          Stub family. Both handler files use kind handler. Declare account_data_handler when module.yaml sets user_data_scope: true — the file must export AccountDataHandler with async delete_user_data(*, app_id, user_id) and async export_user_data(*, app_id, user_id) methods.
       purpose:
         type: str
         description: Why this stub exists and what contract surface it implements. For kind=repo, generated content must use ctx.persistence.collection(module_id, collection_name), must not use ctx.db, and must not import get_mongo_client.
@@ -3225,7 +3261,7 @@ models:
     fields:
       id:
         type: str
-        description: Unique identifier for this setup response within the fixture.
+        description: Unique snake_case setup ID in this fixture.
       module:
         type: str
         description: Exact declared module id; foreign-module prerequisites require explicit declared action references.
@@ -3335,7 +3371,7 @@ models:
       python_stubs:
         type: optional_list
         items: ModulePythonStub
-        description: Python implementation stubs required by the contract. Durable module surfaces should normally declare backend/handler.py, backend/service.py, backend/repo.py, backend/policy.py, and backend/schemas.py, plus any bounded hook files referenced by YAML.
+        description: For generated modules owning collections, Factory fills standard stubs from assigned backend paths. Return [] or declare hooks, helpers and custom metadata. Otherwise declare required stubs.
       js_stubs:
         type: optional_list
         items: ModuleJsStub
@@ -5642,7 +5678,7 @@ models:
         description: Contract fields or upstream design references this file satisfies.
       content:
         type: str
-        description: Complete React source for the custom page file.
+        description: Complete React page source. Use direct moduleAction('module_id/action_id', input) references from the approved HTTP inventory. Factory compiles the calls.
 
   AppCustomRouteBundle:
     type: model
@@ -6798,7 +6834,7 @@ models:
     fields:
       admin_registry:
         type: AdminRegistry
-        description: The admin portal page registry for this generated app. Serialized to admin/admin_registry.yaml.
+        description: New-app page choices or a complete registry edit. Assembly writes admin/admin_registry.yaml.
       agent_message:
         type: union
         variants:

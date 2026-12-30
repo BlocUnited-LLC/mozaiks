@@ -28,7 +28,7 @@ export {
 `,
     "../../context/ChatUIContext": `const useChatUI = () => ({ login: () => {
 }, logout: () => {
-}, api: { get: async (url) => { window.dashboardRequests.push(url); if (window.dashboardDelay) await new Promise(resolve => { window.resolveDashboard = resolve; }); if (window.dashboardFailure) throw new Error("unavailable"); return {path: window.dashboardPath}; } } });
+}, api: { get: async (url) => { if (url === "/api/notifications?status=unread&kind=subscription") return {notifications:window.testNotices}; window.dashboardRequests.push(url); if (window.dashboardDelay) await new Promise(resolve => { window.resolveDashboard = resolve; }); if (window.dashboardFailure) throw new Error("unavailable"); return {path: window.dashboardPath}; } } });
 export {
   useChatUI
 };
@@ -39,7 +39,7 @@ export {
   useAppEventBus
 };
 `,
-    "./notificationApi.js": `const fetchNotificationCount = async () => null;
+    "./notificationApi.js": `const fetchNotificationCount = async () => ({count:window.testNotices?.length||0});
 const clearNotifications = async () => {
 };
 export {
@@ -120,6 +120,27 @@ createRoot(document.getElementById("root")).render(<BrowserRouter><App /></Brows
     });
   }
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await t.test(`${viewport.width}px subscriber alert opens only the current authenticated review`, async () => {
+      const page = await browser.newPage({viewport});
+      page.setDefaultTimeout(5000);
+      try {
+        await page.addInitScript(() => {
+          window.testNotices = [
+            {notification_id:'old',title:'Older terms',body:'Superseded',context:{stage:'price_change',superseded:true,review_id:'f'.repeat(64)}},
+            {notification_id:'bad',title:'Invalid choice',body:'Rejected link',context:{stage:'price_change',review_id:'//outside.example'}},
+            {notification_id:'active',title:'Subscription price change',body:'USD 50 to USD 60 on June 10.',context:{stage:'price_change',review_id:'a'.repeat(64)}},
+          ];
+        });
+        await page.goto(origin + '/billing');
+        await page.getByTitle('Notifications',{exact:true}).click();
+        await expect(page.getByText('USD 50 to USD 60 on June 10.')).toBeVisible();
+        const review = page.getByRole('button',{name:'Change plan or cancel subscription',exact:true});
+        await expect(review).toHaveCount(1);
+        await review.focus();
+        await page.keyboard.press('Enter');
+        await expect(page).toHaveURL(origin + '/billing?review_id=' + 'a'.repeat(64));
+      } finally { await page.close(); }
+    });
     await t.test(`${viewport.width}px account navigation`, async () => {
       const page = await browser.newPage({ viewport });
       page.setDefaultTimeout(5000);

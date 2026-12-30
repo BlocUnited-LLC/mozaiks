@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from tests.import_utils import import_module_directly
@@ -42,7 +43,9 @@ def test_component_and_page_primitive_catalogs_match_runtime_exports() -> None:
         sorted(
             set(expected_page)
                 | {
+                    "ActionOutcome",
                     "ArtifactLoadingState",
+                    "CheckoutPanel",
                     "CollectionToolbar",
                     "AnalyticsSummaryStrip",
                     "ChatInput",
@@ -72,6 +75,15 @@ def test_component_and_page_primitive_catalogs_match_runtime_exports() -> None:
     for removed_name in ("Badge", "Card", "Stat"):
         assert removed_name not in expected_component
         assert removed_name not in expected_page
+
+
+def test_component_catalog_is_importable_from_the_public_ui_entrypoint() -> None:
+    package = REPO_ROOT / "chat-ui"
+    manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
+    entrypoint = package / manifest["exports"]["./ui"]
+    exports = ui_primitives._parse_exports(entrypoint, ui_primitives._EXPORT_RE)
+    public_names = {export.name for export in exports if export.source_file.startswith("primitives/")}
+    assert set(ui_primitives.get_component_ui_primitive_names()) <= public_names
 
 
 def test_component_guidance_includes_live_import_paths() -> None:

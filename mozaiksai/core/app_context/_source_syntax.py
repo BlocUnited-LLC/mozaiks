@@ -49,6 +49,7 @@ _JS_DECLARATIONS = {
 _JS_FUNCTIONS = {"arrow_function", "function_expression", "generator_function"}
 _PY_COMPREHENSIONS = {"list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"}
 _MAX_SOURCE_BYTES = 500_000
+WITHHELD_SOURCE = "/* [REDACTED] source withheld */"
 _MAX_SYNTAX_DEPTH = 256
 _MAX_SYNTAX_NODES = 100_000
 
@@ -127,7 +128,7 @@ def parser_status() -> dict[str, Any]:
 def extract_source_syntax(language: str, content: str) -> SourceSyntax:
     parser = _tree_sitter_parser(language)
     encoded = content.encode("utf-8")
-    if len(encoded) > _MAX_SOURCE_BYTES:
+    if content == WITHHELD_SOURCE or len(encoded) > _MAX_SOURCE_BYTES:
         return SourceSyntax("tree_sitter" if parser else _FALLBACK_PARSERS[language], parse_status="partial", parse_error_count=1)
     if parser is not None:
         try:

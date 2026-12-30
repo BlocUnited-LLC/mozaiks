@@ -1366,7 +1366,7 @@ class AG2PersistenceManager:
         agent_name: str | None = None,
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
-    ) -> None:
+    ) -> bool:
         from types import SimpleNamespace
 
         from ag2.events import ModelResponse
@@ -1379,7 +1379,7 @@ class AG2PersistenceManager:
             raise ValueError("app_id is required")
         text = str(content or "").strip()
         if not text:
-            return
+            return False
         assert_chat_mutable(app_id=resolved_app_id, chat_id=chat_id)
 
         merged_metadata = dict(metadata or {})
@@ -1396,9 +1396,10 @@ class AG2PersistenceManager:
         stream_context = SimpleNamespace(
             stream=SimpleNamespace(id=self._run_stream_id(chat_id=chat_id, app_id=resolved_app_id))
         )
-        await storage.save_event(
-            event, stream_context, **({"idempotency_key": idempotency_key} if idempotency_key is not None else {}),
-        )
+        if idempotency_key is not None:
+            return await storage.insert_event(event, stream_context, idempotency_key=idempotency_key)
+        await storage.save_event(event, stream_context)
+        return True
 
     async def append_run_user_message(
         self,
@@ -2002,8 +2003,9 @@ class AG2PersistenceManager:
         event_id: str,
         status: str,
         completed: bool | None = None,
-    ) -> None:
-        """Update persisted tool-call lifecycle state for reconnect/resume."""
+        require_pending: bool = False,
+    ) -> bool:
+        """Confirm a scoped write. Only the first response must consume a pending event."""
         resolved_app_id = coalesce_app_id(app_id=app_id)
         if not resolved_app_id:
             raise ValueError("app_id is required")
@@ -2024,27 +2026,22 @@ class AG2PersistenceManager:
             if completed or status in {"completed", "dismissed", "cancelled", "skipped"}:
                 updates[f"workflow_ui_state.tool_calls.{storage_key}.completed_at"] = now
 
-            result = await coll.update_one(
-                {
-                    "_id": chat_id,
-                    **build_app_scope_filter(str(resolved_app_id)),
-                    f"workflow_ui_state.tool_calls.{storage_key}.tool_call_id": event_id,
-                },
-                {
-                    "$set": updates
-                },
-            )
-
-            if result.modified_count > 0:
-                logger.debug(
-                    "[TOOL_CALL_STATE] Updated tool_call state for event=%s in %s (completed=%s, status=%s)",
-                    event_id, chat_id, completed, status)
-            else:
-                logger.debug(
-                    "[TOOL_CALL_STATE] No persisted tool-call state found for event=%s in %s",
-                    event_id, chat_id)
+            path = f"workflow_ui_state.tool_calls.{storage_key}"
+            query = {
+                "_id": chat_id, **build_app_scope_filter(str(resolved_app_id)),
+                f"{path}.tool_call_id": event_id,
+            }
+            if require_pending:
+                query.update({
+                    f"{path}.tool_call_status": "pending",
+                    f"{path}.tool_call_completed": False,
+                    f"{path}.awaiting_response": True,
+                })
+            result = await coll.update_one(query, {"$set": updates})
+            return result.acknowledged is True and result.matched_count == 1
         except Exception as e:
             logger.error("[TOOL_CALL_STATE] Failed to update tool_call state for %s: %s", chat_id, e, exc_info=True)
+            return False
 
 
 #############################################

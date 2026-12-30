@@ -1,9 +1,10 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { BrowserRouter as Router } from 'react-router-dom';
 import { ChatUIProvider, useChatUI } from '../context/ChatUIContext';
 import GlobalChatWidgetWrapper from '../widget/GlobalChatWidgetWrapper';
 import ShellUIToolRenderer from '../core/ui/ShellUIToolRenderer';
 import NavigationProvider from '../providers/NavigationProvider';
+import { installSubscriptionUpgrade } from '../ui/components/SubscriptionUpgrade.jsx';
 import RouteRenderer from '../components/RouteRenderer';
 import { initializeWorkflows } from '../@chat-workflows/index.js';
 import { registerComponent } from '../registry/componentRegistry.js';
@@ -15,6 +16,7 @@ import ShellConsoleBridge from '../components/debug/ShellConsoleBridge.jsx';
  * Inner shell — must render inside ChatUIProvider to consume its context.
  */
 function AppShell({ onAuthRequired }) {
+  useEffect(() => { installSubscriptionUpgrade(); }, []);
   const { user } = useChatUI();
   return (
     <RouteRenderer

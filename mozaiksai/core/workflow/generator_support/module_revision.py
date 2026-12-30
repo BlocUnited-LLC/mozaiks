@@ -30,6 +30,7 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     canonical_read_action_id,
     canonical_read_actions_for_surface,
     canonical_write_actions_for_surface,
+    initial_workspace_handlers,
     module_action_index,
     pinned_result_workflows,
 )
@@ -103,8 +104,11 @@ def revision_optional_updated_at_reads(files: Mapping[str, str | bytes], data_co
     return {module: sorted(reads) for module, reads in result.items()}
 
 
-def bind_revision_read_timestamps(plan: dict[str, Any], context: Any) -> None:
-    """Only the baseline loader can set this projection, including on a preloaded plan."""
+def bind_module_generation_context(plan: dict[str, Any], context: Any) -> None:
+    """Recompute server-owned projections even when resuming a saved plan."""
+    plan.pop("initial_workspace_handlers", None)
+    if modules := initial_workspace_handlers(plan, context):
+        plan["initial_workspace_handlers"] = sorted(modules)
     plan.pop("revision_optional_updated_at_reads", None)
     if context is not None and context.get("build_mode") == "revision" and context.get("revision_source_artifact_version_id"):
         if reads := detach(context.get("revision_optional_updated_at_reads")):

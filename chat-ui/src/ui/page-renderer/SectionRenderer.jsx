@@ -6,18 +6,25 @@
  *   - Adapt declarative schema config into live primitive props
  *   - Inject live data from usePageData when api_endpoint is present
  *   - Execute declarative page actions (navigate, event, workflow, submit, delete)
+ *   - Hand any control's submit action that targets the installed billing
+ *     adapter's declared checkout or payments action to that adapter, and
+ *     render its outcome (under the card for PricingCatalog, else the section)
+ *   - Answer every failed action with a focused, on-screen ActionOutcome
  *   - Render nested schema children for container primitives
  *   - Render section.title above the primitive when present
  *   - Render an Unknown fallback when the primitive type is not registered
  */
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getPrimitive, getPrimitiveSchema } from './PrimitiveRegistry.js';
 import { getChildSections, resolvePath } from './schemaUtils.js';
 import { emitAppEvent, useAppEvent } from '../hooks/useAppEventBus.js';
 import { cn } from '../lib/cn.js';
 import { useWorkflowStart } from '../../hooks/useWorkflowStart.js';
 import { authFetch } from '../../adapters/api.js';
+import { SubscriptionReview } from '../components/SubscriptionReview.jsx';
+import { subscriptionAdapter } from '../components/SubscriptionUpgrade.jsx';
+import { ActionOutcome, isOutcome } from '../primitives/ActionOutcome.jsx';
 
 function UnknownPrimitive({ type }) {
   return (
@@ -82,6 +89,36 @@ function resolveActionType(action) {
   if (typeof action.workflow_id === 'string' && action.workflow_id.trim()) return 'workflow';
   if (typeof action.href === 'string' && action.href.trim()) return 'navigate';
   return null;
+}
+
+// The billing adapter executes the module actions it declares, so a page can
+// bind checkout and the payments portal declaratively and still get an outcome.
+function billingDelegate(action, actionType) {
+  if (actionType !== 'submit' || typeof action?.href !== 'string') return null;
+  const billing = subscriptionAdapter();
+  if (!billing) return null;
+  if (typeof billing.startCheckout === 'function' && billing.checkoutModule && billing.checkoutAction &&
+      action.href === `/api/modules/${billing.checkoutModule}/${billing.checkoutAction}`) {
+    return { kind: 'checkout', billing };
+  }
+  if (typeof billing.openPayments === 'function' && billing.paymentsModule && billing.paymentsAction &&
+      action.href === `/api/modules/${billing.paymentsModule}/${billing.paymentsAction}`) {
+    return { kind: 'payments', billing };
+  }
+  return null;
+}
+
+const PAYMENTS_FAILED = { kind: 'error', message: 'Could not open payments. Nothing changed.' };
+const CHECKOUT_FAILED = { kind: 'error', message: 'Checkout could not start. Nothing was charged.' };
+
+// The plan a checkout control means: the card's own plan, a form's values or
+// the action's payload, merged over the selected row.
+function checkoutPlan(action, context, extraContext) {
+  const row = isRecord(context.selected_row) ? context.selected_row : {};
+  const source = action.payload != null
+    ? interpolateValue(action.payload, context)
+    : extraContext.values ?? row;
+  return isRecord(source) ? { ...row, ...source } : row;
 }
 
 function normalizeColumns(columns) {
@@ -302,13 +339,32 @@ export function SectionRenderer({
   inheritedModalId = null,
 }) {
   const Primitive = getPrimitive(section.primitive);
-  const { startWorkflow, error: workflowError } = useWorkflowStart();
+  const { startWorkflow, error: workflowError, clearError: clearWorkflowError } = useWorkflowStart();
   const [modalContext, setModalContext] = useState(null);
   const [actionError, setActionError] = useState(null);
+  const [sectionOutcome, setSectionOutcome] = useState(null);
   const visibleActionError = actionError || workflowError;
+  // One object per message, so the error takes focus once when it appears.
+  const errorOutcome = useMemo(
+    () => (visibleActionError ? { kind: 'error', message: visibleActionError, retry: false } : null),
+    [visibleActionError],
+  );
+  // One dispatch token per section. A new action, opening or closing this
+  // modal, or leaving the page invalidates the pending one: its adapter call is
+  // aborted through the signal and its late result is ignored, so an old click
+  // can never replace a newer answer or open checkout on its own.
+  const dispatch = useRef({ epoch: 0, controller: null });
+  const invalidateDispatch = useCallback(() => {
+    dispatch.current.epoch += 1;
+    dispatch.current.controller?.abort();
+    dispatch.current.controller = null;
+  }, []);
+  useEffect(() => invalidateDispatch, [invalidateDispatch]);
   useAppEvent('ui.modal.open', section.id, (payload) => {
+    invalidateDispatch();
     setModalContext({ selectedRows: payload.selected_rows ?? [] });
     setActionError(null);
+    setSectionOutcome(null);
   });
 
   if (!Primitive) {
@@ -365,12 +421,55 @@ export function SectionRenderer({
     return onRefetch(refreshTargetId);
   }, [onRefetch, refreshTargetId]);
 
-  const executeAction = useCallback(async (action, extraContext = {}) => {
+  // inline: the caller renders the returned outcome itself (PricingCatalog cards).
+  const executeAction = useCallback(async (action, extraContext = {}, { throwErrors = false, inline = false } = {}) => {
     if (!isRecord(action)) return null;
 
     const actionType = resolveActionType(action);
     const context = buildActionContext(effectiveData, { ...actionContext, ...extraContext });
+    invalidateDispatch();
+    const controller = new AbortController();
+    dispatch.current.controller = controller;
+    const epoch = dispatch.current.epoch;
+    const isCurrent = () => dispatch.current.epoch === epoch;
+    clearWorkflowError?.();
     setActionError(null);
+    setSectionOutcome(null);
+
+    // Every control kind that targets the billing adapter's checkout or
+    // payments action runs through the adapter and answers with its outcome.
+    const delegate = billingDelegate(action, actionType);
+    if (delegate) {
+      const checkout = delegate.kind === 'checkout';
+      if (!inline) {
+        setSectionOutcome({ kind: 'notice', busy: true, message: checkout ? 'Opening checkout…' : 'Opening payments…' });
+      }
+      let outcome = null;
+      try {
+        if (checkout) {
+          const plan = checkoutPlan(action, context, extraContext);
+          // The control's own catalog revision wins over the section's data.
+          const revision = Number.isSafeInteger(plan.revision) ? plan.revision : resolvePath(effectiveData, 'revision');
+          outcome = plan.plan_id
+            ? await delegate.billing.startCheckout({
+                plan, revision: Number.isSafeInteger(revision) ? revision : undefined, scope: {},
+                signal: controller.signal,
+              })
+            : { kind: 'error', message: 'Choose a plan first. Nothing was charged.', retry: false };
+        } else {
+          outcome = await delegate.billing.openPayments({
+            intent: 'manage', returnUrl: window.location.href, signal: controller.signal,
+          });
+        }
+      } catch {
+        outcome = null;
+      }
+      // A newer action, a closed or reopened modal, or leaving the page made this stale.
+      if (!isCurrent()) return null;
+      if (!isOutcome(outcome)) outcome = checkout ? CHECKOUT_FAILED : PAYMENTS_FAILED;
+      if (!inline) setSectionOutcome(outcome);
+      return outcome;
+    }
 
     try {
       if (actionType === 'event' && action.event_type) {
@@ -399,11 +498,16 @@ export function SectionRenderer({
         const workflowContext = isRecord(action.context_variables)
           ? interpolateValue(action.context_variables, context)
           : {};
-        return await startWorkflow(workflowId, workflowContext, {
+        // The hook navigates, or sets and logs its error, before it returns. Its
+        // signal option makes a superseded start skip all of that, and the check
+        // below keeps a stale result from closing a dialog.
+        const started = await startWorkflow(workflowId, workflowContext, {
           trigger_source: 'page',
           action_id: action.id ?? null,
           journey_id: action.journey_id ?? null,
+          signal: controller.signal,
         });
+        return isCurrent() ? started : null;
       }
 
       if ((actionType === 'submit' || actionType === 'delete') && action.href) {
@@ -424,12 +528,39 @@ export function SectionRenderer({
           request.body = JSON.stringify(body);
         }
 
+        const href = window.location.href;
+        const trigger = document.activeElement;
         const response = await authFetch(target, request);
+        // Every result passes the dispatch check before any side effect: a stale
+        // one never refetches, opens the upgrade prompt, closes a dialog (which
+        // would abort the newer action) or shows an outcome.
+        if (!isCurrent()) return null;
         if (!response.ok) {
+          if (response.status === 402 && href === window.location.href) {
+            const body = await response.json().catch(() => null);
+            if (!isCurrent()) return null;
+            const denial = body?.detail ?? body;
+            if (denial?.error_code === 'ENTITLEMENT_REQUIRED' && denial.capability_id && denial.scope_key &&
+                target === '/api/modules/' + denial.module + '/' + denial.action) {
+              window.dispatchEvent(new CustomEvent('mozaiks:entitlement-required', {
+                detail: { href, trigger, moduleName: denial.module, actionName: denial.action,
+                  capabilityId: denial.capability_id, scopeKey: denial.scope_key, scope: {} },
+              }));
+              return null;
+            }
+          }
           throw new Error(`${response.status} ${response.statusText}`);
         }
 
+        if (inline && response.status !== 204 && response.headers.get('content-type')?.includes('json')) {
+          const result = await response.json();
+          if (!isCurrent()) return null;
+          if (result?.success === false) {
+            return { kind: 'error', message: 'This action could not be completed. Please try again.' };
+          }
+        }
         await onRefetch?.();
+        if (!isCurrent()) return null;
         if (action.closes_modal && modalId) {
           emitAppEvent('ui.modal.close', { modal_id: modalId });
         }
@@ -438,11 +569,28 @@ export function SectionRenderer({
 
       return null;
     } catch (error) {
+      // A stale failure does nothing: it never replaces the answer to a newer action.
+      if (!isCurrent()) return null;
       console.error(`❌ Failed to execute page action for section '${section.id}'`, error);
+      if (throwErrors) throw error;
       setActionError(error.message || 'The action could not be completed. Please try again.');
       return null;
     }
-  }, [effectiveData, actionContext, modalId, onNavigate, onRefetch, section.id, startWorkflow]);
+  }, [effectiveData, actionContext, modalId, onNavigate, onRefetch, section.id, startWorkflow, clearWorkflowError, invalidateDispatch]);
+
+  // PricingCatalog renders the outcome under the clicked card.
+  const catalogAction = useCallback(async (action, item) => {
+    const actionType = resolveActionType(action);
+    const result = await executeAction(action, { selectedRows: item ? [item] : [] }, { throwErrors: true, inline: true });
+    if (isOutcome(result)) return result;
+    if ((actionType === 'submit' || actionType === 'delete') && result) {
+      return { kind: 'notice', message: `${action.label || 'Action'}: done.` };
+    }
+    if (actionType === 'navigate' && !result) {
+      return { kind: 'error', message: 'This option is not available right now.', retry: false };
+    }
+    return null;
+  }, [executeAction]);
 
   const nestedChildren = getChildSections(section).map((child) => (
     <SectionRenderer
@@ -518,12 +666,13 @@ export function SectionRenderer({
         highlighted_plan_id: config.highlighted_plan_id,
         plan_action_label: config.plan_action_label,
         add_on_action_label: config.add_on_action_label,
-        onPlanAction: planAction
-          ? (plan) => executeAction(planAction, { selectedRows: [plan] })
-          : undefined,
-        onAddOnAction: addOnAction
-          ? (addOn) => executeAction(addOnAction, { selectedRows: [addOn] })
-          : undefined,
+        onPlanAction: planAction ? (plan) => catalogAction(planAction, plan) : undefined,
+        onAddOnAction: addOnAction ? (addOn) => catalogAction(addOnAction, addOn) : undefined,
+        onNavigate,
+        entryLine: isRecord(config.entry_line) ? config.entry_line : undefined,
+        strip: Array.isArray(config.strip) ? config.strip : undefined,
+        faq: Array.isArray(config.faq) ? config.faq : undefined,
+        compare: isRecord(config.compare) ? config.compare : undefined,
       };
       break;
     }
@@ -686,10 +835,29 @@ export function SectionRenderer({
         title: interpolateString(config.title, buildActionContext(effectiveData, actionContext)),
         description: interpolateString(config.description, buildActionContext(effectiveData, actionContext)),
         size: config.size ?? 'medium',
-        actions: materializeActions(config.actions, executeAction, section.id),
-        children: nestedChildren,
+        // A footer action that answers with an outcome (checkout, a refusal,
+        // payments) keeps the dialog open and shows that outcome inside it.
+        actions: materializeActions(config.actions, async (action) => {
+          const result = await executeAction(action);
+          return isOutcome(result) ? null : result;
+        }, section.id),
+        children: sectionOutcome ? [
+          ...nestedChildren,
+          <div key="action-outcome" className="mt-3">
+            <ActionOutcome
+              outcome={sectionOutcome}
+              onNavigate={onNavigate}
+              onOutcome={setSectionOutcome}
+              onDismiss={() => setSectionOutcome(null)}
+            />
+          </div>,
+        ] : nestedChildren,
         open: config.open,
         error: visibleActionError,
+        onClose: () => {
+          invalidateDispatch();
+          setSectionOutcome(null);
+        },
       };
       break;
     case 'Alert':
@@ -788,15 +956,28 @@ export function SectionRenderer({
 
   return (
     <div className={cn('w-full', className)}>
+      {section.primitive === 'PricingCatalog' && config.subscriber_controls === true &&
+        config.api_endpoint === '/api/modules/billing_portal/list_plans' && <SubscriptionReview />}
       {section.title && (
         <h2 className="mb-3 text-sm font-black uppercase tracking-widest text-muted-foreground">
           {section.title}
         </h2>
       )}
       <Primitive {...primitiveProps} />
-      {visibleActionError && section.primitive !== 'Modal' && (
-        <p role="alert" className="mt-2 text-sm text-destructive">{visibleActionError}</p>
-      )}
+      {(sectionOutcome || errorOutcome) ? (
+        <div className="mt-2">
+          <ActionOutcome
+            outcome={sectionOutcome || errorOutcome}
+            onNavigate={onNavigate}
+            onOutcome={setSectionOutcome}
+            onDismiss={() => {
+              setSectionOutcome(null);
+              setActionError(null);
+              clearWorkflowError?.();
+            }}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

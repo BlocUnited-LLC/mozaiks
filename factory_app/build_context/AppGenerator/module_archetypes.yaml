@@ -652,20 +652,20 @@ archetypes:
       - This archetype is for self-hosted apps only. Apps on the mozaiks-app
         hosted platform must not instantiate this module; the hosted entitlement
         service manages grants for hosted apps and is the authoritative source.
-      - Do not call Stripe, MozaiksPay, or any payment provider from this module.
-        Payment events are provider-specific. This module receives normalized
-        domain events only (e.g. subscription.activated, subscription.cancelled)
-        and reacts to them via contracts/reactions.yaml. The payment-event adapter
-        lives in services/adapters/payments/{provider}.py.
+      - Do not call MozaiksPay or any payment provider from this module. This
+        module receives normalized domain events only (e.g. subscription.activated,
+        subscription.cancelled) and reacts to them via contracts/reactions.yaml.
+        Do not generate a payment-event adapter. MozaiksPay is the only payment
+        provider, and generated apps contain no other payment provider's code.
       - The service layer must be idempotent — duplicate activation events for
         the same user/plan must not create duplicate grant records.
       - activate_subscription must snapshot the plan's capability_ids from
         config/subscriptions.yaml at activation time and store the snapshot.
         ConfiguredEntitlementAdapter may use the snapshot rather than re-reading
         the catalog at check time (see plan_snapshot field behavior in entitlements.py).
-      - Never emit or handle direct payment provider webhook events (Stripe, etc.).
-        Those belong in services/adapters/payments/{provider}.py and are normalized
-        before reaching this module.
+      - Never emit or handle direct payment provider webhook events, and never
+        generate services/adapters/payments/. Grants arrive as normalized domain
+        events only.
       - get_entitlement_status is the only action whose result is safe to return
         directly to the UI. activate_subscription and deactivate_subscription are
         internal actions (api_surface=internal) triggered via reactions.yaml.

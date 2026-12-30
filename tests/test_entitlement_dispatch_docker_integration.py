@@ -12,15 +12,15 @@ Tests the full runtime flow end-to-end against a real MongoDB instance:
 
 Requires:
   - MOZAIKS_RUN_REAL_MONGO_TESTS=1
-  - MONGO_URI pointing at a running MongoDB instance (e.g. localhost:27017 via Docker)
+  - MONGO_URI pointing at a running MongoDB instance (e.g. 127.0.0.1:27017 via Docker)
 
 Run manually:
-  MOZAIKS_RUN_REAL_MONGO_TESTS=1 MONGO_URI=mongodb://localhost:27017 \\
+  MOZAIKS_RUN_REAL_MONGO_TESTS=1 MONGO_URI=mongodb://127.0.0.1:27017 \\
     pytest tests/test_entitlement_dispatch_docker_integration.py -v
 
 Or with Docker Desktop running:
-  docker run -d --rm -p 27017:27017 --name mozaiks-test-mongo mongo:7
-  MOZAIKS_RUN_REAL_MONGO_TESTS=1 MONGO_URI=mongodb://localhost:27017 \\
+  docker run -d --rm -p 127.0.0.1:27017:27017 --name mozaiks-test-mongo mongo:7
+  MOZAIKS_RUN_REAL_MONGO_TESTS=1 MONGO_URI=mongodb://127.0.0.1:27017 \\
     pytest tests/test_entitlement_dispatch_docker_integration.py -v
   docker stop mozaiks-test-mongo
 """

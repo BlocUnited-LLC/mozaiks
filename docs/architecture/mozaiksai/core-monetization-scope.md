@@ -47,7 +47,15 @@ OSS subscription runtime.
 2. `AppGenerator.AppPlanAgent` resolves the final core `revenue_model` and optional
    `monetization_plan`.
 3. `SubscriptionContractDesigner` decides whether `contract_required=true`.
-   The concept's answer has precedence where it is specific: when monetization
+   This step treats monetization as requested when the operator's
+   `MONETIZATION_ENABLED` switch (`monetization_enabled`) or Studio's **Build
+   with monetization** choice (`builder_options`) is on. DesignDocs reads only
+   `monetization_enabled`, so the Studio choice alone adds no pricing pages.
+   With neither on and no change request in the run, this step records from code
+   that no subscription contract is needed (`contract_required=false`); no agent
+   runs and there is nothing to approve. A revision of a selected app whose saved
+   contract sells, or cannot be verified, still runs the agent. The concept's
+   answer has precedence where it is specific: when monetization
    is enabled and `concept_blueprint.monetization_intent` records
    `monetized=true` and `subscription_contract_likely=true`, the contract is
    required. The save tool refuses a contradicting `contract_required=false`

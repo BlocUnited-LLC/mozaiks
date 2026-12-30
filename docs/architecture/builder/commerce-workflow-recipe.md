@@ -47,10 +47,17 @@ All record access and mutations continue through current backend policy. Event
 payloads carry identifiers and do not authorize additional reads or writes.
 Retain actor/tenant scope, module action permissions, and `module_action`
 persistence. Use the existing trigger guard for repeated event IDs and verify
-canonical order state before repeated fulfillment. The current checkout callback
-avoids reserving inventory twice for an already-paid order but can emit another
-paid event for a repeated callback; duplicate suppression must be tested at the
-actual receiving workflow boundary.
+canonical order state before repeated fulfillment. After successful dispatch, repeating a
+paid callback for the same order preserves fulfillment, stock and the original
+payment reference. A new, unrecognized reference on a paid order is rejected.
+Paid references must fit the 160-character storage limit. The paid event
+targets an in-app receipt only when checkout recorded a signed-in buyer.
+Session-only and older orders without that evidence skip the buyer notice.
+
+If checkout recording or dispatch is interrupted after payment is recorded,
+the same callback resumes with the stored event ID. The dispatch receipt only
+confirms synchronous delivery. Test duplicate suppression at the receiving
+workflow too. Concurrent callbacks can both observe an unpaid order.
 
 `commerce.update_order_status` has no compare-and-swap contract. A canonical
 reread rejects staleness already observed, but another writer can change the
@@ -101,6 +108,15 @@ node web_shell/scripts/smoke-commerce-workflow-recipe.mjs \
   --base-url http://127.0.0.1:8765 \
   --evidence-dir .local/commerce-standard-browser
 ```
+
+To check **View Order** after a scripted refinement, add `--refine` to the
+standard Python command and `--generated-app .local/commerce-standard/workspace/app`
+to the browser command. Use fresh directories and point the browser at the
+same generated app. It verifies the detail files against the archive, opens and
+reloads an order for each customer, and checks that the other customer's link
+is denied. Commerce 0.1.21 adds `commerce.get_order_summary` to the reviewed
+reads under `commerce.orders.read`. Review the new selection and permissions
+before using it. Existing signed selections stay pinned.
 
 Repeat with `--variant careful` and new output directories. Stop each server
 after qualification and inspect its final cleanup evidence. The Python harness

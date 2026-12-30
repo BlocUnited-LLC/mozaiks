@@ -24,10 +24,15 @@ from mozaiksai.core.workflow.generator_support.connector_service import (
     save_connector_draft,
 )
 from mozaiksai.core.workflow.generator_support.connector_setup import (
+    INTEGRATION_CATEGORIES,
+    INTEGRATION_CATEGORY_REQUIRED,
     SECRET_FIELD_TYPES,
+    IntegrationCategoryError,
+    normalize_integration_category,
     normalize_required_fields,
     normalize_setup_lane,
     normalize_setup_lanes,
+    require_integration_category,
     safe_managed_default,
     setup_lane_ids,
 )
@@ -76,6 +81,21 @@ def _context_set(context_variables: Any, key: str, value: Any) -> None:
         context_variables[key] = value
 
 
+# ``AppBuildIntegration.kind`` is the plan-level integration category; each value
+# names exactly one declared purpose.
+_PLAN_INTEGRATION_KIND_CATEGORIES: dict[str, str] = {
+    "payments": "payments",
+    "email": "email",
+    "analytics": "analytics",
+    "agent-backend": "llms",
+    "storage": "storage",
+    "external-api": "other",
+    "auth": "auth",
+    "messaging": "notifications",
+    "database": "database",
+}
+
+
 def normalize_service(service: Any) -> str:
     return str(service or "").strip().lower().replace(" ", "_")
 
@@ -101,6 +121,7 @@ def _append_need(
     allowed_setup_lanes: Any = None,
     setup_lanes: Any = None,
     managed_default: Any = None,
+    category: Any = None,
 ) -> None:
     normalized = normalize_service(service)
     if not normalized:
@@ -123,6 +144,10 @@ def _append_need(
         "required_by": dict(required_by or {}),
         "optional": bool(optional),
     }
+    declared_category = str(category or "").strip().lower()
+    if declared_category:
+        # Kept as declared; materialization rejects a missing or unknown category.
+        need["category"] = declared_category
     if preferred_setup_lane is not None:
         need["preferred_setup_lane"] = preferred_setup_lane
     raw_lanes = allowed_setup_lanes if allowed_setup_lanes is not None else setup_lanes
@@ -186,6 +211,8 @@ def _extract_needs_from_plan(app_build_plan: Any) -> list[dict[str, Any]]:
             allowed_setup_lanes=integration.get("allowed_setup_lanes"),
             setup_lanes=integration.get("setup_lanes"),
             managed_default=integration.get("managed_default"),
+            category=integration.get("category")
+            or _PLAN_INTEGRATION_KIND_CATEGORIES.get(str(integration.get("kind") or "")),
         )
 
     for pack in _iter_dicts(app_build_plan.get("capability_packs")):
@@ -216,6 +243,7 @@ def _extract_needs_from_plan(app_build_plan: Any) -> list[dict[str, Any]]:
                     allowed_setup_lanes=requirement.get("allowed_setup_lanes"),
                     setup_lanes=requirement.get("setup_lanes"),
                     managed_default=requirement.get("managed_default"),
+                    category=requirement.get("category"),
                 )
                 continue
             _append_need(
@@ -249,6 +277,7 @@ def _extract_needs_from_plan(app_build_plan: Any) -> list[dict[str, Any]]:
                 allowed_setup_lanes=need.get("allowed_setup_lanes"),
                 setup_lanes=need.get("setup_lanes"),
                 managed_default=need.get("managed_default"),
+                category=need.get("category"),
             )
     return needs
 
@@ -280,6 +309,7 @@ def _extract_needs_from_nested(value: Any, *, source: str) -> list[dict[str, Any
                     allowed_setup_lanes=need.get("allowed_setup_lanes"),
                     setup_lanes=need.get("setup_lanes"),
                     managed_default=need.get("managed_default"),
+                    category=need.get("category"),
                 )
             for key, child in node.items():
                 if key in {"integration_needs", "connector_needs"}:
@@ -293,6 +323,19 @@ def _extract_needs_from_nested(value: Any, *, source: str) -> list[dict[str, Any
     return needs
 
 
+def _unsupported_payment(need: dict[str, Any]) -> bool:
+    if "payments" not in (normalize_integration_category(need.get("category")), str(need.get("kind") or "").strip().lower()):
+        return False
+    service = normalize_service(need.get("service") or need.get("name"))
+    allowed = {"mozaikspay", "mozaiks_pay"}
+    return service != "mozaikspay" or normalize_service(need.get("provider") or service) not in allowed
+
+
+def _check_payment_provider(need: dict[str, Any]) -> None:
+    if _unsupported_payment(need):
+        raise ValueError("Payments integrations must use MozaiksPay with service 'mozaikspay'.")
+
+
 def dedupe_integration_needs(needs: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     by_service: dict[str, dict[str, Any]] = {}
     for need in needs:
@@ -301,6 +344,7 @@ def dedupe_integration_needs(needs: Iterable[dict[str, Any]]) -> list[dict[str, 
         service = normalize_service(need.get("service") or need.get("name"))
         if not service:
             continue
+        _check_payment_provider(need)
         existing = by_service.get(service)
         if existing is None:
             lanes = normalize_setup_lanes(need)
@@ -324,6 +368,12 @@ def dedupe_integration_needs(needs: Iterable[dict[str, Any]]) -> list[dict[str, 
             by_service[service] = normalized_need
             continue
         existing["optional"] = bool(existing.get("optional")) and bool(need.get("optional", False))
+        next_category = str(need.get("category") or "").strip().lower()
+        if next_category and (
+            normalize_integration_category(existing.get("category")) is None or next_category == "payments"
+        ):
+            # A need declared for money movement keeps that purpose when merged.
+            existing["category"] = next_category
         if not existing.get("purpose") and need.get("purpose"):
             existing["purpose"] = need.get("purpose")
         next_required_fields = _normalize_required_fields(need) if need.get("required_fields") else []
@@ -373,13 +423,17 @@ def collect_integration_needs(context_variables: Any = None) -> list[dict[str, A
     collected.extend(_extract_needs_from_plan(_context_get(context_variables, "app_build_plan")))
     collected.extend(_extract_needs_from_nested(_context_get(context_variables, "current_build_task"), source="current_build_task"))
     collected.extend(_extract_needs_from_nested(_context_get(context_variables, "app_task_batch_results"), source="app_task_batch_results"))
-    collected.extend(_extract_needs_from_nested(_context_get(context_variables, "integration_needs"), source="context.integration_needs"))
+    collected.extend(_extract_needs_from_nested(
+        {"integration_needs": _context_get(context_variables, "integration_needs")},
+        source="context.integration_needs",
+    ))
     return dedupe_integration_needs(collected)
 
 
 async def record_integration_need(
     *,
     service: str,
+    category: Any = None,
     display_name: str | None = None,
     kind: str = "api_key",
     provider: str | None = None,
@@ -394,8 +448,21 @@ async def record_integration_need(
     managed_default: Any = None,
     context_variables: Any = None,
 ) -> dict[str, Any]:
-    """Record a discovered integration need in context for later readiness checks."""
+    """Record a discovered integration need in context for later readiness checks.
 
+    A missing or unknown ``category`` is refused with ``INTEGRATION_CATEGORY_REQUIRED``
+    and nothing is recorded, so the calling agent can repair the call.
+    """
+
+    try:
+        category = require_integration_category(category, label=normalize_service(service) or service)
+    except IntegrationCategoryError as exc:
+        return {
+            "status": "rejected",
+            "error_code": INTEGRATION_CATEGORY_REQUIRED,
+            "error": str(exc),
+            "allowed_categories": sorted(INTEGRATION_CATEGORIES),
+        }
     existing = _context_get(context_variables, "integration_needs", [])
     needs = list(existing) if isinstance(existing, list) else []
     _append_need(
@@ -413,7 +480,11 @@ async def record_integration_need(
         allowed_setup_lanes=allowed_setup_lanes,
         setup_lanes=setup_lanes,
         managed_default=managed_default,
+        category=category,
     )
+    if any(_unsupported_payment(need) for need in needs if isinstance(need, dict)):
+        return {"status": "rejected", "error_code": "UNSUPPORTED_PAYMENT_PROVIDER",
+                "error": "Payments integrations must use MozaiksPay with service 'mozaikspay'."}
     deduped = dedupe_integration_needs(needs)
     _context_set(context_variables, "integration_needs", deduped)
     return {"status": "recorded", "integration_needs": deduped}
@@ -515,6 +586,8 @@ async def request_connector_bundle(
     context_variables: Any = None,
     target_app_id: BuildIdentity | None = None,
 ) -> dict[str, Any]:
+    for candidate in _iter_dicts(services):
+        _check_payment_provider(candidate)
     if not services:
         return {"status": "no_services", "services": [], "collected": [], "missing_required": []}
 

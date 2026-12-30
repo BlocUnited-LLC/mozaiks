@@ -19,6 +19,7 @@ _workflow_registries: dict[str, dict[str, type[BaseModel]]] = {}
 # Cache of workflow -> set(agent_names) that have structured output models
 _workflow_structured_agents: dict[str, set[str]] = {}
 _provider_response_model_cache: dict[type[BaseModel], type[BaseModel]] = {}
+_task_response_models: dict[type[BaseModel], dict[tuple[str | None, ...], type[BaseModel]]] = {}
 logger = logging.getLogger(__name__)
 
 # Type mapping for consistent field resolution
@@ -260,6 +261,64 @@ def _omit_generated_field_titles(schema: dict[str, Any]) -> None:
     for name, field in schema.get("properties", {}).items():
         if field.get("title") == name.title().replace("_", " ").strip():
             del field["title"]
+
+
+def task_response_model(
+    canonical: type[BaseModel], *, mode: str | None = None, inactive: str | None = None,
+    required_nulls: tuple[str, ...] = (), omit_list: str | None = None, compact_files: str | None = None,
+) -> type[BaseModel]:
+    """Narrow a worker response to its assigned mode or owned fields."""
+    key = (mode, inactive, omit_list, compact_files, *required_nulls)
+    models = _task_response_models.setdefault(canonical, {})
+    cached = models.get(key)
+    if cached is not None:
+        return cached
+    fields = {name: (field.annotation, field) for name, field in canonical.model_fields.items()}
+    for name in required_nulls or ((inactive,) if inactive else ()):
+        if canonical.model_fields[name].default is not None:
+            raise ValueError(f"{canonical.__name__}.{name} no longer defaults to null")
+    if omit_list is not None:
+        field = canonical.model_fields[omit_list]
+        if mode is not None or inactive is not None or omit_list in required_nulls:
+            raise ValueError("List omission cannot select a mode or require the omitted field")
+        if not field.is_required() or get_origin(field.annotation) is not list or canonical.model_config.get("extra") != "forbid":
+            raise ValueError(f"{canonical.__name__}.{omit_list} must be a required list on a closed model")
+        del fields[omit_list]
+    # Both constraints belong to one cached model under the canonical owner.
+    if compact_files:
+        if mode or inactive or omit_list or required_nulls:
+            raise ValueError("File projection requires a standalone response")
+        field = canonical.model_fields[compact_files]
+        item, = get_args(field.annotation)
+        if get_origin(field.annotation) is not list or item.model_config.get("extra") != "forbid":
+            raise ValueError("File projection requires a closed list item")
+        # Keep the complete item available for authored metadata. Cache only
+        # schema shapes, never a particular assignment's paths or defaults.
+        projections = _task_response_models.setdefault(item, {})
+        if ("source",) not in projections:
+            # Give the two strict object alternatives distinct leading keys.
+            source_fields = {k: (item.model_fields[k].annotation, item.model_fields[k]) for k in ("content", "path")}
+            projections[("source",)] = create_model(
+                f"{item.__name__}Source", __config__=item.model_config, **source_fields,
+            )
+        source = projections[("source",)]
+        fields[compact_files] = (list[source | item], field)  # type: ignore[valid-type]
+    elif required_nulls:
+        if mode is not None or inactive is not None:
+            raise ValueError("Explicit null projection cannot also select a worker mode")
+        for name in required_nulls:
+            fields[name] = (type(None), Field(...))
+    elif omit_list is None:
+        field = canonical.model_fields["mode"]
+        allowed = field.annotation
+        if not isinstance(allowed, type) or not issubclass(allowed, Enum) or mode not in {v.value for v in allowed}:
+            raise ValueError(f"Undeclared {canonical.__name__} mode {mode}")
+        fields["mode"] = (_build_literal_enum("Literal", [mode]), field)
+        if inactive:
+            del fields[inactive]
+    model: type[BaseModel] = create_model(canonical.__name__, __config__=canonical.model_config, **fields)  # type: ignore[call-overload]
+    models[key] = model
+    return model
 
 
 def get_provider_response_model(model_cls: type[BaseModel]) -> type[BaseModel]:
@@ -610,6 +669,8 @@ def invalidate_workflow_structured_outputs(workflow_name: str) -> None:
     for key in stale_keys:
         for model_cls in _workflow_models[key].values():
             _provider_response_model_cache.pop(model_cls, None)
+            for projection in _task_response_models.pop(model_cls, {}).values():
+                _provider_response_model_cache.pop(projection, None)
     for cache in (_workflow_models, _workflow_registries, _workflow_structured_agents):
         for key in [k for k in cache if k.lower() == normalized]:
             del cache[key]
@@ -621,6 +682,7 @@ def invalidate_all_workflow_structured_outputs() -> None:
     _workflow_registries.clear()
     _workflow_structured_agents.clear()
     _provider_response_model_cache.clear()
+    _task_response_models.clear()
 
 
 def get_structured_outputs_for_workflow(workflow_name: str) -> dict[str, type]:

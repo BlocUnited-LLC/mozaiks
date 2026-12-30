@@ -155,6 +155,58 @@ test('a retained callback during listener registration completes without another
   assert.equal(removed, 1);
 });
 
+test('a retained state during browser listener registration leaves cancellation active', async () => {
+  const f = fixture({ Browser: { addListener: async (name, listener) => {
+    f.emit('appUrlOpen', { url: `${callbackUri}?state=previous` });
+    f.listeners.set(name, listener);
+    return { remove: async () => f.listeners.delete(name) };
+  } } });
+  const cancelled = assert.rejects(f.transport.open(request), /cancelled/);
+  await tick();
+  assert.equal(f.opened.length, 1);
+  f.emit('browserFinished');
+  await cancelled;
+  assert.equal(f.listeners.size, 0);
+  assert.equal(f.closed.length, 1);
+});
+
+test('missing or ambiguous outgoing state fails before registration and leaves the transport usable', async () => {
+  const f = fixture();
+  for (const query of ['', '?state=', '?state=one&state=two']) {
+    await assert.rejects(f.transport.open({ ...request, url: `https://identity.example/authorize${query}` }),
+      /Missing or ambiguous authorization state/);
+  }
+  assert.equal(f.opened.length, 0);
+  assert.equal(f.closed.length, 0);
+  assert.equal(f.listeners.size, 0);
+  const result = f.transport.open(request);
+  await tick();
+  f.emit('appUrlOpen', { url: callback });
+  assert.equal(await result, callback);
+});
+
+test('matching or malformed callback states always go to shared validation', async () => {
+  const f = fixture();
+  for (const query of ['state=one', 'state=old&state=one', 'state=', 'code=example']) {
+    const result = f.transport.open({ ...request, wasDelivered: () => assert.fail('Unexpected receipt lookup') });
+    await tick();
+    const url = `${callbackUri}?${query}`;
+    f.emit('appUrlOpen', { url });
+    assert.equal(await result, url);
+  }
+});
+
+test('a failed receipt check rejects the attempt before a queued callback can win', async () => {
+  const f = fixture();
+  const result = f.transport.open({ ...request, wasDelivered: async () => { throw new Error('Digest failed'); } });
+  await tick();
+  f.emit('appUrlOpen', { url: `${callbackUri}?state=old` });
+  f.emit('appUrlOpen', { url: callback });
+  await assert.rejects(result, /Digest failed/);
+  assert.equal(f.listeners.size, 0);
+  assert.equal(f.closed.length, 1);
+});
+
 test('timeout rejects even when browser open IPC never settles', async () => {
   const f = fixture({ timeoutMs: 10, Browser: { open: () => new Promise(() => {}) } });
   await assert.rejects(f.transport.open(request), /expired/);

@@ -1371,6 +1371,21 @@ class ModuleEventRouter:
         )
         await get_platform_hooks().call_module_reaction_audit(audit)
 
+    async def deliver_direct_notification(
+        self, *, module_id: str, notification_id: str, event_type: str, envelope: dict[str, Any],
+    ) -> bool:
+        """Deliver only the declared one-recipient rule for a trusted host command."""
+        rule = self._notifications_by_key.get((module_id, notification_id))
+        if not rule or rule.get("event_type") != event_type or rule.get("source_event") != "reference":
+            return False
+        audience = rule.get("audience") or {}
+        recipient = envelope.get("payload", {}).get("user_id")
+        if (not isinstance(recipient, str) or not recipient.strip() or audience.get("user_id_field") != "user_id"
+                or audience.get("scope", "event") != "event" or audience.get("roles") or audience.get("permissions")
+                or audience.get("resolver") or audience.get("user_ids") or not _notification_rule_matches(rule, envelope)):
+            return False
+        return await self._create_notification(rule, event_type, envelope)
+
     async def _create_notification(
         self,
         rule: dict,

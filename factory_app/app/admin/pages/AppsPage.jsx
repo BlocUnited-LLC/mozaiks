@@ -22,7 +22,7 @@ import BuildsInProgress from './BuildsInProgress.jsx'
 import {
   buildAppDashboardHref,
   fetchDashboardConfig,
-  getDefaultPortalRoute,
+  getDefaultPortal,
 } from './dashboardRoutes.js'
 import buildWorkspacePortfolio from './workspaceStudioModel.js'
 import { useWorkspaceApps } from './useWorkspaceApps.js'
@@ -83,7 +83,22 @@ const TrashIcon = () => (
   </svg>
 )
 
-function AppMobileItem({ row, onOpen, onDashboard, onDelete }) {
+function AppPortalButton({ label, onClick }) {
+  if (!label) return null
+  return (
+    <ActionButton
+      onClick={onClick}
+      size="sm"
+      variant="outline"
+      title={label}
+      className="min-w-0 max-w-40 border-primary/35 text-primary hover:bg-primary/10 hover:text-primary"
+    >
+      <span className="truncate">{label}</span>
+    </ActionButton>
+  )
+}
+
+function AppMobileItem({ row, dashboardLabel, onOpen, onDashboard, onDelete }) {
   return (
     <article
       className="rounded-[1.15rem] border border-border/45 bg-card/34 p-4 shadow-sm shadow-black/5"
@@ -108,14 +123,7 @@ function AppMobileItem({ row, onOpen, onDashboard, onDelete }) {
           </ActionButton>
         )}
         {row.dashboardHref && (
-          <ActionButton
-            onClick={() => onDashboard(row)}
-            size="sm"
-            variant="outline"
-            className="border-primary/35 text-primary hover:bg-primary/10 hover:text-primary"
-          >
-            Dashboard
-          </ActionButton>
+          <AppPortalButton label={dashboardLabel} onClick={() => onDashboard(row)} />
         )}
         {onDelete && <ActionButton
           onClick={() => onDelete(row)}
@@ -131,7 +139,7 @@ function AppMobileItem({ row, onOpen, onDashboard, onDelete }) {
   )
 }
 
-function AppsTable({ rows, onOpen, onDashboard, onDelete }) {
+function AppsTable({ rows, dashboardLabel, onOpen, onDashboard, onDelete }) {
   const columns = [
     {
       id: 'app',
@@ -178,14 +186,7 @@ function AppsTable({ rows, onOpen, onDashboard, onDelete }) {
             </ActionButton>
           )}
           {row.dashboardHref && (
-            <ActionButton
-              onClick={(e) => { e.stopPropagation(); onDashboard(row) }}
-              size="sm"
-              variant="outline"
-              className="border-primary/35 text-primary hover:bg-primary/10 hover:text-primary"
-            >
-              Dashboard
-            </ActionButton>
+            <AppPortalButton label={dashboardLabel} onClick={(e) => { e.stopPropagation(); onDashboard(row) }} />
           )}
           {onDelete && <ActionButton
             onClick={(e) => { e.stopPropagation(); onDelete(row) }}
@@ -207,7 +208,9 @@ function AppsTable({ rows, onOpen, onDashboard, onDelete }) {
       columns={columns}
       getItemId={(row) => row.id}
       onRowClick={onOpen}
-      renderMobileItem={(row) => <AppMobileItem row={row} onOpen={onOpen} onDashboard={onDashboard} onDelete={onDelete} />}
+      renderMobileItem={(row) => (
+        <AppMobileItem row={row} dashboardLabel={dashboardLabel} onOpen={onOpen} onDashboard={onDashboard} onDelete={onDelete} />
+      )}
       empty={{
         title: 'No apps match this search',
         description: 'Adjust the search term or clear the filter.',
@@ -291,10 +294,13 @@ export function AppsDirectory({
     return () => controller.abort()
   }, [])
 
-  const appDashboardRoute = useMemo(
-    () => getDefaultPortalRoute(dashboardConfig, 'app'),
+  const appPortal = useMemo(
+    () => getDefaultPortal(dashboardConfig, 'app'),
     [dashboardConfig],
   )
+  const appDashboardRoute = appPortal?.route ?? null
+  const portalLabel = typeof appPortal?.label === 'string' && appPortal.label.trim()
+  const dashboardLabel = dashboardConfig === undefined ? null : portalLabel || 'Dashboard'
 
   const portfolio = useMemo(() => {
     const model = buildWorkspacePortfolio(apps, { appDashboardRoute })
@@ -414,7 +420,13 @@ export function AppsDirectory({
           ) : visibleRows.length > 0 ? (
             section
               ? <AppSectionChoices rows={visibleRows} section={section} hostDashboardRoute={needsHostRoute ? appDashboardRoute : null} />
-              : <AppsTable rows={visibleRows} onOpen={handleOpen} onDashboard={handleDashboard} onDelete={deleteApp ? handleDelete : null} />
+              : <AppsTable
+                  rows={visibleRows}
+                  dashboardLabel={dashboardLabel}
+                  onOpen={handleOpen}
+                  onDashboard={handleDashboard}
+                  onDelete={deleteApp ? handleDelete : null}
+                />
           ) : portfolio.rows.length === 0 && !searchValue && activeFilter === 'all' && (!pagination || pagination.page === 1) ? (
             <InlineEmptyState
               title="No apps yet"

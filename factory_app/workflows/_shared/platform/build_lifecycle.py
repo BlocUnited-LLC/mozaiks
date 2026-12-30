@@ -69,7 +69,7 @@ async def _get_chat_session_context(
     doc = await coll.find_one(
         {"_id": chat_id, **build_app_scope_filter(app_id), "user_id": user_id, "workflow_name": workflow_name},
         {"run_build_binding": 1, "journey_instance_id": 1, "journey_key": 1,
-         "journey_position": 1, "journey_total_steps": 1},
+         "journey_position": 1, "journey_total_steps": 1, "customer_plans_edit.build_id": 1},
     )
     if not isinstance(doc, dict):
         raise ValueError("Build session is not available to this execution")
@@ -95,6 +95,7 @@ async def _resolve_build_event_context(
         raise ValueError("Build lifecycle event belongs to a superseded build")
     return {
         "app_id": app_id, "user_id": user_id, "chat_id": chat_id,
+        "catalog_only": workflow_name == "SubscriptionContractDesigner" and bool(session.get("customer_plans_edit")),
         "execution_id": execution_id,
         **binding.model_dump(),
         "journey_instance_id": session.get("journey_instance_id"),
@@ -348,6 +349,8 @@ async def emit_build_started(
     context = await _resolve_build_event_context(
         app_id=app_id, user_id=user_id, workflow_name=workflow_name, execution_id=execution_id, chat_id=chat_id,
     )
+    if context.get("catalog_only"):
+        return None
     payload = _base_payload(context=context, workflow_name=workflow_name)
     # Every workflow advances the directory pointer, even within the same build.
     await _materialize_local_app_registry_event(context=context, payload=payload, lifecycle_state="building")
@@ -367,7 +370,7 @@ async def emit_build_completed(
     context = await _resolve_build_event_context(
         app_id=app_id, user_id=user_id, workflow_name=workflow_name, execution_id=execution_id, chat_id=chat_id,
     )
-    if not _should_emit_build_completed(
+    if context.get("catalog_only") or not _should_emit_build_completed(
         workflow_name=workflow_name, journey_key=context["journey_key"], journey_position=context["journey_position"],
     ):
         return None
@@ -390,6 +393,8 @@ async def emit_build_failed(
     context = await _resolve_build_event_context(
         app_id=app_id, user_id=user_id, workflow_name=workflow_name, execution_id=execution_id, chat_id=chat_id,
     )
+    if context.get("catalog_only"):
+        return None
     payload = _base_payload(context=context, workflow_name=workflow_name)
     payload["buildEvidence"] = _generation_evidence(context_variables)
     payload["error"] = error

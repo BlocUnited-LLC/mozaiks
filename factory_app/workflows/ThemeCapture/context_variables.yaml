@@ -3,6 +3,30 @@
 # The interview owns clarification; analysis proceeds directly to assembly.
 
 definitions:
+  theme_background_picker_ready:
+    type: bool
+    authority_class: closed_writer_routing_state
+    writer_ids: [deterministic_tool]
+    description: The interactive theme interview completed and can present its background choices.
+    source: {type: state, default: false}
+    persisted: true
+
+  theme_background_pending:
+    type: object
+    authority_class: closed_writer_quality_state
+    writer_ids: [deterministic_tool]
+    description: Validated theme draft and request timestamp held while its chosen image is generated.
+    source: {type: state, default: null}
+    persisted: true
+
+  theme_background_prompt:
+    type: str
+    authority_class: closed_writer_quality_state
+    writer_ids: [deterministic_tool]
+    description: The selected artwork direction and theme palette for a requested background image.
+    source: {type: state, default: null}
+    persisted: true
+
   theme_save_outcome:
     type: string
     authority_class: closed_writer_routing_state
@@ -10,6 +34,18 @@ definitions:
     persisted: true
     source: {type: state, default: blocked}
   theme_save_attempts:
+    type: integer
+    authority_class: closed_writer_quality_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    source: {type: state, default: 0}
+  theme_background_review_outcome:
+    type: string
+    authority_class: closed_writer_routing_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    source: {type: state, default: blocked}
+  theme_background_review_attempts:
     type: integer
     authority_class: closed_writer_quality_state
     writer_ids: [deterministic_tool]
@@ -486,3 +522,7 @@ agents:
       - preload_summary
       - theme_capture_evidence
       - captured_theme_config
+
+  ThemeBackgroundImageAgent:
+    variables:
+      - theme_background_prompt

@@ -244,7 +244,15 @@ filtered defensively even if malformed connector metadata reaches the frontend.
 build-task `integration_needs`, and task-agent `record_integration_need` calls
 feed the same readiness checkpoint. Agents should declare provider-neutral
 service ids, setup fields, purpose, required lifecycle point, and whether the
-need is optional. They should also declare `preferred_setup_lane` and
+need is optional. Every need declares its `category` (`AppIntegrationCategory`:
+`payments`, `email`, `sms`, `push`, `notifications`, `llms`, `storage`,
+`database`, `cache`, `search`, `maps`, `analytics`, `crm`, `auth`,
+`source_control`, `hosting` or `other`). `payments` covers any money movement,
+whatever the integration is called, and its only allowed provider is
+`mozaikspay`; a payment-reminder email is `email`. A missing or unknown
+category is refused as `INTEGRATION_CATEGORY_REQUIRED` by
+`record_integration_need`, by assembly when it materializes
+`config/integrations.yaml`, and by the generated bundle scanner. They should also declare `preferred_setup_lane` and
 `allowed_setup_lanes` when the active build context knows the viable setup
 paths. Capability-pack `required_integrations` must be structured objects with
 `required_fields`; they should not be reduced to string service names when a

@@ -579,60 +579,50 @@ def test_factory_workflow_transition_rules_compile_to_ag2_network_graphs():
         assert isinstance(graph, TransitionGraph), transition_path
 
 
-def test_theme_capture_user_reply_returns_to_interview():
-    path = Path("factory_app/workflows/ThemeCapture/transition_graph.yaml")
-    rules = yaml.safe_load(path.read_text(encoding="utf-8"))["transition_rules"]
-    names = ["ThemeInterviewAgent", "ThemeAnalysisAgent", "ThemeConfigAssemblerAgent"]
+@pytest.fixture
+def theme_capture_route():
+    root = Path(__file__).resolve().parents[1] / "factory_app/workflows/ThemeCapture"
+    rules = yaml.safe_load((root / "transition_graph.yaml").read_text(encoding="utf-8"))["transition_rules"]
+    config = yaml.safe_load((root / "agents.yaml").read_text(encoding="utf-8"))
+    names = [agent["name"] for agent in config["agents"]]
+    agent_ids = {name: name for name in names}
     graph = compile_transition_rules_to_graph(
-        rules,
-        initial_agent_name=names[0],
-        agent_id_by_name={name: name for name in names},
+        rules, initial_agent_name="ThemeInterviewAgent", agent_id_by_name=agent_ids,
     )
-    assert resolve_next_agent(
-        graph,
-        current_agent_name="user",
-        context_variables={"interview_outcome": "needs_input"},
-        agent_name_by_id={name: name for name in names},
-        participant_order=[*names, "user"],
-    ) == "ThemeInterviewAgent"
+
+    def route(agent, context):
+        return resolve_next_agent(
+            graph, current_agent_name=agent, context_variables=context,
+            agent_name_by_id=agent_ids, participant_order=[*names, "user"],
+        )
+
+    return route
 
 
-def test_theme_analysis_advances_without_model_routing_marker():
-    path = Path("factory_app/workflows/ThemeCapture/transition_graph.yaml")
-    rules = yaml.safe_load(path.read_text(encoding="utf-8"))["transition_rules"]
-    names = ["ThemeInterviewAgent", "ThemeAnalysisAgent", "ThemeConfigAssemblerAgent"]
-    graph = compile_transition_rules_to_graph(
-        rules,
-        initial_agent_name=names[0],
-        agent_id_by_name={name: name for name in names},
-    )
-    assert resolve_next_agent(
-        graph,
-        current_agent_name="ThemeAnalysisAgent",
-        context_variables={"interview_outcome": "ready"},
-        agent_name_by_id={name: name for name in names},
-        participant_order=[*names, "user"],
-    ) == "ThemeConfigAssemblerAgent"
+def test_theme_capture_user_reply_returns_to_interview(theme_capture_route):
+    assert theme_capture_route("user", {"interview_outcome": "needs_input"}) == "ThemeInterviewAgent"
+
+
+def test_theme_analysis_advances_without_model_routing_marker(theme_capture_route):
+    assert theme_capture_route("ThemeAnalysisAgent", {"interview_outcome": "ready"}) == "ThemeConfigAssemblerAgent"
 
 
 @pytest.mark.parametrize(
     ("outcome", "expected"),
     [("needs_input", "user"), ("ready", "ThemeAnalysisAgent"), ("blocked", "terminate")],
 )
-def test_theme_interview_routes_validated_readiness(outcome, expected):
-    path = Path("factory_app/workflows/ThemeCapture/transition_graph.yaml")
-    rules = yaml.safe_load(path.read_text(encoding="utf-8"))["transition_rules"]
-    names = ["ThemeInterviewAgent", "ThemeAnalysisAgent", "ThemeConfigAssemblerAgent"]
-    graph = compile_transition_rules_to_graph(
-        rules, initial_agent_name=names[0], agent_id_by_name={name: name for name in names},
-    )
-    assert resolve_next_agent(
-        graph,
-        current_agent_name="ThemeInterviewAgent",
-        context_variables={"interview_outcome": outcome},
-        agent_name_by_id={name: name for name in names},
-        participant_order=[*names, "user"],
-    ) == expected
+def test_theme_interview_routes_validated_readiness(theme_capture_route, outcome, expected):
+    assert theme_capture_route("ThemeInterviewAgent", {"interview_outcome": outcome}) == expected
+
+
+def test_theme_capture_routes_requested_images_to_review(theme_capture_route):
+    assert theme_capture_route("ThemeConfigAssemblerAgent", {"theme_save_outcome": "saved"}) == "terminate"
+    assert theme_capture_route("ThemeConfigAssemblerAgent", {"theme_save_outcome": "generate"}) == "ThemeBackgroundImageAgent"
+    assert theme_capture_route("ThemeBackgroundImageAgent", {}) == "ThemeBackgroundReviewAgent"
+    assert theme_capture_route(
+        "ThemeBackgroundReviewAgent", {"theme_background_review_outcome": "generate"},
+    ) == "ThemeBackgroundImageAgent"
+    assert theme_capture_route("ThemeBackgroundReviewAgent", {"theme_background_review_outcome": "saved"}) == "terminate"
 
 
 def test_appgenerator_validation_routes_repair_context_before_user_fallback():

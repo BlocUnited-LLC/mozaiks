@@ -16,8 +16,10 @@ from mozaiksai.core.runtime.persistence.collection_writes import (
     MANAGED_TIMESTAMP_FIELDS,
     DataContractFieldError,
     canonical_write_fields,
+    fixed_record_aliases,
     is_managed_timestamp,
     record_id_field,
+    search_by_is_unique,
 )
 
 # One canonical logical type per storage shape. The DesignDocs structured output
@@ -115,28 +117,6 @@ def generated_record_key(collection: Mapping[str, Any]) -> str:
     return "_id"
 
 
-def _search_by_is_unique(collection: Mapping[str, Any], search_by: str) -> bool:
-    """A unique index keys search_by alone within the scope every read already carries.
-
-    Runtime persistence filters every read by the context app_id, and an owned
-    collection's reads by its owner field unless a read grant widens them (an
-    owned unique key is also compounded with the owner field before it is
-    created). Those keys scope the index; once they are removed, search_by must
-    be the only key left. The owner field counts as search_by only when an index
-    keeps it to one record per owner, as the account split's per-user
-    collections declare.
-    """
-    owner = collection.get("owner_field")
-    scope = {"app_id"} | ({owner} if owner and owner != search_by and not collection.get("read_grant") else set())
-    for index in collection.get("indexes") or []:
-        if not isinstance(index, Mapping) or index.get("unique") is not True:
-            continue
-        keys = [key.get("field") for key in index.get("keys") or [] if isinstance(key, Mapping)]
-        if [key for key in keys if key not in scope] == [search_by]:
-            return True
-    return False
-
-
 def normalize_search_by(collection: MutableMapping[str, Any], location: str) -> list[str]:
     """Clear a search_by that can match more than one record; return what was cleared.
 
@@ -154,7 +134,7 @@ def normalize_search_by(collection: MutableMapping[str, Any], location: str) -> 
     refusal, and the canonical write checks name that defect.
     """
     search_by = collection.get("search_by")
-    if search_by is None or _search_by_is_unique(collection, search_by):
+    if search_by is None or search_by_is_unique(collection, search_by):
         return []
     try:
         record_key = generated_record_key(collection)
@@ -252,6 +232,14 @@ def normalize_structured_defaults(collection: Mapping[str, Any], location: str) 
     left for validation to reject as well.
     """
     normalized: list[str] = []
+    # Only the design owner may correct a new ID. Never reinterpret a stored literal at runtime.
+    fixed = fixed_record_aliases(collection)
+    if len(fixed) == 1 and collection.get("search_by") in (None, fixed[0]):
+        fields = [f for f in collection["fields"] if isinstance(f, dict)]
+        if not any(f.get("default") == "server-assigned" for f in fields):
+            field = next(f for f in fields if f.get("name") == fixed[0])
+            field["default"] = "server-assigned"
+            normalized.append(f"{location} field {fixed[0]!r}: immutable unique ID needs a server-assigned value")
     for field in collection.get("fields") or []:
         if not isinstance(field, dict):
             continue

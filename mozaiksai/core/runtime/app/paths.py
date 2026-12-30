@@ -187,6 +187,28 @@ def noncanonical_app_root_paths(paths: Iterable[str]) -> list[str]:
     return sorted(invalid)
 
 
+def page_schema_name(path: str) -> str | None:
+    """Return the runtime schema key for a flat or nested app-relative page file."""
+    parts = path.split("/")
+    if parts[:2] != ["ui", "pages"]:
+        return None
+    if len(parts) == 3 and path.lower().endswith((".yaml", ".yml")):
+        return PurePosixPath(parts[2]).stem
+    if len(parts) == 4 and parts[3] in {"page.yaml", "page.yml"}:
+        return parts[2]
+    return None
+
+
+def page_schema_sources(paths: Iterable[str]) -> dict[str, list[str]]:
+    """Group physical page files by runtime key so collisions stay visible."""
+    sources: dict[str, list[str]] = {}
+    for path in paths:
+        name = page_schema_name(path)
+        if name:
+            sources.setdefault(name, []).append(path)
+    return sources
+
+
 def app_bundle_workspace_path(path: str) -> str:
     """Map an exported bundle member into the canonical standalone workspace."""
     from mozaiksai.core.runtime.app.layout_registry import (
@@ -234,5 +256,7 @@ __all__ = [
     "noncanonical_app_config_paths",
     "noncanonical_app_root_paths",
     "normalize_app_path",
+    "page_schema_name",
+    "page_schema_sources",
     "unsafe_app_paths",
 ]

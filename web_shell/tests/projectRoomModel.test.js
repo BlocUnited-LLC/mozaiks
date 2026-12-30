@@ -310,6 +310,69 @@ test("a retry after a failed app version reopens the running build, not the fail
   assert.equal(projectStatus({ versions: rebuild, app: quiet }).kind, "failed");
 });
 
+test("Value Engine verifies the registry target, dashboard document and saved concept independently", async () => {
+  const { fetchValueEngineConcept } = await import(pathToFileURL(path.join(pages, "projectRoomApi.js")).href);
+  const selected = { appId: "dashboard", buildRegistryId: "registry", targetAppId: "draft-app-1" };
+  const current = row("concept", 2, "current", "skipped");
+  current.commit_metadata.metadata.summary_payload.app_id = selected.targetAppId;
+  const response = { dashboard_app_id: "dashboard", artifact_version: current };
+  const history = { app_id: selected.targetAppId, artifact_versions: [row("concept", 3, "draft", "skipped"), current] };
+  const originalFetch = globalThis.fetch;
+  let document = response;
+  try {
+    globalThis.fetch = async url => {
+      if (url.startsWith("/api/studio/build/history?")) return { ok: true, json: async () => history };
+      assert.equal(url, "/api/studio/apps/dashboard/documents/av_concept_2");
+      return { ok: true, json: async () => document };
+    };
+    assert.equal(await fetchValueEngineConcept(selected), response);
+    for (const invalid of [
+      { ...response, dashboard_app_id: "foreign" },
+      { ...response, artifact_version: { ...current, id: "another-version" } },
+      { ...response, artifact_version: { ...current, app_id: "foreign" } },
+      { ...response, artifact_version: { ...current, build_family: "design_docs" } },
+      { ...response, artifact_version: { ...current, commit_metadata: { metadata: { summary_payload: { app_id: "foreign" } } } } },
+    ]) {
+      document = invalid;
+      await assert.rejects(fetchValueEngineConcept(selected), /does not match/);
+    }
+    history.app_id = "foreign";
+    await assert.rejects(fetchValueEngineConcept(selected), /history does not match/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Overview follows hidden document families and verifies the selected target on all pages", async () => {
+  const { fetchOverviewDocuments } = await import(pathToFileURL(path.join(pages, "projectRoomApi.js")).href);
+  const originalFetch = globalThis.fetch;
+  const load = () => fetchOverviewDocuments("appreg_1", "draft-app-1");
+  let fault;
+  const draft = row("concept", 2, "draft", "pending");
+  globalThis.fetch = async (url) => {
+    const params = new URL(url, "http://local").searchParams;
+    const family = params.get("build_family");
+    const rows = family === "concept" ? [draft, row("concept", 1, "current", "skipped")]
+      : family === "design_docs" ? [row("design_docs", 1, "current", "skipped", {
+        created_at: "2030-01-01", app_id: fault === "row" ? "elsewhere" : "draft-app-1",
+      })] : family ? [] : [draft, ...Array.from({length: model.HISTORY_PAGE_LIMIT - 1},
+        (_, i) => row("app_context_version", i + 1, "current", "passed"))];
+    return { ok: true, json: async () => ({
+      app_id: family === "design_docs" && fault === "envelope" ? "elsewhere" : "draft-app-1",
+      artifact_versions: rows,
+    }) };
+  };
+  try {
+    const docs = await load();
+    assert.equal(docs[0].build_family, "design_docs");
+    assert.equal(docs.length, 3);
+    assert.equal(docs.filter(doc => doc.id === draft.id).length, 1);
+    for (fault of ["row", "envelope"]) await assert.rejects(load(), /Could not verify/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("request counts: one history read per visit unless a full page hides documents", async () => {
   const api = await import(pathToFileURL(path.join(pages, "projectRoomApi.js")).href);
   const requests = [];

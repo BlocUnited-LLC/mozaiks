@@ -987,6 +987,7 @@ function savedBuildBundle(versionId = 'ver-17') {
       integration_test_result: { passed: !pending, checks: [], failed_tests: [] },
     },
     review: {
+      artifact_version_id: versionId,
       lifecycle_status: 'draft', validation_status: pending ? 'pending' : 'passed', review_status: pending ? 'pending' : 'validated',
       can_accept: !pending, can_reject: true, can_promote: false, changed_file_count: 1,
       validation_blocker: pending ? 'Required runtime checks have not passed.' : null,
@@ -1316,6 +1317,15 @@ test.beforeEach(async ({ page }) => {
   await mockStudioApis(page);
 });
 
+test('Studio chat layers its space artwork behind a translucent surface', async ({ page }) => {
+  await page.goto(`/chat?mode=workflow&workflow=AppReview&app_id=${appConfig.appId}`);
+  const backdrop = page.locator('img[src$="/chat_bg_template.png"]');
+  await expect.poll(() => backdrop.evaluate((image) => image.complete && image.naturalWidth > 0)).toBe(true);
+  const workspace = backdrop.locator('xpath=..');
+  await expect(workspace).toHaveCSS('isolation', 'isolate');
+  await expect(workspace.locator('.chat-shell').first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0.4)');
+});
+
 test('mobile shell navigation uses icons and keeps readable action labels', async ({ page }, testInfo) => {
   await page.goto('/apps');
   await page.getByRole('dialog', { name: /Onboarding step 1 of 3/i })
@@ -1642,6 +1652,7 @@ test('apps route stays responsive across desktop and mobile widths', async ({ pa
   await expect(main.getByRole('button', { name: 'Create App' })).toHaveCount(0);
   await expect(main.getByRole('button', { name: 'Import App' })).toHaveCount(0);
   await expect(main.getByPlaceholder('Search apps...')).toBeVisible();
+  await expect(main.getByRole('button', { name: 'Overview', exact: true }).first()).toBeVisible();
   await expectNoHorizontalOverflow(page);
 
   const viewport = page.viewportSize();
@@ -1651,7 +1662,6 @@ test('apps route stays responsive across desktop and mobile widths', async ({ pa
     await expect(page.getByRole('button', { name: 'Open Studio navigation' })).toBeVisible();
     await expect(page.getByRole('columnheader', { name: 'Updated' })).toBeHidden();
     await expect(main.getByRole('button', { name: 'Continue Build' }).first()).toBeVisible();
-    await expect(main.getByRole('button', { name: 'Dashboard' }).first()).toBeVisible();
 
     await expect(page.locator('.widget-floating-launcher')).toBeHidden();
     await expect(page.getByRole('navigation', { name: 'Mobile app navigation' })
@@ -1938,8 +1948,13 @@ test('app Launch keeps Studio navigation and downloads only the displayed build'
     route.fulfill({ json: buildOnboardingStatusPayload({ dismissed: true }) }));
   const launch = `/api/studio/apps/${APP_ID}/launch`;
   let status = 'validation_required';
+  const runtime = {
+    code: 'RUNTIME_REVISION_UNPUBLISHED',
+    message: 'The exact Mozaiks version this app needs is not available from the Mozaiks repository on GitHub yet. Once that commit is pushed there, try again.',
+    retryable: true,
+  };
   await page.route('**' + launch, route => route.fulfill({
-    json: { status, artifact_version_id: 'av_1', filename: 'workbench-av_1.zip' },
+    json: { status, artifact_version_id: 'av_1', filename: 'workbench-av_1.zip', ...(status === 'runtime_unavailable' ? { runtime } : {}) },
   }));
   await page.route('**' + launch + '/av_1/download', route => route.fulfill({
     contentType: 'application/zip', body: Buffer.from('test bundle'),
@@ -1951,8 +1966,13 @@ test('app Launch keeps Studio navigation and downloads only the displayed build'
     await page.getByRole('button', { name: 'Open Studio navigation' }).click();
   }
   await expect(page.getByRole('navigation').getByRole('link', { name: 'Launch', exact: true }).filter({ visible: true })).toHaveAttribute('aria-current', 'page');
-  status = 'ready';
+  status = 'runtime_unavailable';
   await page.reload();
+  await expect(page.getByText('Download unavailable', { exact: true })).toBeVisible();
+  await expect(page.getByText(runtime.message, { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Download app bundle' })).toHaveCount(0);
+  status = 'ready';
+  await page.getByRole('button', { name: 'Check again' }).click();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download app bundle' }).click();
   expect((await download).suggestedFilename()).toBe('workbench-av_1.zip');
@@ -1978,13 +1998,49 @@ test("app Subscription shows the selected app's plans and links to its integrati
   await expect(page.getByRole('navigation').getByRole('link', { name: 'Customer plans', exact: true }).filter({ visible: true })).toHaveAttribute('aria-current', 'page');
 });
 
+test('peer review route stays responsive across desktop and mobile widths', async ({ page }) => {
+  const token = 'p'.repeat(43);
+  const question = 'What would help you review campaign ' + 'A'.repeat(84) + ' before launch?';
+  const reply = 'I would compare changes against the previous approved campaign.';
+  const sent = [];
+  await page.route('**/api/modules/user_onboarding/get_onboarding_status**', route =>
+    route.fulfill({ json: buildOnboardingStatusPayload({ dismissed: true }) }));
+  await page.route('**/api/studio/value-engine/peer-review', route => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).toEqual({ token });
+    return route.fulfill({ json: { question } });
+  });
+  await page.route('**/api/studio/value-engine/peer-reply', route => {
+    expect(route.request().method()).toBe('POST');
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ json: { success: true } });
+  });
+  await page.goto('/peer-review#' + token);
+  await expect(page.getByRole('heading', { name: 'A question from an app owner' })).toBeVisible();
+  await expect(page.getByText(question, { exact: true })).toBeVisible();
+  const send = page.getByRole('button', { name: 'Send response', exact: true });
+  await expect(send).toBeDisabled();
+  await page.getByRole('textbox', { name: 'Your response' }).fill(reply);
+  await expectNoHorizontalOverflow(page);
+  expect(sent).toEqual([]);
+  await send.click();
+  await expect(page.getByText('Your response has been shared with the app owner.')).toBeVisible();
+  expect(sent).toEqual([{ token, reply }]);
+  await expectNoHorizontalOverflow(page);
+});
+
 test('app overview route stays responsive across desktop and mobile widths', async ({ page }) => {
   await page.goto(`/apps/${APP_ID}/overview`);
   const main = page.locator('main');
 
   await expect(main.getByRole('heading', { name: 'Campaign Revision Workbench', exact: true })).toBeVisible();
-  await expect(main.getByText('Runtime cost', { exact: true })).toBeVisible();
-  await expect(main.getByText('Active users', { exact: true })).toBeVisible();
+  const highlights = main.getByRole('navigation', { name: 'App highlights' });
+  const cost = highlights.getByRole('link', { name: /Runtime cost/ });
+  const users = highlights.getByRole('link', { name: /Active users/ });
+  await expect(cost).toBeVisible();
+  await expect(cost).toHaveAttribute('href', `/apps/${APP_ID}/usage`);
+  await expect(users).toBeVisible();
+  await expect(users).toHaveAttribute('href', `/apps/${APP_ID}/audience`);
   for (const removed of ['Next step', 'Next move', 'Readiness', 'Activity', 'App intelligence']) {
     await expect(main.getByText(removed, { exact: true })).toHaveCount(0);
   }
@@ -2106,15 +2162,79 @@ for (const [revenue, cost] of [[100, 40], [null, 40], [100, null], [0, 0]]) {
     await mockOverviewProgress(page, { lifecycle: 'active', currentBuildRun: null, revenue, cost });
     await page.goto(`/apps/${APP_ID}/overview`);
     const main = page.locator('main');
-    const mrr = main.getByText('MRR', { exact: true }).locator('..');
-    const runtimeCost = main.getByText('Runtime cost', { exact: true }).locator('..');
-    await expect(mrr).toContainText(revenue === null ? 'Unavailable' : `$${revenue.toFixed(2)}`);
-    await expect(runtimeCost).toContainText(cost === null ? 'Unavailable' : `$${cost.toFixed(2)}`);
+    const highlights = main.getByRole('navigation', { name: 'App highlights' });
+    const readings = [
+      { label: 'MRR', value: revenue, path: 'revenue' },
+      { label: 'Runtime cost', value: cost, path: 'usage' },
+    ];
+    await expect(highlights.getByRole('link')).toHaveCount(readings.filter(row => row.value !== null).length);
+    for (const { label, value, path } of readings) {
+      const link = highlights.getByRole('link', { name: new RegExp(label) });
+      if (value === null) {
+        await expect(link).toHaveCount(0);
+      } else {
+        await expect(link).toHaveAttribute('href', `/apps/${APP_ID}/${path}`);
+        await expect(link).toContainText(`$${value.toFixed(2)}`);
+      }
+    }
     await expect(main.getByText(/^(Activity|Next step|Next move|Readiness)$/)).toHaveCount(0);
     await expect(main.getByRole('link', { name: 'Open App Studio' })).toHaveCount(0);
     await expectNoHorizontalOverflow(page);
+    await main.getByRole('button', { name: 'Metrics', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Metrics', exact: true });
+    for (const { label, value } of readings) {
+      const metric = dialog.getByText(label, { exact: true }).locator('..');
+      await expect(metric).toContainText(value === null ? 'Unavailable' : `$${value.toFixed(2)}`);
+    }
+    await expectNoHorizontalOverflow(page);
   });
 }
+
+test('Overview keeps Metrics focused through refresh and clears failed analytics until retry', async ({ page }) => {
+  await mockOverviewProgress(page, { lifecycle: 'active', currentBuildRun: null, revenue: 42, cost: 3 });
+  await page.goto(`/apps/${APP_ID}/overview`);
+  const metrics = page.locator('main').getByRole('button', { name: 'Metrics', exact: true });
+  await metrics.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Metrics', exact: true });
+  const refresh = dialog.getByRole('button', { name: 'Refresh', exact: true });
+  const mrr = dialog.getByText('MRR', { exact: true }).locator('..');
+  await expect(mrr).toContainText('$42.00');
+  await expect(refresh).toBeEnabled();
+
+  // Keep the real app data hook pending after analytics fails. A loading
+  // replacement would unmount the dialog and throw away keyboard focus.
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/studio/overview?**', async route => {
+    await pending;
+    await route.fallback();
+  }, { times: 1 });
+  await page.route('**/api/studio/analytics/apps/**', route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  try {
+    await refresh.focus();
+    await page.keyboard.press('Space');
+    await expect(dialog.getByText('Updating metrics…')).toBeVisible();
+    await expect(dialog.getByRole('alert')).toContainText('could not be updated');
+    await expect(mrr).toContainText('Unavailable');
+    await expect(dialog.getByText('$42.00')).toHaveCount(0);
+    await expect(refresh).toBeFocused();
+    await expect(refresh).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(refresh).toBeEnabled();
+  await expect(refresh).toBeFocused();
+  await expect(dialog.getByText('Runtime cost', { exact: true }).locator('..')).toContainText('$3.00');
+  await page.keyboard.press('Enter');
+  await expect(mrr).toContainText('$42.00');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await expect(refresh).toBeEnabled();
+  await expect(refresh).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(metrics).toBeFocused();
+});
 
 test('app project route stays responsive across desktop and mobile widths', async ({ page }, testInfo) => {
   // The onboarding tour would cover the document cards on mobile.
@@ -2616,6 +2736,38 @@ test('app build review route stays responsive across desktop and mobile widths',
   }
 });
 
+test('saved build review reloads only its own review and rejects permissions for another version', async ({ page }) => {
+  const reads = [];
+  const mutations = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && /\/api\/(workflows|artifacts|sandbox|studio\/build)/.test(request.url())) mutations.push(request.url());
+  });
+  await page.route('**/api/studio/build/artifacts/*/review?**', async route => {
+    const url = new URL(route.request().url());
+    reads.push([route.request().method(), url.pathname, url.searchParams.get('build_registry_id')]);
+    if (reads.length === 1) return route.fulfill({status:503, json:{detail:'Review unavailable.'}});
+    if (reads.length === 2) return route.fulfill({json:{review:savedBuildBundle('wrong-version').review}});
+    await route.fulfill({json:{review:{...savedBuildBundle().review, can_accept:false}}});
+  });
+  await page.goto(`/apps/${APP_ID}/activity`);
+  const panel = page.getByRole('region', { name: 'Artifact review' });
+  const reload = panel.getByRole('button', { name: 'Reload review', exact: true });
+  const request = page.getByLabel('App change request');
+  await expect(panel.getByRole('alert')).toHaveText('Review unavailable.');
+  await request.fill('Keep my unsent change');
+  await reload.click();
+  await expect(panel.getByRole('alert')).toHaveText('The requested artifact review was not returned.');
+  await expect(panel.getByText('Review this draft')).toHaveCount(0);
+  await reload.click();
+  await expect(panel.getByRole('button', { name: 'Reject artifact' })).toBeEnabled();
+  await expect(panel.getByRole('button', { name: 'Accept artifact' })).toHaveCount(0);
+  await expect(request).toHaveValue('Keep my unsent change');
+  await expect(reload).toHaveCount(0);
+  expect(reads).toEqual(Array(3).fill(['GET', '/api/studio/build/artifacts/ver-17/review', 'demo_campaign_revision']));
+  expect(mutations).toEqual([]);
+  await expectNoHorizontalOverflow(page);
+});
+
 test('saved sibling reviews show only the selected request and file changes', async ({ page }) => {
   const siblings = {
     'ver-16': { request: 'Rename the <title> to Reading queue.', path: 'title.txt', value: 'Reading queue' },
@@ -2773,7 +2925,7 @@ test('saved build review preserves candidate source through a failed selection a
   const nextRefinementGate = new Promise(resolve => { releaseNextRefinement = resolve; });
   const receipts = [];
   const candidateReview = {
-    ...savedBuildBundle().review, coding_summary: 'Candidate A2 review evidence',
+    ...savedBuildBundle('candidate-a2').review, coding_summary: 'Candidate A2 review evidence',
     can_accept: true, can_promote: false, lifecycle_status: 'draft',
   };
   const parentReview = { ...savedBuildBundle().review, can_accept: false, can_promote: true, lifecycle_status: 'current' };

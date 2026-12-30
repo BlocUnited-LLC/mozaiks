@@ -431,6 +431,10 @@ def test_designer_declares_inventory_hook_and_no_model_authored_gates() -> None:
     assert middleware["prompt_middleware"] == [{
         "agent": "ContractDesignerAgent", "filename": "../_shared/subscription_contract_context.py",
         "function": "inject_subscription_action_inventory",
+    }, {
+        # Workspace build-context catalogs only add prompt text; they author no gate.
+        "agent": "ContractDesignerAgent",
+        "function": "mozaiksai.core.workflow.context.projection.inject_build_context_projections",
     }]
     schema = yaml.safe_load((root / "structured_outputs.yaml").read_text(encoding="utf-8"))
     models = schema["models"]
@@ -501,7 +505,10 @@ async def test_included_usage_preserves_reviewed_terms_in_the_same_session(side_
     }]
     context = _context(original, agentic=True)
     review.return_value = {"action": "request_changes", "approved": False, "customer_ai_usage_choice": "included"}
-    assert (await module.save_subscription_contract(context))["review_status"] == "changes_requested"
+    result = await module.save_subscription_contract(context)
+    assert result["review_status"] == "review_changes"
+    assert "error" not in result
+    assert not context.get("subscription_contract_files")
     reviewed = yaml.safe_load(review.await_args.args[1]["yaml_preview"])
     persist.assert_not_awaited()
 
@@ -532,7 +539,9 @@ async def test_included_usage_preserves_reviewed_terms_in_the_same_session(side_
         review.return_value = {
             "action": "request_changes", "approved": False, "requested_changes": "Change Pro to $23.",
         }
-        assert (await submit(included))["review_status"] == "changes_requested"
+        result = await submit(included)
+        assert result["review_status"] == "review_changes"
+        assert "error" not in result
         persist.assert_not_awaited()
         review.return_value = {"action": "confirm", "approved": True}
         assert (await submit(changed))["success"]

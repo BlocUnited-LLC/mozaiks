@@ -107,6 +107,33 @@ async def test_actual_auto_tool_pins_content_then_prompt_and_owner_gate(selector
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pack_id", ["mozaikspay", "entitlement_dispatch"])
+async def test_disabled_assignment_is_repaired_by_selector_before_design(selector, tmp_path, monkeypatch, pack_id):
+    from tests.test_factory_pack_selection import _enable_managed
+
+    _enable_managed(tmp_path, monkeypatch)
+    assert not workflow_manager.reload_workflow("AppGenerator").get("error")
+    handler, initial = selector
+    bridge = ContextVariablesBridge({
+        **initial.snapshot(),
+        "monetization_enabled": False,
+        "builder_options": {"monetization": {"enabled": True}},
+        "concept_blueprint": {"monetization_intent": {"monetized": True, "subscription_contract_likely": True}},
+    }, authority_policy=initial._authority_policy)
+    bridge._bind_run(("DesignDocs", "host", "chat"), initial._authority_policy)
+    await dispatch(handler, bridge, {"pack_ids": ["content"]}, 1)
+    await dispatch(handler, bridge, {"pack_ids": [pack_id]}, 2)
+    assert bridge.get("pack_selection_outcome") == "revise"
+    assert bridge.get("pack_selection") is None
+    assert "Subscription assignment is disabled" in bridge.get("pack_selection_feedback")
+    assert pack_id in bridge.get("pack_selection_feedback")
+    await dispatch(handler, bridge, {"pack_ids": []}, 3)
+    assert bridge.get("pack_selection_outcome") == "selected"
+    assert detach(bridge.get("pack_selection")) == []
+    assert bridge.get("builder_options")["monetization"]["enabled"] is True
+
+
+@pytest.mark.asyncio
 async def test_invalid_selection_clears_prior_candidate_and_retries_are_bounded(selector):
     handler, bridge = selector
     await dispatch(handler, bridge, {"pack_ids": ["content"]}, 1)
@@ -148,6 +175,7 @@ async def test_owner_reselection_preserves_design_feedback_and_separate_retry_bu
     rules = yaml.safe_load((WORKFLOW / "transition_graph.yaml").read_text())["transition_rules"]
     routes = {(r["source_agent"], r.get("condition_key"), r.get("condition_value")): r["target_agent"]
               for r in rules if r["transition_type"] == "condition"}
+    assert routes[("DesignDocsAgent", "design_docs_save_outcome", "reselect")] == "DesignPackSelectionAgent"
     assert routes[("DesignDocsAgent", "design_docs_save_outcome", "review_changes")] == "DesignPackSelectionAgent"
     assert routes[("DesignDocsAgent", "design_docs_save_outcome", "revise")] == "DesignDocsAgent"
     assert routes[("DesignPackSelectionAgent", "pack_selection_outcome", "blocked")] == "terminate"
@@ -289,7 +317,14 @@ def test_owner_removing_content_pack_must_review_the_empty_replacement(selector,
                 "rationale": "Remove Content and keep a public page."}
 
     monkeypatch.setattr(save_design_doc, "use_ui_tool", AsyncMock(side_effect=respond))
-    result = inventory._save(context, inventory._bundle(pricing=False))
+    # The original proposal must be usable before the owner can ask to remove it.
+    proposal = inventory._bundle(pricing=False)
+    proposal["access_policy"] = {
+        "roles": [{"role_id": "editor", "label": "Editor", "description": "Manage editorial entries."}],
+        "grants": [{"role_id": "editor", "collection": "entries",
+                    "actions": ["create_entry", "update_entry", "archive_entry"]}],
+    }
+    result = inventory._save(context, proposal)
     assert result["outcome"] == "review_changes", result
     assert any("Selected pack content version" in item for item in cards[0]["checkpoints"])
     asyncio.run(dispatch(handler, context, {"pack_ids": []}, 2))

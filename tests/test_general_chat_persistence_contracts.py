@@ -295,7 +295,8 @@ def test_workflow_artifact_restore_uses_backend_metadata_and_durable_surfaces() 
     assert "reason: 'workflow_mode_empty_artifact'" in startup_source
     assert "hydrateServerArtifactForChat = null" in controller_source
     assert "reason: 'ensure_workflow_mode_artifact_restore_miss'" in controller_source
-    assert "reason: 'resume_workflow_session_artifact_restore_miss'" in controller_source
+    assert "(!restored || !replayOnSwitch)" in controller_source
+    assert "reason: restored ? 'revalidate_workflow_artifact' : 'resume_workflow_session_artifact_restore_miss'" in controller_source
     assert "eventType === 'tool_call' || eventType === 'chat.tool_call' || eventType === 'ui.render'" in surface_reducer_source
 
 
@@ -318,7 +319,8 @@ def test_dynamic_ui_artifact_subscriber_derives_logged_fields_before_rendering()
     assert "componentType," in render_block
     assert "payloadKeys," in render_block
     assert "component_type: componentType" in render_block
-    assert "setCurrentArtifactMessages([artifactMsg]);" in render_block
+    assert "currentArtifactMessagesRef.current = [artifactMsg];" in render_block
+    assert "setCurrentArtifactMessages(currentArtifactMessagesRef.current);" in render_block
 
 
 def test_workflow_replay_merge_prefers_server_identity_over_client_ids() -> None:

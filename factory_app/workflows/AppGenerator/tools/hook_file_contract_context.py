@@ -6,10 +6,11 @@ import inspect
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from factory_app.workflows._shared.hook_utils import update_agent_section, workflow_context_path
 from factory_app.workflows._shared.revision_app_source import revision_source_artifact_id
+from factory_app.workflows._shared.workflow_integration import workflow_integration_source_pin
 from factory_app.workflows.AppGenerator.tools.app_build_plan import _ALLOWED_TASK_TYPES
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
     bind_retained_feature_login,
@@ -36,8 +37,10 @@ from mozaiksai.core.workflow.generator_support.module_account_data import (
 )
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     all_module_actions,
+    canonical_read_action_id,
     canonical_read_actions_for_surface,
     canonical_write_operations,
+    is_initial_app_build,
     pack_owned_output_paths,
 )
 from mozaiksai.core.workflow.generator_support.module_read_actions import (
@@ -45,10 +48,16 @@ from mozaiksai.core.workflow.generator_support.module_read_actions import (
 )
 from mozaiksai.core.workflow.generator_support.module_read_grants import reviewed_read_grant_actions
 from mozaiksai.core.workflow.generator_support.module_revision import scoped_service_revision_paths
+from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import fixture_record_identity
 from mozaiksai.core.workflow.generator_support.module_write_actions import (
+    disabled_update_helpers,
     module_write_implementation_ownership,
+    versioned_service_inputs,
 )
-from mozaiksai.core.workflow.generator_support.page_plan_utils import approved_page_action_ids
+from mozaiksai.core.workflow.generator_support.page_plan_utils import (
+    approved_page_action_ids,
+    module_action_index_from_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -123,8 +132,8 @@ def _format_list_block(title: str, items: list[str]) -> list[str]:
     return lines
 
 
-def _reviewed_write_requests(module_id: str, data_contract: Any) -> list[str]:
-    """The exact request each reviewed lifecycle.module_writes approves for the module's canonical writes.
+def _reviewed_module_inputs(module_id: str, data_contract: Any, actions: list[str]) -> tuple[list[str], list[str]]:
+    """Show the worker the same requests and observed record keys the loader and smoke probe use.
 
     The module loader admits a canonical write only with this request. Run 36
     (2026-12-05) was never shown it: the contract task addressed update_tool and
@@ -133,20 +142,31 @@ def _reviewed_write_requests(module_id: str, data_contract: Any) -> list[str]:
     """
     contract = detach(data_contract)
     if not isinstance(contract, dict):
-        return []
+        return [], []
     requests = []
+    records = []
     for owner, kind, collection in iter_data_contract_collections(contract, require_complete_ownership=False):
         if owner != module_id or kind != "module":
             continue
+        get_id = canonical_read_action_id(collection["name"], "get")
+        if get_id in actions:
+            _, key = fixture_record_identity(None, collection=collection, operation="get")
+            records.append(f"{get_id}: record_field={key}")
+        if collection.get("entity"):
+            for operation in ("update", "delete"):
+                action_id = canonical_write_action_id(collection["entity"], operation)
+                if action_id in actions:
+                    field, key = fixture_record_identity(None, collection=collection, operation=operation)
+                    records.append(f"{action_id}: field={field}, record_field={key}")
         for operation in canonical_write_operations(collection):
             request = approved_write_request(collection, operation)
             if request is not None:
                 action_id = canonical_write_action_id(collection["entity"], operation)
                 requests.append(f"{action_id}: {json.dumps(request, separators=(',', ':'))}")
-    return requests
+    return requests, records
 
 
-def _build_contract_block(contract_name: str, contract: dict[str, Any]) -> str:
+def _build_contract_block(contract_name: str, contract: dict[str, Any], *, planning: bool = False) -> str:
     lines = [f"{contract_name}:"]
     owner_agent = str(contract.get("owner_agent") or "").strip()
     summary = str(contract.get("summary") or "").strip()
@@ -157,10 +177,18 @@ def _build_contract_block(contract_name: str, contract: dict[str, Any]) -> str:
 
     for key in (
         "required_outputs", "optional_outputs", "downstream_backend_defaults",
-        "optional_backend_hooks", "optional_frontend_stubs", "hard_constraints",
+        "optional_backend_hooks", "optional_frontend_stubs",
     ):
         items = [str(item) for item in contract.get(key) or [] if str(item).strip()]
         lines.extend(_format_list_block(f"  {key}:", items))
+
+    rules = contract.get("hard_constraints") or []
+    if planning:
+        # A missing or invalid projection must leave the full contract visible.
+        selected = contract.get("planning_constraints")
+        if isinstance(selected, list) and selected and selected == [rule for rule in rules if rule in selected]:
+            rules = selected
+    lines.extend(_format_list_block("  hard_constraints:", [str(rule) for rule in rules if str(rule).strip()]))
     return "\n".join(lines)
 
 
@@ -223,7 +251,75 @@ def _reviewed_sharing_task_owners(context: Any, inventory: dict[str, list[str]],
     return lines
 
 
-def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> str:
+def _foundation_task(agent: Any) -> bool:
+    return (
+        getattr(agent, "name", "") == "ConfigMiddlewareAgent"
+        and getattr(agent, "worker_scope", None) is not None
+        and _current_task_type(agent) == "service_foundation"
+    )
+
+
+class _ServiceInputs(NamedTuple):
+    module: dict[str, Any]
+    sources: dict[str, str]
+    dependency_type: str
+    provider: str | None = None
+
+
+def service_inputs_for_context(context: Any) -> _ServiceInputs:
+    """Resolve the same admitted manifest for ownership and advisory guidance."""
+    import yaml
+
+    task = _context_get(context, "current_build_task", {}) or {}
+    module = (_context_get(context, "module_contract", {}) or {}).get("module_yaml") or {}
+    module_id = task.get("capability_pack_id") or (module.get("module") or {}).get("id")
+    if not module_id:
+        return _ServiceInputs(module, {}, "")
+
+    # Match task compilation: admitted dependencies override the base file inventory.
+    path = f"modules/{module_id}/module.yaml"
+    sources = dict(_context_get(context, "generated_files", {}) or {})
+    providers = []
+    for key, dependency in (_context_get(context, "dependency_task_outputs", {}) or {}).items():
+        files = extract_code_file_map_from_payload(dependency)
+        if path in files:
+            providers.append(key)
+        sources.update(files)
+    if sources.get(path) is not None:
+        module = yaml.safe_load(sources[path]) or {}
+    identity = module.get("module") or {}
+    if module and identity.get("id") != module_id:
+        raise ValueError(f"Write ownership context does not belong to module {module_id!r}")
+
+    current = _context_get(context, "current_task") or {}
+    plan = _context_get(context, "app_build_plan") or {}
+    tasks = [row for row in plan.get("build_tasks") or [] if isinstance(row, dict)]
+    owners = [
+        row.get("task_id") for row in tasks if row.get("task_type") == "module_contract"
+        and row.get("capability_pack_id") == module_id and path in (row.get("owned_paths") or [])
+    ]
+    assigned = [row for row in tasks if row.get("task_id") == task.get("task_id")]
+    keys = ("task_id", "task_type", "initial_agent", "capability_pack_id", "depends_on")
+    if (
+        len(providers) == 1 and providers == owners and isinstance(task.get("depends_on"), list)
+        and providers[0] in task["depends_on"]
+        and task.get("initial_agent") == "ServiceAgent" and task.get("task_type") == "business_services"
+        and task.get("capability_pack_id") == module_id and task.get("task_id")
+        and len(assigned) == 1 and isinstance(current, dict)
+        and all(task.get(k) == current.get(k) == assigned[0].get(k) for k in keys)
+        and _context_get(context, "current_build_task_id") == task["task_id"]
+        and _context_get(context, "current_task_id", task["task_id"]) == task["task_id"]
+        and _context_get(context, "current_build_task_type", task["task_type"]) == task["task_type"]
+        and _context_get(context, "task_run_mode") is True and not _context_get(context, "bundle_repair_target")
+        and is_initial_app_build(plan, context)
+    ):
+        return _ServiceInputs(module, sources, str(identity.get("type") or ""), providers[0])
+    return _ServiceInputs(module, sources, "")
+
+
+def _build_file_contracts_body(
+    agent: Any, file_contracts: dict[str, Any], *, service: _ServiceInputs | None = None,
+) -> str:
     task_contracts = file_contracts.get("task_contracts")
     if not isinstance(task_contracts, dict):
         task_contracts = {}
@@ -236,7 +332,18 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
         "The approved app_build_plan incorporates the latest interview decisions. Preserve its entity fields, optionality, ownership, actions, page routes, and exclusions. Older design documents and category defaults must not override it. Dependency outputs implement that plan, not a new product scope; report contradictions instead of silently copying them.",
     ]
 
-    if agent_name in {"AppPlanAgent", "ConfigMiddlewareAgent"}:
+    foundation = _foundation_task(agent)
+    if agent_name == "AppSchemaAgent":
+        from factory_app.workflows.AppGenerator.tools.page_record_versions import versioned_actions
+
+        context = getattr(agent, "context_variables", None)
+        if context is not None:
+            guarded = versioned_actions(module_action_index_from_context(context))
+            lines.extend(_format_list_block(
+                "These actions require expected_updated_at from the reviewed row, frozen with its ID for the edit:",
+                sorted(f"{module}.{name}" for module, name in guarded),
+            ))
+    if agent_name in {"AppPlanAgent", "ConfigMiddlewareAgent"} and not foundation:
         context = getattr(agent, "context_variables", None)
         task = _context_get(context, "current_build_task", {}) or {}
         module_id = str(task.get("capability_pack_id") or "")
@@ -257,11 +364,18 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
                 reads,
             ))
             if agent_name == "ConfigMiddlewareAgent":
+                requests, records = _reviewed_module_inputs(
+                    surface_id, _context_get(context, "data_contract"), inventory[surface_id],
+                )
+                lines.extend(_format_list_block(
+                    "Only if a smoke fixture is needed, use source=record on the observer's target row "
+                    "(never a setup response). Exact bindings for this module:", records,
+                ))
                 lines.extend(_format_list_block(
                     f"Reviewed canonical write requests for {surface_id}. lifecycle.module_writes fixes each one "
                     "exactly: a module.yaml declaration of these writes uses these field names, types and required "
                     "list, nothing narrower or wider, and update/delete address the record by the id field named here:",
-                    _reviewed_write_requests(surface_id, _context_get(context, "data_contract")),
+                    requests,
                 ))
         if inventory:
             lines.append(
@@ -312,18 +426,26 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
                     lines.append(f"{path} belongs to business_services when an account data handler change is required. "
                                  "Leave inherited account export and deletion alone for a feature that does not change them.")
         experience = _context_get(context, "experience_spec", {}) or {}
-        pages = experience.get("pages") or []
+        approved = experience.get("pages") or []
+        pack_paths = pack_owned_output_paths(context) if approved else frozenset()
+        pages, template_routes = [], []
+        for page in approved:
+            if planned_page_path(page) in pack_paths:
+                template_routes.append(page["route"])
+            else:
+                pages.append(page)
+        if template_routes:
+            routes = ", ".join(template_routes)
+            lines.append(f"Keep {routes} in pages[]. Selected pack templates supply these routes. Exclude them from owned_paths.")
         if pages:
-            lines.append("Exact case-sensitive page paths from the approved ExperienceSpec; copy these into page_bundle owned_paths, preserving display names separately:")
+            lines.append("Exact case-sensitive app page paths for page_bundle owned_paths:")
             lines.extend(
                 f"- `{page['name']}` (`{page['route']}`) -> `{planned_page_path(page)}`"
                 for page in pages
             )
             write_routes = resolve_reviewed_page_writes(context)
             if write_routes:
-                pack_paths = pack_owned_output_paths(context)
-                own_routes = [page["route"] for page in pages if page["route"] in write_routes
-                              and planned_page_path(page) not in pack_paths]
+                own_routes = [page["route"] for page in pages if page["route"] in write_routes]
                 if own_routes:
                     lines.append(
                         "When scheduling " + ", ".join(own_routes) + ", give each route its own page_bundle "
@@ -344,7 +466,7 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
         for contract_name in _PLANNING_CONTRACT_ORDER:
             contract = task_contracts.get(contract_name)  # type: ignore[union-attr]
             if isinstance(contract, dict):
-                lines.append(_build_contract_block(contract_name, contract))
+                lines.append(_build_contract_block(contract_name, contract, planning=True))
         return "\n\n".join(lines)
 
     target_contract_names = _AGENT_DEFAULT_CONTRACTS.get(agent_name, [])
@@ -363,10 +485,25 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
     for contract_name in target_contract_names:
         contract = task_contracts.get(contract_name)  # type: ignore[union-attr]
         if isinstance(contract, dict):
+            scope = getattr(agent, "worker_scope", None)
+            if contract_name == "page_bundle" and scope is not None:
+                from factory_app.workflows.AppGenerator.tools.task_worker_scope import (
+                    inactive_page_outputs,
+                )
+
+                inactive = inactive_page_outputs(scope.response_model)
+                required = contract.get("required_outputs", [])
+                if scope.omitted_list == "pages":
+                    task = _context_get(agent.context_variables, "current_build_task", {})
+                    required = [p for p in required if p != "ui/pages/*.yaml"]
+                    required.extend(p for p in task["owned_paths"] if p.startswith("ui/"))
+                    inactive.add("ui/pages/custom/*.jsx")
+                optional = [p for p in contract.get("optional_outputs", []) if p not in required and p not in inactive]
+                contract = {**contract, "required_outputs": required, "optional_outputs": optional}
             lines.append("")
             lines.append(_build_contract_block(contract_name, contract))
 
-    if agent_name in {"ServiceAgent", "ConfigMiddlewareAgent"}:
+    if agent_name in {"ServiceAgent", "ConfigMiddlewareAgent"} and not foundation:
         context = getattr(agent, "context_variables", None)
         task = _context_get(context, "current_build_task", {}) or {}
         module = (_context_get(context, "module_contract", {}) or {}).get("module_yaml") or {}
@@ -391,21 +528,27 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
                 )
 
     if agent_name == "ServiceAgent":
-        if module_id:
-            import yaml
-
-            # Match task compilation: admitted dependencies override the base file inventory.
-            sources = dict(_context_get(context, "generated_files", {}) or {})
-            for dependency in (_context_get(context, "dependency_task_outputs", {}) or {}).values():
-                sources.update(extract_code_file_map_from_payload(dependency))
-            source = sources.get(f"modules/{module_id}/module.yaml")
-            if source is not None:
-                module = yaml.safe_load(source)
-            if module and (module.get("module") or {}).get("id") != module_id:
-                raise ValueError(f"Write ownership context does not belong to module {module_id!r}")
+        inputs = service or service_inputs_for_context(getattr(agent, "context_variables", None))
+        module, sources = inputs.module, inputs.sources
         baseline_files = detach(_context_get(context, "generated_files", {})) or {}
         revision_paths = scoped_service_revision_paths(context, baseline_files)
         owned_revision_paths = revision_paths.intersection(task.get("owned_paths") or ())
+        if module_id and module:
+            collections = [
+                row for owner, kind, row in iter_data_contract_collections(detach(_context_get(context, "data_contract")))
+                if owner == module_id and kind == "module"
+            ]
+            service_inputs = versioned_service_inputs(module.get("actions") or [], collections)
+            if disabled := disabled_update_helpers(collections):
+                lines.append(
+                    "Unavailable canonical update helpers: " + ", ".join(sorted(disabled)) + ". "
+                    "Custom mutations must allowlist their own editable fields. Keep server-derived writes separate."
+                )
+            lines.extend(_format_list_block(
+                "Backend params after runtime consumes expected_updated_at. Only these keys may reach each "
+                "handler and service. Preserve optionality. Never parse the wire precondition in backend code:",
+                [f"{name}: {', '.join(fields)}" for name, fields in service_inputs.items()],
+            ))
         if module_id and module and owned_revision_paths:
             lines.append(
                 "Scoped revision of an accepted module. Author the complete files for the owned paths below. "
@@ -418,6 +561,14 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
                 {path: baseline_files[path] for path in sorted(owned_revision_paths)}, indent=2,
             ))
         elif module_id and module:
+            plan = _context_get(context, "app_build_plan") or {}
+            if (
+                module_id in (plan.get("initial_workspace_handlers") or [])
+                and f"modules/{module_id}/backend/handler.py" not in sources
+            ):
+                lines.append(
+                    "Factory supplies the empty handler.py subclass. Emit handler.py only for custom workspace extensions."
+                )
             read_ownership = module_read_implementation_ownership(
                 module_id, module, app_build_plan=_context_get(context, "app_build_plan"),
                 data_contract=_context_get(context, "data_contract"),
@@ -473,9 +624,12 @@ def _build_file_contracts_body(agent: Any, file_contracts: dict[str, Any]) -> st
             + "\n".join(methods)
             + "\nfind_many returns a list, not a cursor; count returns an integer. "
             "Do not use find, count_documents, find_one_and_update, sort/limit/to_list cursor chains. "
-            "Use update_one then find_one with the SAME ownership-scoped query. "
-            "Prefer allocating a string ID before insert_one and returning the submitted document; "
+            "Pass only domain conditions as query, never app_id or persistence.scope_filter(...). "
+            "For one row per app use await collection.find_one({}). Preserve record and concurrency checks "
+            "on update_one; re-read by stable record key, not a pre-update state predicate. "
+            "insert_one stamps app_id and declared ownership on the stored row. Re-read for server fields; "
             "write-result types are provider-specific, not dictionaries. "
+            "aggregate takes a pipeline and returns a list; runtime prepends the scoped match. "
             "Persist every planned field, populate server-owned timestamps on create/update, "
             "and preserve optional fields and notes in request, storage, and response shapes."
         )
@@ -539,9 +693,11 @@ def _build_archetype_block(name: str, archetype: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _build_module_archetypes_body(agent: Any, module_archetypes: dict[str, Any]) -> str:
+def _build_module_archetypes_body(
+    agent: Any, module_archetypes: dict[str, Any], *, service: _ServiceInputs | None = None,
+) -> str:
     agent_name = getattr(agent, "name", "")
-    if agent_name not in {"ConfigMiddlewareAgent", "ServiceAgent"}:
+    if agent_name not in {"ConfigMiddlewareAgent", "ServiceAgent"} or _foundation_task(agent):
         return ""
 
     archetypes = module_archetypes.get("archetypes") if isinstance(module_archetypes.get("archetypes"), dict) else {}
@@ -554,6 +710,9 @@ def _build_module_archetypes_body(agent: Any, module_archetypes: dict[str, Any])
         return ""
 
     selected_type = _selected_module_archetype(agent)
+    inferred = agent_name == "ServiceAgent" and not selected_type
+    if inferred:
+        selected_type = (service or service_inputs_for_context(getattr(agent, "context_variables", None))).dependency_type
     lines = [
         "Module archetypes keep backend layering cookie-cutter across domains.",
         "They guide conventions only; never serialize archetype names into module.yaml or replace owned_paths.",
@@ -573,6 +732,11 @@ def _build_module_archetypes_body(agent: Any, module_archetypes: dict[str, Any])
                 "Available behavior patterns (map to canonical module types; do not serialize pattern names as module.type): "
                 + ", ".join(str(name) for name in behavior_patterns)
             )
+            if inferred:
+                # A module type alone cannot distinguish its optional specializations.
+                for name, pattern in behavior_patterns.items():
+                    if isinstance(pattern, dict) and pattern.get("canonical_module_type") in (None, selected_type):
+                        lines.append(_build_archetype_block(str(name), pattern))
         return "\n\n".join(lines)
 
     for name, archetype in archetypes.items():
@@ -596,11 +760,37 @@ def _build_module_archetypes_body(agent: Any, module_archetypes: dict[str, Any])
     return "\n\n".join(lines)
 
 
+def _app_only_design(context: Any) -> bool:
+    """Omit advisory workflow examples only on an unambiguous first app plan."""
+    if not callable(getattr(context, "get", None)) or context.get("app_build_plan") or not is_initial_app_build({}, context):
+        return False
+    if workflow_integration_source_pin(context) or any(context.get(key) for key in (
+        "workflow_registry", "workflow_registry_source_artifact_version_id", "workflow_bundle_artifact_version_id",
+        "workflow_integration_metadata", "generated_workflow_integrations", "retained_workflow_page_bindings",
+        "generated_workflow_name", "generated_workflow_capability_id", "generated_workflow_trigger_events",
+        "generated_workflow_startup_mode",
+    )):
+        return False
+    concept = _context_get(context, "concept_blueprint") or {}
+    design = _context_get(context, "design_surface_map")
+    if not isinstance(concept, dict) or concept.get("agentic_capabilities") or not isinstance(design, dict):
+        return False
+    surfaces = design.get("surfaces")
+    return isinstance(surfaces, list) and bool(surfaces) and all(
+        isinstance(surface, dict) and surface.get("surface_id") and surface.get("surface_kind") in ("module", "ui_only")
+        and not surface.get("workflow_triggers") and not surface.get("page_input")
+        for surface in surfaces
+    )
+
+
 def _build_workflow_archetypes_body(agent: Any, workflow_archetypes: dict[str, Any]) -> str:
     """Render workflow archetype guidance for injection into AppPlanAgent."""
     agent_name = getattr(agent, "name", "")
     if agent_name != "AppPlanAgent":
         return ""
+
+    if _app_only_design(getattr(agent, "context_variables", None)):
+        return "The approved design has no workflow surfaces. Preserve app interactions without adding workflows."
 
     archetypes = workflow_archetypes.get("archetypes")
     if not isinstance(archetypes, dict) or not archetypes:
@@ -661,15 +851,16 @@ def inject_cookie_cutter_contracts_context(agent: Any, messages: list[dict[str, 
         return
 
     try:
+        service = service_inputs_for_context(getattr(agent, "context_variables", None)) if agent_name == "ServiceAgent" else None
         file_contracts = _load_yaml(_FILE_CONTRACTS_PATH)
         if file_contracts:
-            file_contracts_body = _build_file_contracts_body(agent, file_contracts)
+            file_contracts_body = _build_file_contracts_body(agent, file_contracts, service=service)
             if file_contracts_body:
                 update_agent_section(agent, _FILE_CONTRACTS_HEADER, file_contracts_body)
 
         module_archetypes = _load_yaml(_MODULE_ARCHETYPES_PATH)
         if module_archetypes:
-            module_archetypes_body = _build_module_archetypes_body(agent, module_archetypes)
+            module_archetypes_body = _build_module_archetypes_body(agent, module_archetypes, service=service)
             if module_archetypes_body:
                 update_agent_section(agent, _MODULE_ARCHETYPES_HEADER, module_archetypes_body)
 

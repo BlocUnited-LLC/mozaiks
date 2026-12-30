@@ -469,6 +469,14 @@ def test_admin_registry_output_renders_typed_pages(appgenerator_models):
     registry = yaml.safe_load(files["admin/admin_registry.yaml"])
     assert registry["pages"] == [{**page, "show_in_navigation": True}]
 
+    operator = dict(page, scope="workspace", show_in_navigation=False, surfaces=["studio"])
+    files = _save_typed_output(appgenerator_models["AdminRegistryOutput"], admin_registry={
+        "schema_version": "mozaiks.admin.registry.v1", "pages": [operator],
+    })
+    assert yaml.safe_load(files["admin/admin_registry.yaml"])["pages"] == [operator]
+    with pytest.raises(ValidationError, match="surfaces"):
+        appgenerator_models["AdminRegistryPage"].model_validate(dict(operator, surfaces=["invalid"]))
+
 
 def test_factory_provider_schema_rejects_a_reaction_filter_expression(appgenerator_models):
     reaction = appgenerator_models["ModuleReaction"]

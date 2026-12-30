@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { build, transform } from 'esbuild';
 import { chromium, expect } from '@playwright/test';
+import { reactAlias } from './artifactPreviewFixture.js';
 import { submitToolCallResponse } from '../../chat-ui/src/adapters/uiToolResponse.js';
 import { applyChatProgressEvent, emptyChatStatusProgress } from '../../chat-ui/src/pages/chatStatusProgress.js';
 
@@ -73,6 +74,11 @@ test('previous socket metadata cannot revert a synchronously adopted review succ
   });
   handler.onMessage({type:'chat_meta',chat_id:'previous-review'});
   assert.equal(seen.length,0,'The old socket is still wsRef.current until React effect cleanup');
+  const nextStep = {type:'chat.context_switched',data:{from_chat_id:'next-review',to_chat_id:'step-3', workflow_name:'Build'}};
+  handler.onMessage({...nextStep,data:{...nextStep.data,from_chat_id:'previous-review'}});
+  assert.equal(seen.length,0,'An old switch cannot rewind the next chat');
+  handler.onMessage(nextStep);
+  assert.equal(seen.pop(),nextStep,'A second automatic transition can arrive before socket replacement');
   connection.chatId='next-review';
   handler.onMessage({type:'chat_meta',chat_id:'next-review'});
   assert.equal(seen.length,1);
@@ -111,30 +117,57 @@ test('chat metadata restores pending transitions from enveloped and flat websock
   }
 });
 
-test('ChatPage caches pending canvas reviews for rereading and excludes inline tools', async () => {
+async function loadServerReviewFixture() {
   const root = path.resolve(shell,'../chat-ui/src');
   const start = chatPage.indexOf('  const cacheServerLastArtifact =');
   const callback = chatPage.slice(start,chatPage.indexOf('  const handleMissingBackendArtifact =',start));
+  const liveStart = chatPage.indexOf('const artifactMsg = {',chatPage.indexOf("'artifact_payload_prepared'"));
+  const live = chatPage.slice(liveStart,chatPage.indexOf('artifactCacheValidRef.current = true;',liveStart));
   const fixture = await build({stdin:{resolveDir:shell,contents:`
     import {projectSavedArtifact} from ${JSON.stringify(path.join(root,'components/chat/inlineSurfaces.js'))};
     import {isCanvasDisplay} from ${JSON.stringify(path.join(root,'state/uiSurfaceReducer.js'))};
-    export function restore(snapshot) {
-      let stored, messages=[], writes=0;
+    import {scheduleArtifactRestore} from ${JSON.stringify(path.join(root,'session/artifactRestore.js'))};
+    export function restore(snapshot, {prior=[], race, send} = {}) {
+      let stored, messages=prior, writes=0;
       const currentChatId='chat-a', currentWorkflowName='Review';
+      const currentChatIdRef={current:currentChatId}, currentArtifactMessagesRef={current:prior};
+      const currentAppId='sample', currentUserId='owner', api={}, getAccessToken=()=>null;
+      const calls=[], submitToolCallResponse=send || ((id,answer)=>calls.push({id,answer}));
       const useCallback=value=>value;
       const getStoredArtifactPanelOpen=()=>false,readStoredCurrentArtifact=()=>null,readStoredLastArtifact=()=>null;
       const writeStoredLastArtifact=(chat,record)=>{ stored={chat,record};writes++; };
       const writeStoredCurrentArtifact=()=>{};
-      const setCurrentArtifactMessages=update=>{messages=update(messages);};
-      const reviewContinuationRef={current:null},artifactCacheValidRef={},lastArtifactEventRef={},
+      const setCurrentArtifactMessages=update=>{
+        messages=typeof update==='function'?update(messages):update;
+        currentArtifactMessagesRef.current=messages;
+      };
+      const artifactRevisionRef={current:0},reviewContinuationRef={current:null},artifactCacheValidRef={},lastArtifactEventRef={},
         artifactAutoClearRef={},artifactRestoredOnceRef={};
       const setLayoutMode=()=>{},setIsSidePanelOpen=()=>{};
       ${callback}
-      const restored=cacheServerLastArtifact(snapshot);
-      return {restored,messages,stored,writes};
+      if (race) {
+        let flush;
+        scheduleArtifactRestore(artifactRevisionRef,()=>{messages=[];},fn=>{flush=fn;});
+        const {tool_call_id:toolCallId,tool_name:toolName,component_type:componentType,payload:artifactPayload}=snapshot;
+        const displayMode='artifact',workflow_name='Review',resolvedAgentName='AgentGenerator';
+        const onResponse=()=>true,update={response_available:true};
+        ${live}
+        if (race==='denial') cacheServerLastArtifact({...snapshot,response_available:false});
+        flush();
+        return messages[0]?.toolCall;
+      }
+      const refresh=record=>cacheServerLastArtifact(record,{workflowName:currentWorkflowName});
+      const restored=refresh(snapshot);
+      return {restored,messages,stored,writes,calls,currentChatIdRef,refresh};
     }
   `},bundle:true,write:false,format:'esm',platform:'node'});
   const {restore} = await import('data:text/javascript;base64,'+Buffer.from(fixture.outputFiles[0].text).toString('base64'));
+  return restore;
+}
+
+const restore = await loadServerReviewFixture();
+
+test('ChatPage only binds a decision to the active server review in this chat', () => {
   const saved = {tool_name:'show_review',component_type:'DecisionSheet',tool_call_id:'decision-1',response_available:true,
     payload:{artifact_id:'sheet-original',interaction_type:'ui_tool',choices:['Retry','Continue']}};
   for (const display of ['artifact','view','fullscreen']) {
@@ -142,8 +175,40 @@ test('ChatPage caches pending canvas reviews for rereading and excludes inline t
     assert.equal(result.restored,true);
     assert.equal(result.stored.chat,'chat-a');
     assert.deepEqual(result.stored.record.payload,saved.payload);
-    assert.deepEqual(result.messages[0].toolCall,{...saved,display,workflow_name:'Review',onResponse:null,restored:true});
+    const {onResponse,...tool} = result.messages[0].toolCall;
+    assert.deepEqual(tool,{...saved,display,workflow_name:'Review',restored:true});
+    assert.deepEqual(result.calls,[]);
+    onResponse({action:'confirm'});
+    assert.deepEqual(result.calls,[{id:'decision-1',answer:{action:'confirm'}}]);
+    result.currentChatIdRef.current = 'other-chat';
+    assert.throws(() => onResponse({action:'confirm'}), /not active/);
+    result.currentChatIdRef.current = 'chat-a';
+    result.refresh({...saved,display,response_available:false});
+    assert.throws(() => onResponse({action:'confirm'}), /not active/);
+    result.refresh({...saved,display,tool_call_id:'replacement'});
+    assert.throws(() => onResponse({action:'confirm'}), /not active/);
+    assert.equal(result.calls.length,1);
   }
+  for (const patch of [{chat_id:'another'}, {app_id:'another'}, {user_id:'another'}]) {
+    assert.equal(restore({...saved,...patch}).writes,0);
+  }
+  for (const patch of [{response_available:false},{response_available:undefined},{tool_call_id:null},{workflow_name:'Prior'}]) {
+    const inactive = restore({...saved,...patch}).messages[0].toolCall;
+    assert.equal(inactive.response_available,false);
+    assert.equal(inactive.onResponse,null);
+  }
+  const live = {toolCall:{...saved,tool_call_id:'newer',payload:{title:'Latest live edit'}}};
+  const late = restore(saved,{prior:[live]});
+  assert.deepEqual(late.messages,[live]);
+  assert.equal(late.writes,0);
+  const revoked = restore({...saved,tool_call_id:'newer',response_available:false},{prior:[live]});
+  assert.equal(revoked.messages[0].toolCall.response_available,false);
+  assert.deepEqual(revoked.messages[0].toolCall.payload,live.toolCall.payload);
+  const plan = {...saved,display:'artifact',component_type:'WorkflowPlanReview'};
+  const liveCall = restore(plan,{race:'approval'});
+  assert.equal(liveCall.response_available,true);
+  assert.equal(liveCall.onResponse(),true);
+  assert.equal(restore(plan,{race:'denial'}).response_available,false);
   const inline = restore({...saved,display:'inline'});
   assert.equal(inline.restored,false);
   assert.equal(inline.writes,0);
@@ -734,27 +799,66 @@ for (const eventType of ['tool_call', 'ui.render']) {
   }
 }
 
+test('delayed approval failure is confined to the submitting chat, event and review', async () => {
+  const start = chatPage.indexOf('  const handleAgentAction = async');
+  const end = chatPage.indexOf('  const handleAppClick =', start);
+  assert.ok(start > 0 && end > start);
+  const action = {type: 'tool_call_response', tool_call_id: 'event-a', response: {action: 'approve'},
+    payload: {component_type: 'ApprovalCard', display: 'inline', review_id: 'review-a'}};
+  for (const step of ['same chat', 'switched chat', 'switched mode', 'switched before render']) {
+    const currentChatIdRef = {current: 'a'}, conversationModeRef = {current: 'workflow'};
+    const patches = [], updates = [], broadcasts = [];
+    let reject;
+    const handle = vm.runInNewContext(chatPage.slice(start, end) + '\nhandleAgentAction;', {
+      currentChatIdRef, conversationModeRef, activeGeneralChatIdRef: {current: 'other'},
+      api: {}, getAccessToken: () => null,
+      submitToolCallResponse: () => new Promise((_, fail) => { reject = fail; }),
+      setMessagesWithLogging: update => updates.push(update),
+      dynamicUIHandler: {notifyUIUpdate: value => broadcasts.push(value)},
+      patchToolCallMessage: (message, id, patch) => { patches.push([message.id, id, patch.error]); return message; },
+    });
+    const pending = handle(action);
+    if (step === 'switched chat') currentChatIdRef.current = 'b';
+    if (step === 'switched mode') conversationModeRef.current = 'ask';
+    reject(new Error('Unconfirmed'));
+    assert.equal(await pending, false);
+    if (step === 'switched before render') currentChatIdRef.current = 'b';
+    const tool = {tool_call_id: 'event-a', payload: action.payload};
+    const messages = [
+      {id: 1, toolCall: tool},
+      {id: 2, toolCall: {...tool, payload: {...action.payload, review_id: 'review-b'}}},
+      {id: 3, toolCall: {...tool, tool_call_id: 'event-b'}},
+      {id: 4, toolCall: tool, tool_call_completed: true},
+      {id: 5, toolCall: {...tool, response_available: false}},
+    ];
+    for (const update of updates) assert.equal(update(messages).length, messages.length);
+    assert.deepEqual(broadcasts, []);
+    assert.deepEqual(patches, step === 'same chat' ? [[1, 'event-a', 'Unconfirmed']] : [], step);
+  }
+});
+
 for (const outcome of ['accepted', 'rejected', 'missing event']) {
   test(`reopened artifact panel requires acknowledgement (${outcome})`, async () => {
-    const start = chatPage.indexOf('artifactMsg.toolCall.onResponse =');
-    const callback = chatPage.slice(start, chatPage.indexOf('};', start) + 2);
-    const artifactMsg = { toolCall: { tool_call_id: outcome === 'missing event' ? null : 'cached-event' } };
     let requests = 0;
-    vm.runInNewContext(callback, {
-      artifactMsg, console: { warn() {} }, getAccessToken: () => 'current-test-token',
-      api: { getHttpBaseUrl: () => '' },
-      submitToolCallResponse: (id, data, options) => submitToolCallResponse(id, data, {
-        ...options, fetchImpl: async () => {
-          requests += 1;
-          return Response.json({ status: outcome === 'accepted' ? 'success' : 'rejected' });
-        },
-      }),
-    });
-    const submitted = artifactMsg.toolCall.onResponse({ action: 'continue' });
+    const review = {tool_name:'review', tool_call_id:outcome === 'missing event' ? null : 'active-event',
+      display:'artifact',response_available:true,payload:{interaction_type:'ui_tool'}};
+    const {messages} = restore(review, {send:(id, data, options) => submitToolCallResponse(id, data, {
+      ...options, fetchImpl: async () => {
+        requests += 1;
+        return Response.json({ status: outcome === 'accepted' ? 'success' : 'rejected' });
+      },
+    })});
+    const {onResponse} = messages[0].toolCall;
+    if (outcome === 'missing event') {
+      assert.equal(onResponse, null);
+      assert.equal(requests, 0);
+      return;
+    }
+    const submitted = onResponse({ action: 'continue' });
     assert.ok(submitted instanceof Promise);
     if (outcome === 'accepted') assert.equal(await submitted, true);
     else await assert.rejects(submitted, /no longer active|not confirm/);
-    assert.equal(requests, outcome === 'missing event' ? 0 : 1);
+    assert.equal(requests, 1);
   });
 }
 
@@ -829,6 +933,224 @@ for (const content of ['', 'Review the updated design.']) {
     }
   });
 }
+
+test('only a matching live socket can restore a pending inline review from a replay boundary', async () => {
+  const source = await fs.readFile(path.resolve(shell, '../chat-ui/src/components/chat/inlineSurfaces.js'), 'utf8');
+  const restoreInlineReviews = vm.runInNewContext(source.replace(/^import .*;$/gm, '')
+    .replaceAll('export function ', 'function ') + '\nrestoreInlineReviews;');
+  const start = chatPage.indexOf('          onMessage: (data) => {', chatPage.indexOf('connection = api.createWebSocketConnection('));
+  const callback = chatPage.slice(start, chatPage.indexOf('          onError:', start));
+  const connection = {chatId:'original'};
+  const wsRef = {current:connection};
+  const currentChatIdRef = {current:connection.chatId};
+  const reviewOwnerRef = {current:{app_id:'app',user_id:'owner'}};
+  const currentWorkflowNameRef = {current:'DesignDocs'};
+  const conversationModeRef = {current:'workflow'};
+  const pending = [], received = [];
+  const {onMessage} = vm.runInNewContext('({' + callback + '})', {
+    connection, wsRef, currentChatIdRef, currentWorkflowNameRef, reviewOwnerRef, conversationModeRef,
+    currentAppId:'app', currentUserId:'owner', workflowName:'DesignDocs', restoreInlineReviews,
+    handleIncomingRef:{current:event=>received.push(event)}, setMessagesWithLogging:fn=>pending.push(fn),
+  });
+  const tool = {...reviewMessage('old').toolCall, awaiting_response:true, response_available:false,
+    tool_call_status:'pending', tool_call_completed:false};
+  const entry = value => ({role:'assistant', metadata:{tool_call:value}});
+  const boundary = (...events) => ({type:'chat.resume_boundary',data:{chat_id:'original',ag2_resume:{events}}});
+  const frame = boundary(entry(tool),entry(tool));
+  let rows = [];
+  const flush = () => { while (pending.length) rows = pending.shift()(rows); };
+  const send = packet => { onMessage(packet); flush(); };
+  send({...frame,type:'chat.text'});
+  send({...frame,chat_id:'other'});
+  send(boundary({content:JSON.stringify(entry(tool))}, {...entry(tool),role:'user'},
+    ...[{app_id:'other'}, {user_id:'other'}, {chat_id:'other'}, {workflow_name:'other'},
+      {tool_call_id:''}, {display:'artifact'}, {awaiting_response:false}, {tool_call_status:'cancelled'},
+      {payload:{interaction_type:'ui_surface'}}].map(value=>entry({...tool,...value}))));
+  onMessage(frame);
+  wsRef.current = {chatId:'original'};
+  flush();
+  send(frame);
+  wsRef.current = connection;
+  for (const [ref, stale] of [[currentChatIdRef,'other'],[currentWorkflowNameRef,'other'],
+    [reviewOwnerRef,{app_id:'app',user_id:'other'}],[conversationModeRef,'ask']]) {
+    const active = ref.current;
+    onMessage(frame);
+    ref.current = stale;
+    flush();
+    ref.current = active;
+  }
+  assert.equal(rows.length,0);
+  conversationModeRef.current = 'ask';
+  send(boundary(entry({...tool, user_id:'other'}), entry({...tool, display:'artifact'})));
+  assert.equal(connection.askReviews, null);
+  send(frame);
+  send(frame);
+  send(boundary());
+  assert.deepEqual([...connection.askReviews.ids.keys()], ['old']);
+  assert.equal(connection.askReviews.ids.get('old').reviewId, 'old');
+  assert.equal(connection.askReviews.ids.get('old').available, false);
+  assert.equal(rows.length,0);
+  send(boundary(entry({...tool,tool_call_completed:true,tool_call_status:'responded'})));
+  send(frame);
+  assert.equal(connection.askReviews.ids.get('old').completed, true);
+  send({type:'chat.resume_boundary',data:{chat_id:'original',ag2_resume:{start_index:0,events:[]}}});
+  assert.equal(connection.askReviews, null);
+  connection.awaitingAskReplay = true;
+  const ack = {type:'chat.context_switched',data:{from_chat_id:'original',to_chat_id:'original',
+    app_id:'app',workflow_name:'DesignDocs'}};
+  received.length = 0;
+  send({...ack,data:{...ack.data,app_id:'other'}});
+  assert.equal(received.length,0);
+  assert.equal(conversationModeRef.current,'ask');
+  onMessage(ack);
+  assert.equal(received[0],ack);
+  send(frame);
+  assert.equal(connection.awaitingAskReplay,false);
+  send(frame);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].toolCall.response_available,false);
+  assert.equal(rows[0].toolCall.tool_call_id,'old');
+  const fresh = {...tool,...reviewMessage('fresh').toolCall,response_available:true};
+  send(boundary(entry(fresh)));
+  assert.equal(rows.length,2);
+  assert.equal(rows[1].toolCall.response_available,true);
+  const live = rows[1];
+  live.toolCall.onResponse = () => {};
+  send(boundary(entry(fresh)));
+  assert.equal(rows[1],live);
+  send(boundary(entry({...fresh,response_available:undefined})));
+  assert.equal(rows[1].toolCall.response_available,false);
+  assert.equal(rows[1].toolCall.onResponse,null);
+  send(boundary(entry({...tool,tool_call_completed:true,tool_call_status:'responded'})));
+  send(boundary(entry({...tool,response_available:true})));
+  assert.equal(rows.length,2);
+  assert.equal(rows[0].tool_call_completed,true);
+  assert.equal(transcript.mergeWorkflowTranscriptMessages(rows,[reviewMessage('old')])[0].tool_call_completed,true);
+});
+
+test('a chat-only snapshot cannot restore actionable inline approvals', async () => {
+  const source = await fs.readFile(path.resolve(shell, '../chat-ui/src/session/chatSessionStorage.js'), 'utf8');
+  const read = vm.runInNewContext(source.slice(source.indexOf('export const readStoredWorkflowTranscriptSnapshot'),
+    source.indexOf('export const writeStoredWorkflowTranscriptSnapshot')).replace('export ', '') +
+    '\nreadStoredWorkflowTranscriptSnapshot;', {
+      readJsonValue:()=>({messages:[reviewMessage('pending'),reviewMessage('done','',true),{content:'other'}]}),
+      getWorkflowTranscriptSnapshotKey:id=>id, logChatPersistence:()=>{}, summarizeWorkflowTranscriptSnapshot:()=>{},
+    });
+  const {messages} = read('chat');
+  assert.equal(messages.length,2);
+  assert.equal(messages[0].toolCall.tool_call_id,'done');
+  assert.equal(messages[1].content,'other');
+});
+
+test('Ask requests one server replay for an inline review missing from the selected chat cache', async () => {
+  const storage = await fs.readFile(path.resolve(shell, '../chat-ui/src/session/chatSessionStorage.js'), 'utf8');
+  const controller = await fs.readFile(path.resolve(shell, '../chat-ui/src/hooks/useConversationModeController.js'), 'utf8');
+  const source = storage.slice(storage.indexOf('export const readStoredWorkflowTranscriptSnapshot'),
+    storage.indexOf('export const writeStoredWorkflowTranscriptSnapshot')).replace('export ', '')
+    + controller.slice(controller.indexOf('const scoreWorkflowTranscriptMessages ='), controller.indexOf('const filterArtifactPanelMessages ='))
+    + controller.slice(controller.indexOf('  const resumeWorkflowSession ='), controller.indexOf('  const handleSelectWorkflowSession ='));
+  const empty = () => {};
+  const row = reviewMessage('pending');
+  const text = {content:'prior turn'};
+  const socketHint = status => ({app_id:'app', user_id:'owner', chat_id:'chat', workflow_name:'DesignDocs',
+    ids:new Map([['pending', {reviewId:'pending',available:true,...status}]])});
+  const hint = socketHint({});
+  const inactive = {...row,toolCall:{...row.toolCall,response_available:false}};
+  for (const [name, memory, saved, replay, current = 'chat', sent = true, askReviews] of [
+    ['no snapshot', [], null, true, 'chat', true, hint],
+    ['no hint', [], null, false],
+    ['failed switch', [], null, true, 'chat', false, hint],
+    ['same live review', [row], null, false, 'chat', true, hint],
+    ['different review', [row], null, true, 'chat', true, socketHint({reviewId:'revised'})],
+    ['revoked', [row], null, true, 'chat', true, socketHint({available:false})],
+    ['no longer pending', [row], null, true, 'chat', true, socketHint({completed:true})],
+    ['completed without cache', [], null, false, 'chat', true, socketHint({completed:true})],
+    ['inactive now live', [inactive], null, true, 'chat', true, hint],
+    ['same inactive', [inactive], null, false, 'chat', true, socketHint({available:false})],
+    ...['app_id','user_id','chat_id','workflow_name'].map(key =>
+      ['other ' + key, [], null, false, 'chat', true, {...hint,[key]:'other'}]),
+    ['cold', [], {}, true],
+    ['only text', [text], {}, true],
+    ['other event', [reviewMessage('previous')], {}, true],
+    ['other chat in memory', [row], {}, true, 'elsewhere'],
+    ['warm', [row], {}, false],
+    ['unrelated snapshot', [], {chatId:'elsewhere'}, false],
+    ['wrong workflow', [], {workflowName:'other'}, false],
+    ['completed', [], {messages:[reviewMessage('pending','',true)]}, false],
+    ['disconnected', [], {}, true, 'chat', false],
+  ]) {
+    const policy = {current:{suppressHistoryReplay:true}}, handled = {current:null};
+    const pending = {current:false}, switches = [], visible = [];
+    const currentChatIdRef = {current};
+    const connection = {chatId:current,askReviews};
+    const resume = vm.runInNewContext(source + '\nresumeWorkflowSession;', {
+      wsRef:{current:connection}, currentAppId:'app', currentUserId:'owner',
+      readJsonValue:()=>saved === null ? null : ({chatId:'chat',workflowName:'DesignDocs',messages:[row,text],...saved}),
+      getWorkflowTranscriptSnapshotKey:id=>id, logChatPersistence:empty, summarizeWorkflowTranscriptSnapshot:empty,
+      summarizeWorkflowMessages:rows=>({total:rows.length,uiMessageCount:rows.filter(m=>m.toolCall).length}),
+      useCallback:fn=>fn, currentChatIdRef, currentWorkflowName:'DesignDocs', currentWorkflowNameRef:{current:'DesignDocs'},
+      workflowMessagesSharedRef:{current:memory}, workflowMessagesCacheRef:{current:[]},
+      generalMessagesCacheRef:{current:[]}, messagesRef:{current:[]}, workflowReplayPendingRef:pending,
+      workflowConnectReplayPolicyRef:policy, queryResumeHandledRef:handled, artifactRevisionRef:{current:0},
+      sanitizeVisibleWorkflowMessages:rows=>rows, setMessagesWithLogging:rows=>visible.push(...rows),
+      sendWsMessage:event=>{switches.push(event);return sent;}, setCurrentChatId:id=>{currentChatIdRef.current=id;},
+      rememberWorkflowChat:empty, setActiveChatId:empty, setCurrentWorkflowName:empty, setActiveWorkflowName:empty,
+      setConversationMode:empty, restoreStoredArtifactForChat:null, hydrateServerArtifactForChat:null,
+    });
+    assert.equal(resume('chat','DesignDocs',{replayOnSwitch:false}),sent,name);
+    assert.equal(switches.length,1,name);
+    assert.equal(switches[0].chat_id,'chat',name);
+    assert.equal(switches[0].replay_on_switch,replay,name);
+    assert.equal(Boolean(policy.current?.suppressHistoryReplay),!replay,name);
+    assert.equal(handled.current,sent ? 'chat:DesignDocs' : null,name);
+    assert.equal(pending.current,sent && replay,name);
+    if (askReviews) {
+      assert.equal(connection.askReviews, sent ? null : askReviews, name);
+      assert.equal(Boolean(connection.awaitingAskReplay), sent && replay, name);
+    }
+    if (name === 'same inactive') assert.equal(visible[0], inactive);
+    if (replay) assert.equal(visible.length, 0, name);
+    if (name === 'warm' || name === 'same live review') assert.equal(visible[0],row);
+    else assert.ok(!visible.includes(row),name);
+  }
+});
+
+test('Ask stays open when a revoked review cannot be revalidated on either return path', async () => {
+  const source = await fs.readFile(path.resolve(shell, '../chat-ui/src/hooks/useConversationModeController.js'), 'utf8');
+  const empty = () => {};
+  const controller = vm.runInNewContext(source.slice(source.indexOf('const scoreWorkflowTranscriptMessages ='))
+    .replace('export function ', 'function ') + '\nuseConversationModeController;', {
+    useCallback:fn=>fn, logChatPersistence:empty, summarizeWorkflowMessages:rows=>({total:rows.length,uiMessageCount:0}),
+    readStoredWorkflowTranscriptSnapshot:()=>null, getStoredWorkflowChatId:()=>null, getStoredActiveChatId:()=>null,
+    getStoredActiveWorkflowName:()=>null, setStoredActiveChatId:empty, setStoredActiveWorkflowName:empty,
+    buildWorkflowResolutionCandidates:()=>['DesignDocs'], resolveWorkflowForChat:async()=>({workflowName:'DesignDocs'}),
+    summarizeWorkflowTranscriptSnapshot:empty,summarizeArtifactWorkspaceSnapshot:empty,
+    readStoredArtifactWorkspaceSnapshot:()=>null, URLSearchParams, setTimeout:empty,
+  });
+  for (const routed of [true,false]) {
+    const modes = [], visible = [], requests = [];
+    const row = reviewMessage('revoked');
+    const askReviews = {app_id:'app',user_id:'owner',chat_id:'chat',workflow_name:'DesignDocs',
+      ids:new Map([['revoked',{reviewId:'revoked',available:false}]])};
+    const {handleConversationModeChange} = controller({
+      currentAppId:'app',currentUserId:'owner',currentChatId:'chat',currentChatIdRef:{current:'chat'},
+      currentWorkflowName:'DesignDocs',activeWorkflowName:'DesignDocs',currentWorkflowNameRef:{current:'DesignDocs'},
+      resolveKnownWorkflowName:x=>x,workflowConfigLoaded:true,workflowConfig:{resolveKnownWorkflowName:x=>x}, applySessionRouterState:empty,
+      api:{get:async()=>routed ? {session_state:{current_chat_id:'chat',current_workflow_id:'DesignDocs'}} : {}},
+      refreshWorkflowSessions:empty,artifactWorkspaceSnapshotRef:{current:null},surfaceStateRef:{current:null},
+      modeChangeInProgressRef:{current:false},setModeChangePending:empty,conversationMode:'ask',
+      workflowMessagesSharedRef:{current:[row]},workflowMessagesCacheRef:{current:[row]},workflowMessages:[row],
+      messagesRef:{current:[]},generalMessagesCacheRef:{current:[]},sanitizeVisibleWorkflowMessages:rows=>rows,
+      workflowConnectReplayPolicyRef:{current:null},workflowReplayPendingRef:{current:false},
+      wsRef:{current:{chatId:'chat',askReviews}}, sendWsMessage:event=>{requests.push(event); return false;},
+      rememberWorkflowChatSession:empty,setActiveChatId:empty,setCurrentChatId:empty,setActiveWorkflowName:empty,
+      setCurrentWorkflowName:empty,setConversationMode:mode=>modes.push(mode),setMessagesWithLogging:x=>visible.push(x),
+    });
+    await handleConversationModeChange('workflow');
+    assert.deepEqual(requests.map(r=>[r.chat_id,r.replay_on_switch]), [['chat',true]]);
+    assert.deepEqual([modes, visible],[[],[]]);
+  }
+});
 
 test('same-event transcript replay still updates one card and preserves its message identity', () => {
   const initial = reviewMessage('same');
@@ -965,4 +1287,123 @@ test('Request changes keeps the revised inline approval actionable without reloa
     if (width === 390) assert.equal(requests.at(-1).response_data.rationale,'Keep reader access private.');
   }
   assert.deepEqual(errors,[]);
+});
+
+test('WorkflowPlanReview revalidates the same chat on Ask return without replay', async t => {
+  const source = chatPage.replaceAll('\r\n','\n');
+  function callback(name) {
+    const start = source.indexOf('  const '+name+' = useCallback(');
+    const end = source.indexOf('\n\n', source.indexOf('\n  }, [', start));
+    assert.ok(start >= 0 && end > start);
+    return source.slice(start,end);
+  }
+  const ui = path.resolve(shell,'../chat-ui/src');
+  const entry = await build({
+    stdin:{loader:'jsx',resolveDir:shell,contents:`
+      import React, {useCallback,useRef,useState} from 'react';
+      import {createRoot} from 'react-dom/client';
+      import {useConversationModeController} from '../chat-ui/src/hooks/useConversationModeController.js';
+      import {projectSavedArtifact} from '../chat-ui/src/components/chat/inlineSurfaces.js';
+      import {isCanvasDisplay} from '../chat-ui/src/state/uiSurfaceReducer.js';
+      import {WorkflowToolSurface} from '../chat-ui/src/core/ui/UIToolRenderer.jsx';
+      import WorkflowPlanReview from '../factory_app/workflows/AgentGenerator/ui/WorkflowPlanReview.jsx';
+      const currentChatId='plan-chat', currentWorkflowName='AgentGenerator', currentAppId='factory', currentUserId='owner';
+      const snapshot={tool_name:'show_workflow_plan',component_type:'WorkflowPlanReview',tool_call_id:'plan-1',
+        workflow_name:currentWorkflowName,display:'artifact',response_available:true,
+        payload:{review_id:'review-1',title:'Approve workflow',interaction_type:'ui_tool',awaiting_response:true}};
+      const empty=()=>{}, identity=x=>x;
+      window.sent=[];window.switches=[];window.reads=0;
+      const submitToolCallResponse=async (id,response)=>{window.sent.push({id,response});return true;};
+      const api={get:async()=>{window.reads++;return new Promise(resolve=>{
+        window.reply=available=>resolve({exists:true,last_artifact:{...snapshot,response_available:available}});
+      })}};
+      const getAccessToken=empty, getStoredArtifactPanelOpen=()=>true, readStoredCurrentArtifact=()=>snapshot,
+        readStoredLastArtifact=empty, writeStoredLastArtifact=empty, writeStoredCurrentArtifact=empty,
+        setLayoutMode=empty, setIsSidePanelOpen=empty, dispatchSurfaceEvent=empty, resolveKnownWorkflowName=identity,
+        setBoundChatModels=empty,observeSessionMeta=empty,isFailedWorkflowSession=()=>false,setChatExists=empty,
+        logChatPersistence=empty;
+      function App(){
+        const [conversationMode,setConversationMode]=useState('workflow');
+        const [currentArtifactMessages,setCurrentArtifactMessages]=useState([{toolCall:{...snapshot,
+          onResponse:r=>submitToolCallResponse(snapshot.tool_call_id,r)}}]);
+        const currentArtifactMessagesRef=useRef(currentArtifactMessages);
+        currentArtifactMessagesRef.current=currentArtifactMessages;
+        const currentChatIdRef=useRef(currentChatId),artifactRevisionRef=useRef(1),reviewContinuationRef=useRef(null),
+          artifactCacheValidRef=useRef(true),lastArtifactEventRef=useRef('plan-1'),artifactAutoClearRef=useRef(false),
+          artifactRestoredOnceRef=useRef(true),chatMetaHydrationInFlightRef=useRef(new Map()),
+          chatMetaHydrationMissedAtRef=useRef(new Map()),chatMetaHydratedRef=useRef(new Set([
+            JSON.stringify([currentAppId,currentUserId,currentWorkflowName,currentChatId])]));
+        ${callback('restoreStoredArtifactForChat')}
+        ${callback('cacheServerLastArtifact')}
+        ${callback('hydrateServerArtifactForChat')}
+        window.receive=available=>cacheServerLastArtifact({...snapshot,response_available:available});
+        const {ensureGeneralMode,resumeWorkflowSession}=useConversationModeController({
+          currentChatId,currentChatIdRef,currentWorkflowName,currentWorkflowNameRef:useRef(currentWorkflowName),
+          conversationMode,setConversationMode,currentArtifactMessages,setCurrentArtifactMessages,
+          artifactWorkspaceSnapshotRef:useRef({}),isSidePanelOpen:true,setIsSidePanelOpen,refreshGeneralSessions:empty,
+          artifactRevisionRef,restoreStoredArtifactForChat,hydrateServerArtifactForChat,
+          setCurrentChatId:empty,setActiveChatId:empty,setActiveWorkflowName:empty,setCurrentWorkflowName:empty,
+          rememberWorkflowChatSession:empty,sanitizeVisibleWorkflowMessages:x=>x||[],setMessagesWithLogging:empty,
+          workflowMessagesSharedRef:useRef([]),workflowMessagesCacheRef:useRef([]),workflowReplayPendingRef:useRef(false),
+          messagesRef:useRef([]),generalMessagesCacheRef:useRef([]),
+          sendWsMessage:event=>{window.switches.push(event);return true;},
+        });
+        const tool=currentArtifactMessages[0]?.toolCall;
+        if(conversationMode==='ask') return <button onClick={()=>resumeWorkflowSession(currentChatId,currentWorkflowName,
+          {replayOnSwitch:false})}>Return to workflow</button>;
+        return <><button onClick={()=>ensureGeneralMode()}>Ask</button>
+          <WorkflowToolSurface event={tool} onResponse={tool.onResponse}
+            uiToolRenderer={(event,respond)=><WorkflowPlanReview payload={event.payload} onResponse={respond}/>}/>
+        </>;
+      }
+      createRoot(document.getElementById('root')).render(<App/>);
+    `},bundle:true,write:false,format:'iife',jsx:'automatic',loader:{'.js':'jsx','.css':'empty','.png':'dataurl'},
+    nodePaths:[path.join(shell,'node_modules')],
+    alias:reactAlias, define:{'import.meta':'{}'},
+    plugins:[{name:'isolated-workflow-surface',setup(builder){
+      builder.onResolve({filter:/^@mozaiks\/chat-ui$|ChatUIContext$|PrimitiveRenderer$|utils\/resolveWorkflow$/},
+        args=>({path:args.path,namespace:'fixture'}));
+      builder.onLoad({filter:/.*/,namespace:'fixture'},args=>({resolveDir:ui,contents:
+        args.path==='@mozaiks/chat-ui' ? "export {default as ApprovalCard} from './core/ui/ApprovalCard.js'; export const DiagramViewer=()=>null;" :
+        "export const useChatUI=()=>({}); export default ()=>null;"}));
+    }}],
+  });
+  const browser=await chromium.launch({headless:true});
+  t.after(()=>browser.close());
+  for(const scenario of ['approved','denied','newer-denial']){
+    const page=await browser.newPage();
+    const errors=[];
+    page.on('pageerror',err=>errors.push(err.message));
+    await page.route('http://localhost/',route=>route.fulfill({contentType:'text/html',body:'<div id="root"></div>'}));
+    await page.goto('http://localhost/');
+    await page.addScriptTag({content:entry.outputFiles[0].text});
+    const approve=page.getByTestId('approval-action-approve');
+    await expect(approve).toBeEnabled();
+    await page.getByRole('button',{name:'Ask',exact:true}).click();
+    await page.getByRole('button',{name:'Return to workflow'}).click();
+    await page.waitForFunction(()=>window.reads===1 && window.reply!==undefined,null,{timeout:3000});
+    assert.equal(await page.evaluate(()=>window.switches.at(-1).replay_on_switch),false);
+    await expect(page.getByLabel('Inactive saved review')).toBeVisible();
+    await page.evaluate(mode=>{
+      if(mode==='newer-denial') window.receive(false);
+      window.reply(mode!=='denied');
+    },scenario);
+    await page.waitForTimeout(150);
+    if(scenario==='approved'){
+      await expect(page.getByLabel('Inactive saved review')).toHaveCount(0);
+      await approve.click();
+      const calls=await page.evaluate(()=>window.sent);
+      assert.equal(calls.length,1);
+      assert.equal(calls[0].id,'plan-1');
+      assert.equal(calls[0].response.review_id,'review-1');
+      assert.equal(calls[0].response.action,'approve');
+    }else{
+      await expect(page.getByLabel('Inactive saved review')).toBeVisible();
+      assert.equal(await approve.evaluate(button=>Boolean(button.closest('[inert]'))),true);
+      await approve.click({force:true});
+      assert.deepEqual(await page.evaluate(()=>window.sent),[]);
+    }
+    assert.deepEqual(errors,[]);
+    await page.close();
+  }
 });

@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from mozaiksai.core.adapters.llm_fallback import DEFAULT_MODEL_CALL_TIMEOUT_SECONDS
 from mozaiksai.core.adapters.local_docker_cli import _docker_cli_env, _docker_prefix
 from mozaiksai.core.sandbox import journey_browser
 from mozaiksai.core.sandbox._journey_preview_worker import (
@@ -216,7 +217,9 @@ class PreviewChannel:
     async def serve_model(self, url, token, instance, ready):
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "X-Mozaiks-Journey-Instance": instance}
         try:
-            async with _exec(self.handle, "model", str(self.port)) as proc, httpx.AsyncClient(trust_env=False, timeout=95) as client:
+            # The gateway queues requests and buffers the provider's entire reply.
+            timeout = httpx.Timeout(10, read=DEFAULT_MODEL_CALL_TIMEOUT_SECONDS)
+            async with _exec(self.handle, "model", str(self.port)) as proc, httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
                 if await proc.stdout.readexactly(1) != b"R":
                     raise RuntimeError("Preview model listener did not start")
                 if not ready.done():

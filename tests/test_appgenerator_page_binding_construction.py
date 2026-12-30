@@ -339,9 +339,13 @@ def test_gated_update_action_on_a_listed_collection_gets_an_edit_entry_point(sel
     assert yaml.safe_load(again) == tasks
 
 
-def test_no_edit_entry_point_is_added_when_the_page_already_reaches_the_gated_action():
+@pytest.mark.parametrize("target", [
+    {"payload": {"modal_id": "edit-task"}},
+    {"modal_id": "edit-task", "payload": None},  # Typed AppSchemaAgent repair.
+])
+def test_no_edit_entry_point_is_added_when_the_page_already_reaches_the_gated_action(target):
     page = _tasks_page([{"id": "edit", "label": "Edit", "action_type": "event", "event_type": "ui.modal.open",
-                         "requires_selection": True, "payload": {"modal_id": "edit-task"}}])
+                         "requires_selection": True, **target}])
     page["sections"].append({"id": "edit-task", "primitive": "Modal", "config": {"children": [
         {"id": "edit-form", "primitive": "Form", "config": {
             "initial_values_key": "selected_row", "fields": [{"name": "title", "label": "Title", "type": "text"}],
@@ -352,6 +356,7 @@ def test_no_edit_entry_point_is_added_when_the_page_already_reaches_the_gated_ac
     compiled = _compile({"ui/pages/tasks.yaml": yaml.safe_dump(page)}, _context())
     tasks = compiled["ui/pages/tasks.yaml"]
     # No second edit modal or opener; only the shared create/delete entry points are added.
+    assert _section(tasks, "task-table")["config"]["actions"][0]["payload"] == {"modal_id": "edit-task"}
     assert [s["id"] for s in tasks["sections"]] == ["task-table", "edit-task", "create_task-modal", "delete_task-modal"]
     assert [a["id"] for a in _section(tasks, "task-table")["config"]["actions"]] == [
         "edit", "open-create_task", "open-delete_task",

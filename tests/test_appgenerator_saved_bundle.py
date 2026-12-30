@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import pytest
+import yaml
 
 from factory_app.workflows.AppGenerator.tools import recover_saved_bundle as recovery
 from factory_app.workflows.AppGenerator.tools.task_integrity import artifact_snapshot_digest
@@ -55,9 +56,13 @@ async def test_foreign_workflow_cannot_rehydrate_design(saved):
 @pytest.mark.asyncio
 async def test_stage_only_validated_saved_bytes_and_reuse_orphan(saved, monkeypatch, tmp_path):
     session = saved["source_session"]
-    files = session["generated_files"]
+    saved_files = dict(session["generated_files"])
+    # Recovery stages the saved files plus the exact runtime pin, as a normal build does.
+    pin = "mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/" + "f" * 40 + ".zip\n"
     ctx = ContextVariablesBridge({
         **session, "design_docs_artifact_version_id": "design", "subscription_contract_artifact_version_id": "sub",
+        # This saved source has no provenance.yaml; the pin creates one stamped with the build time.
+        "build_timestamp": "2026-12-15T00:00:00Z",
     })
     image = "sha256:" + "a" * 64
     validation_state = {"passed": False}
@@ -67,7 +72,12 @@ async def test_stage_only_validated_saved_bytes_and_reuse_orphan(saved, monkeypa
     monkeypatch.setattr(recovery, "_saved_context", AsyncMock(return_value=ctx))
 
     async def validate(observed, *, request, context_variables):
-        assert observed == files and request == {"validation_strategy": "docker", "start_dev_server": False}
+        assert {path: body for path, body in observed.items() if path not in {"requirements.txt", "provenance.yaml"}} == saved_files
+        assert observed["requirements.txt"] == pin
+        assert yaml.safe_load(observed["provenance.yaml"])["runtime"] == {"revision": "f" * 40, "source": "pinned"}
+        files.clear()
+        files.update(observed)
+        assert request == {"validation_strategy": "docker", "start_dev_server": False}
         passed = validation_state["passed"]
         status = "passed" if passed else "failed"
         evidence = {"snapshot_digest": artifact_snapshot_digest(ctx, observed), "status": status}
@@ -78,8 +88,11 @@ async def test_stage_only_validated_saved_bytes_and_reuse_orphan(saved, monkeypa
         return {"status": "success" if passed else "failed", "app_bundle_acceptance_result": evidence,
                 "app_validation_result": {"sandbox_image_id": image}}
 
+    files: dict[str, str] = {}
+
     async def register(**kwargs):
         assert kwargs["include_current_theme"] is False
+        assert kwargs["runtime_revision"] == {"status": "pinned", "revision": "f" * 40}
         assert kwargs["chat_id"] == "generation" and kwargs["app_id"] == "target"
         assert kwargs["artifact_store"] is store and kwargs["user_id"] == "owner"
         archive = kwargs["zip_path"]
@@ -108,6 +121,7 @@ async def test_stage_only_validated_saved_bytes_and_reuse_orphan(saved, monkeypa
     registrar.assert_not_called()
     assert not list(tmp_path.iterdir())
 
+    assert session["generated_files"] == saved_files  # the saved source is never modified
     validation_state["passed"] = True
     result = await recovery.stage_saved_genesis_bundle(**saved)
     monkeypatch.setattr(recovery, "read_artifact_bundle", AsyncMock(return_value=(files.copy(), [])))

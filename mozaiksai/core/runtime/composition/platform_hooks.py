@@ -42,6 +42,13 @@ Bundle keys (all optional):
         Extra fields to merge into the chat session document at creation time
         (e.g. journey_id, journey_key).
 
+    workflow_evidence     async (*, phase, workflow_name, app_id, user_id,
+                                 chat_id, build_registry_id, target_app_id,
+                                 build_id, opportunity_review, review_id,
+                                 report_id) -> Optional[Dict[str, Any]]
+        One optional host prepares a choice for a private comparison. Resolve
+        only a report selected by its owner. Both phases require host checks.
+
     module_permission_resolver
                           async (*, principal, module_name, action_name,
                                   app_id, tenant_id, user_id, params,
@@ -182,6 +189,7 @@ class PlatformExtensionBundle:
     ask_context: Callable | None = None
     # Keep new fields last: this constructor accepts positional arguments.
     chat_input_authority: Callable | None = None
+    workflow_evidence: Callable | None = None
 
 
 def _clean_optional(value: Any) -> str | None:
@@ -216,6 +224,7 @@ def _normalize_bundle(bundle: Any) -> PlatformExtensionBundle:
             chat_prereqs=bundle.get("chat_prereqs"),
             chat_session_fields=bundle.get("chat_session_fields"),
             chat_input_authority=bundle.get("chat_input_authority"),
+            workflow_evidence=bundle.get("workflow_evidence"),
             module_permission_resolver=bundle.get("module_permission_resolver"),
             module_scope_resolver=bundle.get("module_scope_resolver"),
             notification_scope_resolver=bundle.get("notification_scope_resolver"),
@@ -242,6 +251,7 @@ def _normalize_bundle(bundle: Any) -> PlatformExtensionBundle:
         chat_prereqs=getattr(bundle, "chat_prereqs", None),
         chat_session_fields=getattr(bundle, "chat_session_fields", None),
         chat_input_authority=getattr(bundle, "chat_input_authority", None),
+        workflow_evidence=getattr(bundle, "workflow_evidence", None),
         module_permission_resolver=getattr(bundle, "module_permission_resolver", None),
         module_scope_resolver=getattr(bundle, "module_scope_resolver", None),
         notification_scope_resolver=getattr(bundle, "notification_scope_resolver", None),
@@ -280,6 +290,7 @@ class PlatformHookRegistry:
         self._chat_prereqs_hooks: list[Callable] = []
         self._chat_session_fields_hooks: list[Callable] = []
         self._chat_input_authority_hooks: list[Callable] = []
+        self._workflow_evidence_hooks: list[Callable] = []
         self._module_permission_resolver_hooks: list[Callable] = []
         self._module_scope_resolver_hooks: list[Callable] = []
         self._notification_scope_resolver_hooks: list[Callable] = []
@@ -351,6 +362,7 @@ class PlatformHookRegistry:
             "chat_prereqs": self._chat_prereqs_hooks,
             "chat_session_fields": self._chat_session_fields_hooks,
             "chat_input_authority": self._chat_input_authority_hooks,
+            "workflow_evidence": self._workflow_evidence_hooks,
             "module_permission_resolver": self._module_permission_resolver_hooks,
             "module_scope_resolver": self._module_scope_resolver_hooks,
             "notification_scope_resolver": self._notification_scope_resolver_hooks,
@@ -433,6 +445,32 @@ class PlatformHookRegistry:
             if not res[0]:
                 return False, str(res[1]) if res[1] else None
         return True, None
+
+    async def call_workflow_evidence(
+        self, *, phase: Literal["prepare", "resolve"], workflow_name: str, app_id: str, user_id: str,
+        chat_id: str, build_registry_id: str, target_app_id: str, build_id: str,
+        opportunity_review: dict[str, Any], review_id: str | None = None, report_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """A single host owns both phases. Never broadcast a private brief or merge reports."""
+        if len(self._workflow_evidence_hooks) != 1:
+            return None
+        if (phase not in {"prepare", "resolve"}
+                or phase == "prepare" and (review_id is not None or report_id is not None)
+                or phase == "resolve" and (not review_id or not report_id)):
+            return None
+        try:
+            result = self._workflow_evidence_hooks[0](
+                phase=phase, workflow_name=workflow_name, app_id=app_id, user_id=user_id, chat_id=chat_id,
+                build_registry_id=build_registry_id, target_app_id=target_app_id, build_id=build_id,
+                opportunity_review=deepcopy(opportunity_review), review_id=review_id, report_id=report_id,
+            )
+            if inspect.isawaitable(result):
+                result = await result
+            return deepcopy(result) if isinstance(result, dict) else None
+        except Exception:
+            # Provider exceptions may contain private text.
+            logger.warning("PLATFORM_HOOKS_WORKFLOW_EVIDENCE_UNAVAILABLE phase=%s", phase)
+            return None
 
     async def call_chat_session_fields(
         self,
@@ -800,6 +838,10 @@ class PlatformHookRegistry:
         return bool(self._chat_input_authority_hooks)
 
     @property
+    def has_module_scope_resolver(self) -> bool:
+        return bool(self._module_scope_resolver_hooks)
+
+    @property
     def has_notification_scope_resolver(self) -> bool:
         return bool(self._notification_scope_resolver_hooks)
 
@@ -817,6 +859,7 @@ class PlatformHookRegistry:
             "chat_prereqs_hooks": len(self._chat_prereqs_hooks),
             "chat_session_fields_hooks": len(self._chat_session_fields_hooks),
             "chat_input_authority_hooks": len(self._chat_input_authority_hooks),
+            "workflow_evidence_hooks": len(self._workflow_evidence_hooks),
             "module_permission_resolver_hooks": len(self._module_permission_resolver_hooks),
             "module_scope_resolver_hooks": len(self._module_scope_resolver_hooks),
             "notification_scope_resolver_hooks": len(self._notification_scope_resolver_hooks),

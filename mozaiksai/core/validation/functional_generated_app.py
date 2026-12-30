@@ -11,7 +11,8 @@ from urllib.parse import urlsplit
 import yaml
 
 from mozaiksai.core.runtime.app.auth_contract import APP_AUTH_COMPONENTS
-from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH
+from mozaiksai.core.runtime.app.page_schema import PageSchemaValidationError, validate_page_schema
+from mozaiksai.core.runtime.app.paths import APP_JOURNEY_CATALOG_PATH, page_schema_sources
 from mozaiksai.core.workflow.generator_support.ui_registry_composition import SHELL_ROUTE_COMPONENTS
 
 
@@ -469,11 +470,23 @@ def _validate_journey_routes(
         route for page in pages
         if isinstance(route := page.get("path") or page.get("route"), str)
     }
+    # The shell also mounts schema pages without explicit manifest entries.
+    if any(row.start_route and row.start_route not in routes for row in catalog.journeys):
+        for name, paths in page_schema_sources(files).items():
+            if len(paths) != 1:
+                continue
+            filename = paths[0]
+            data = _load_yaml(filename, files[filename], diagnostics)
+            if isinstance(data, dict):
+                try:
+                    routes.add(validate_page_schema(data, expected_name=name).route)
+                except PageSchemaValidationError:
+                    continue
     for journey in catalog.journeys:
         if journey.start_route and journey.start_route not in routes:
             diagnostics.append(_diag(
                 "MISSING_JOURNEY_ROUTE",
-                f"Journey {journey.journey_id!r} start route {journey.start_route!r} is absent from the route manifest.",
+                f"Journey {journey.journey_id!r} start route {journey.start_route!r} is absent from the route manifest and schema pages.",
                 path=path,
             ))
 

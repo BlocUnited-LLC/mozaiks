@@ -85,6 +85,9 @@ function WorkflowConversation({
   userId,
   appId,
   initialContext,
+  existingChatId,
+  initialMessage,
+  onLatestMessage,
   onMessage,
   onComplete,
   onClose,
@@ -100,7 +103,10 @@ function WorkflowConversation({
   onArtifact,
   onReplyActivity,
   onSessionChange,
+  assistantLabel,
   composerLabel,
+  mentions,
+  inputBlocked = false,
   transcriptLabel,
 }) {
   const [chatId, setChatId] = useState(null);
@@ -112,7 +118,9 @@ function WorkflowConversation({
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [inputValue, setInputValue] = useState('');
+  const firstQuestion = useRef(freshSession && !existingChatId && typeof initialMessage === 'string' ? initialMessage.trim() : '');
+  const [inputValue, setInputValue] = useState(firstQuestion.current);
+  const [startAttempt, setStartAttempt] = useState(0);
   const [isSending, setIsSending] = useState(false);
   const [canReply, setCanReply] = useState(false);
   const [activity, setActivity] = useState('idle');
@@ -133,8 +141,12 @@ function WorkflowConversation({
   const messageSequence = useRef(0);
   const active = useRef(true);
   const studio = presentation === 'studio';
+  const record = presentation === 'record';
   const callbacks = useRef({});
-  callbacks.current = { onArtifact, onMessage, onComplete, onSessionChange, onReplyActivity };
+  callbacks.current = { onArtifact, onMessage, onLatestMessage, onComplete, onSessionChange, onReplyActivity };
+  // Include restored replies without reporting them to live message listeners.
+  const latest = messages[messages.length - 1];
+  useEffect(() => { callbacks.current.onLatestMessage?.(latest); }, [latest]);
   useEffect(() => { callbacks.current.onReplyActivity?.(activity); }, [activity]);
   useEffect(() => {
     if (chatId) callbacks.current.onSessionChange?.(chatId);
@@ -154,6 +166,7 @@ function WorkflowConversation({
     if (layoutRef.current) applyTheme(chatTheme, layoutRef.current);
   }, [chatTheme, loading, themeLoading, error]);
   const ownsCanvas = typeof onArtifact !== 'function';
+  const emptyRecordCanvas = record && !artifactMessage;
   const ToolRenderer = hostChat ? undefined : StandaloneToolRenderer;
   useLayoutEffect(() => {
     const container = layoutRef.current;
@@ -185,7 +198,7 @@ function WorkflowConversation({
   }, [workflowApi]);
 
   useEffect(() => {
-    if (!chooseRunModel || !resolvedAppId || !workflow || !userId) return undefined;
+    if (existingChatId || !chooseRunModel || !resolvedAppId || !workflow || !userId) return undefined;
     const controller = new AbortController();
     setRunCatalog(null);
     setChosenRunModel('');
@@ -205,10 +218,10 @@ function WorkflowConversation({
       })
       .catch(() => { if (!controller.signal.aborted) setRunModelError('Could not load models.'); });
     return () => controller.abort();
-  }, [chooseRunModel, resolvedAppId, workflow, userId, workflowApi, modelLoadAttempt]);
+  }, [existingChatId, chooseRunModel, resolvedAppId, workflow, userId, workflowApi, modelLoadAttempt]);
 
   const workflowModel = useWorkflowModelPicker({ api: workflowApi, appId: resolvedAppId, userId, chatId, workflow, disabled: ended });
-  const choosingRunModel = chooseRunModel && !chatId;
+  const choosingRunModel = chooseRunModel && !existingChatId && !chatId;
   const runModels = runCatalog?.models;
   const pickerHidden = runCatalog?.showModelPicker === false;
   const runModel = pickerHidden ? runCatalog.defaultModel : chosenRunModel || runCatalog?.defaultModel || '';
@@ -284,7 +297,16 @@ function WorkflowConversation({
         setArtifactMessage(restoredArtifactMessage);
         return;
       }
+      case 'resume_boundary':
+        // A paused conversation replays its history without a fresh invitation.
+        if ((!existingChatId && !initialMessage) || firstQuestion.current || !isCanvasFrame
+          || event.chat_id !== chatId || !['in_progress', 0, '0'].includes(event.chat_status)
+          || !event.message_count || activeUserTurn.current) return;
+        expectingUser.current = true;
+        setCanReply(true);
+        return;
       case 'awaiting_reply':
+        if (!isCanvasFrame) return;
         expectingUser.current = true;
         activeUserTurn.current = false;
         setCanReply(true);
@@ -294,6 +316,7 @@ function WorkflowConversation({
       case 'message':
       case 'agent_message':
         if (event.replay) {
+          if (!isCanvasFrame) return;
           const content = getWorkflowEventContent(event);
           if (!content) return;
           const agentName = getWorkflowAgentName(event);
@@ -462,7 +485,7 @@ function WorkflowConversation({
       default:
         return;
     }
-  }, [chatId, resolvedAppId, userId, workflow, isMobile, submitResponse]);
+  }, [chatId, resolvedAppId, userId, workflow, isMobile, submitResponse, existingChatId, initialMessage]);
 
   const { connectionStatus, retryConnection, wsRef } = useChatWebSocket({
     api: workflowApi,
@@ -534,7 +557,13 @@ function WorkflowConversation({
       }
     };
 
-    if (chooseRunModel && !requestedRunModel) {
+    if (existingChatId && workflow && userId) {
+      // A newly mounted transcript needs the full replay. Only later socket
+      // reconnects should resume at the most recent sequence.
+      platform.storage.removeItem('ws_idx_' + existingChatId);
+      setChatId(existingChatId);
+      setLoading(false);
+    } else if (chooseRunModel && !requestedRunModel) {
       setLoading(false);
     } else if (workflow && userId) {
       // StrictMode can dispose the first mount before a new chat is requested.
@@ -546,12 +575,12 @@ function WorkflowConversation({
       active.current = false;
       controller.abort();
     };
-  }, [workflowApi, workflow, userId, resolvedAppId, initialContext, freshSession, chooseRunModel, requestedRunModel]);
+  }, [workflowApi, workflow, userId, resolvedAppId, initialContext, freshSession, chooseRunModel, requestedRunModel, existingChatId, startAttempt]);
 
   const handleSendMessage = useCallback(async (e) => {
     e?.preventDefault?.();
     const trimmed = (e?.content ?? inputValue).trim();
-    if (!trimmed || !chatId || connectionStatus !== 'connected' || isSending || (studio && !expectingUser.current)) {
+    if (!trimmed || inputBlocked || !chatId || connectionStatus !== 'connected' || isSending || (studio && !expectingUser.current)) {
       return;
     }
 
@@ -590,7 +619,16 @@ function WorkflowConversation({
     } finally {
       if (active.current) setIsSending(false);
     }
-  }, [chatId, connectionStatus, inputValue, isSending, resolvedAppId, userId, workflowApi, workflow, studio]);
+  }, [chatId, connectionStatus, inputValue, isSending, resolvedAppId, userId, workflowApi, workflow, studio, inputBlocked]);
+
+  useEffect(() => {
+    if (!firstQuestion.current || inputBlocked || !chatId || !canReply || !expectingUser.current
+      || connectionStatus !== 'connected' || isSending || ended || error) return;
+    const content = firstQuestion.current;
+    // Consume before sending. Retry a failed delivery only from the composer.
+    firstQuestion.current = '';
+    void handleSendMessage({ content });
+  }, [chatId, canReply, connectionStatus, isSending, ended, error, handleSendMessage, inputBlocked]);
 
   if (loading || themeLoading) {
     return (
@@ -620,12 +658,19 @@ function WorkflowConversation({
         <div className="text-center text-red-500">
           <p className="font-semibold">Failed to start workflow</p>
           <p className="text-sm">{error}</p>
+          {initialMessage && !existingChatId && (inputValue || pendingUser.current?.content) && (
+            <textarea aria-label="Your message" readOnly value={inputValue || pendingUser.current.content} />
+          )}
+          {!chatId && firstQuestion.current && (
+            <button type="button" onClick={() => setStartAttempt(value => value + 1)}>Try again</button>
+          )}
         </div>
       </div>
     );
   }
 
   const phase = ended ? 'complete' : activity === 'answering' ? 'working' : 'idle';
+  const idleConversation = assistantLabel && phase === 'idle' && canReply && connectionStatus === 'connected';
   const detail = ended ? 'Conversation ended.' : activity === 'answering' ? appName + ' is replying…'
     : activity === 'replied' ? appName + ' replied' : canReply ? 'Ready for your question.' : 'Opening chat…';
   const toggleCanvas = () => {
@@ -642,7 +687,9 @@ function WorkflowConversation({
     return message.action_id;
   };
   const chat = <ChatInterface
-    messages={messages}
+    messages={assistantLabel
+      ? messages.map(row => row.sender === 'assistant' ? { ...row, agentName: assistantLabel } : row)
+      : messages}
     onSendMessage={handleSendMessage}
     loading={activity === 'answering'}
     onAgentAction={action => submitResponse(action.tool_call_id, action.response)}
@@ -656,7 +703,8 @@ function WorkflowConversation({
     onArtifactToggle={ownsCanvas ? toggleCanvas : undefined}
     ToolRenderer={ToolRenderer}
     hideHeader={!showHeader}
-    outputControlOnly={!showHeader && ownsCanvas}
+    outputControlOnly={!showHeader && ownsCanvas && !emptyRecordCanvas}
+    readFinalAnswer={record && ended}
     plainContainer={!ownsCanvas}
     isOnChatPage
     appDisplayName={appName}
@@ -671,8 +719,10 @@ function WorkflowConversation({
     onOverlayClose={onClose}
     connectionStatus={connectionStatus}
     onRetry={ended ? undefined : retryConnection}
-    chatStatus={choosingRunModel ? null : { phase, detail }}
-    composerDisabled={(studio && !canReply) || connectionStatus !== 'connected' || ended || isSending}
+    chatStatus={choosingRunModel || idleConversation ? null : { phase, detail }}
+    mentions={mentions}
+    conversationId={chatId}
+    composerDisabled={inputBlocked || (studio && !canReply) || connectionStatus !== 'connected' || ended || isSending}
     composerLabel={composerLabel}
     composerValue={inputValue}
     onComposerChange={setInputValue}
@@ -684,12 +734,12 @@ function WorkflowConversation({
   />;
 
   return (
-    <div ref={layoutRef} className={`relative isolate flex h-full min-h-0 flex-col ${className}`}>
+    <div ref={layoutRef} data-chat-workspace="" className={`relative isolate flex h-full min-h-0 flex-col ${className}`}>
       {backdrop && <img src={backdrop} alt="" className="absolute inset-0 -z-10 h-full w-full object-cover" />}
       {sendError && <p role="alert">{sendError}</p>}
       {ownsCanvas ? (
         <FluidChatLayout
-          layoutMode={layoutMode}
+          layoutMode={emptyRecordCanvas ? 'full' : layoutMode}
           onLayoutChange={setLayoutMode}
           chatContent={chat}
           isMobile={isMobile}
@@ -716,7 +766,7 @@ function WorkflowConversation({
 
 export default function WorkflowChat(props) {
   const inRouter = useInRouterContext();
-  const identity = JSON.stringify([props.appId, props.userId, props.workflow, props.initialContext, props.freshSession, props.chooseRunModel]);
+  const identity = JSON.stringify([props.appId, props.userId, props.workflow, props.initialContext, props.freshSession, props.chooseRunModel, props.existingChatId]);
   const initialContext = useMemo(() => props.initialContext, [identity]);
   const chat = <WorkflowConversation key={identity} {...props} initialContext={initialContext} />;
   return inRouter ? chat : <BrowserRouter>{chat}</BrowserRouter>;

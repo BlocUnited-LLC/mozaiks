@@ -18,6 +18,7 @@ data_contract surface, and the recorded failure.
 
 from __future__ import annotations
 
+import ast
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -27,12 +28,18 @@ import yaml
 
 from factory_app.workflows.AppGenerator.tools import app_plan_review
 from factory_app.workflows.AppGenerator.tools.app_plan_review import review_app_build_plan
+from factory_app.workflows.AppGenerator.tools.hydrate_app_build_plan_context import (
+    hydrate_app_build_plan_context,
+)
 from mozaiksai.core.adapters.ag2_task_batch_runner import AG2TaskBatchRunnerResult
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.workflow import task_batches
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge, _compose_prompt_sections
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.module_policy import render_module_policy
+from mozaiksai.core.workflow.generator_support.module_revision import bind_module_generation_context
+from mozaiksai.core.workflow.generator_support.module_write_actions import close_module_actions
+from tests import test_appgenerator_module_write_actions as writes
 from tests.reviewed_pack_fixture import reviewed_pack_fixture
 from tests.test_continuous_deterministic_materialization import _load_models
 
@@ -137,11 +144,13 @@ def _review(owns_base_handler: bool) -> dict:
 
 def test_real_plan_review_restates_the_split_for_a_task_owning_base_handler():
     cached = _review(owns_base_handler=True)
+    assert cached["initial_workspace_handlers"] == ["customer_registry"]
     message = _task(cached, "business_services")["initial_message"]
     assert NOTE in message
     assert "`backend.handler:CustomerRegistryModule`" in message
     assert "class CustomerRegistryModule(CustomerRegistryBaseModule)" in message
     assert "modules/customer_registry/backend/base_handler.py" in _authored_segment(message)
+    assert "modules/customer_registry/backend/handler.py" not in _authored_segment(message)
     # Code renders the account-data handler of a module owning per_user collections.
     assert "modules/customer_registry/backend/account_data_handler.py" not in _authored_segment(message)
     assert "modules/customer_registry/backend/account_data_handler.py" in message.split("do not author them:", 1)[1]
@@ -245,7 +254,7 @@ def _contract_output() -> dict:
     }}
 
 
-async def _run_services_attempt(monkeypatch, authored: dict[str, str], *, service_requests=None) -> dict:
+def _service_context() -> dict:
     tasks = [{
         "task_id": "contract", "task_type": "module_contract", "capability_pack_id": MODULE,
         "initial_agent": "ConfigMiddlewareAgent", "initial_message": "Declare task actions.",
@@ -272,13 +281,44 @@ async def _run_services_attempt(monkeypatch, authored: dict[str, str], *, servic
         }]},
     }
 
+    return context
+
+
+async def _run_services_attempt(
+    monkeypatch, authored: dict[str, str], *, service_requests=None, initial=False, write_enabled=False,
+) -> dict:
+    context = _service_context()
+    if write_enabled:
+        context["data_contract"] = writes._contract()
+    if initial:
+        context.update(build_mode="initial", workflow_sequence="build")
+        plan = context["app_build_plan"]
+        if write_enabled:
+            plan["build_tasks"].insert(1, {
+                "task_id": "models", "task_type": "data_models", "capability_pack_id": MODULE,
+                "initial_agent": "ModelAgent", "initial_message": "Render approved schemas.",
+                "owned_paths": [f"{BACKEND}/schemas.py"], "depends_on": ["contract"],
+            })
+            plan["build_tasks"][-1]["depends_on"].append("models")
+        app_plan_review._restate_handler_split(plan, context)
+        bind_module_generation_context(plan, context)
+        context["app_task_batch_items"] = [
+            {**task, "current_build_task": deepcopy(task)} for task in plan["build_tasks"]
+        ]
+
     async def run(_runner, request):
         if request.task_id == "contract":
             output = _contract_output()
         else:
+            assert request.task_id == "services"
             if service_requests is not None:
                 service_requests.append(request)
-            output = {"code_files": [{"filename": path, "content": source} for path, source in authored.items()]}
+            output = {"python_files": [{
+                "path": path, "content": source, "purpose": "Custom task behavior", "contract_refs": [],
+                "kind": "handler" if path.endswith("handler.py") else Path(path).stem,
+            } for path, source in authored.items()]} if initial else {
+                "code_files": [{"filename": path, "content": source} for path, source in authored.items()],
+            }
         return AG2TaskBatchRunnerResult(status=RunStatus.COMPLETED, output=deepcopy(output))
 
     monkeypatch.setattr(task_batches.AG2TaskBatchRunner, "run", run)
@@ -289,7 +329,7 @@ async def _run_services_attempt(monkeypatch, authored: dict[str, str], *, servic
 
     await task_batches.execute_task_batches_for_trigger(
         workflow_name="AppGenerator", trigger_agent="AppPlanAgent", batches_config=config,
-        agents={"ConfigMiddlewareAgent": object(), "ServiceAgent": object()}, context_variables=context,
+        agents={"ConfigMiddlewareAgent": object(), "ModelAgent": object(), "ServiceAgent": object()}, context_variables=context,
         chat_id="handler-split", app_id="handler-split", user_id="owner",
         fresh_agents_per_task=False, parent_channel_id="handler-split-parent", checkpoint=checkpoint,
     )
@@ -358,6 +398,144 @@ _BASE = (
     "        from . import service\n"
     "        return await service.task_summary(ctx)\n"
 )
+
+
+@pytest.mark.asyncio
+async def test_initial_split_renders_only_the_empty_subclass_and_preserves_authored_extensions(monkeypatch, tmp_path):
+    custom = {f"{BACKEND}/base_handler.py": _BASE, f"{BACKEND}/service.py": _SERVICE}
+    requests = []
+    results = await _run_services_attempt(monkeypatch, custom, initial=True, service_requests=requests)
+    assert results["_meta"]["status"] == "completed", results.get("_failed")
+    task = detach(requests[0].context_variables)["current_build_task"]
+    assert "unless FILE CONTRACTS CONTEXT supplies the empty subclass" in task["initial_message"]
+    assert f"{BACKEND}/handler.py" not in _authored_segment(task["initial_message"])
+    assert f"{BACKEND}/handler.py" in task["owned_paths"]
+    files = {row["filename"]: row["content"] for row in results["services"]["code_files"]}
+    assert files[f"{BACKEND}/base_handler.py"] == _BASE
+    assert _SERVICE.strip() in files[f"{BACKEND}/service.py"]
+    path = f"{BACKEND}/handler.py"
+    assert "from .base_handler import TaskManagementBaseModule" in files[path]
+    [handler] = [node for node in ast.parse(files[path]).body if isinstance(node, ast.ClassDef)]
+    assert handler.name == "TaskManagementModule"
+    assert [ast.unparse(base) for base in handler.bases] == ["TaskManagementBaseModule"]
+    methods = {method.name for method in handler.body if isinstance(method, ast.AsyncFunctionDef)}
+    assert methods == {"list_tasks", "get_tasks"}
+    empty, _ = writes._import_backend(tmp_path, monkeypatch, files, "initial_split")
+    assert empty.TaskManagementModule.task_summary is empty.TaskManagementBaseModule.task_summary
+    assert await empty.TaskManagementModule().task_summary(writes._context(writes._RawCollection(), "a")) == {"total": 0}
+    override = (
+        "from .base_handler import TaskManagementBaseModule\n\n"
+        "class TaskManagementModule(TaskManagementBaseModule):\n"
+        "    async def task_summary(self, ctx, **params):\n"
+        "        summary = await super().task_summary(ctx, **params)\n"
+        "        return {'label': f\"My tasks ({summary['total']})\"}\n"
+    )
+    results = await _run_services_attempt(monkeypatch, {**custom, path: override}, initial=True, write_enabled=True)
+    assert results["_meta"]["status"] == "completed", results.get("_failed")
+    files = {row["filename"]: row["content"] for key in ("models", "services") for row in results[key]["code_files"]}
+    assert f"{BACKEND}/schemas.py" in files
+    assert override in files[path]
+    customized, _ = writes._import_backend(tmp_path, monkeypatch, files, "customized_split")
+    instance = customized.TaskManagementModule()
+    storage = writes._RawCollection()
+    owner, other = writes._context(storage, "a"), writes._context(storage, "b")
+    await instance.create_task(owner, title="Private task")
+    assert await instance.task_summary(owner) == {"label": "My tasks (1)"}
+    assert await instance.task_summary(other) == {"label": "My tasks (0)"}
+
+
+@pytest.mark.asyncio
+async def test_missing_handler_needs_the_declared_base_class(monkeypatch):
+    results = await _run_services_attempt(monkeypatch, {
+        f"{BACKEND}/base_handler.py": _BASE.replace("TaskManagementBaseModule", "OtherModule"),
+        f"{BACKEND}/service.py": _SERVICE,
+    }, initial=True)
+    assert "define class TaskManagementBaseModule" in results["_failed"]["services"]["error"]
+    results = await _run_services_attempt(monkeypatch, {
+        f"{BACKEND}/base_handler.py": _BASE, f"{BACKEND}/handler.py": "  ", f"{BACKEND}/service.py": _SERVICE,
+    }, initial=True)
+    assert "omit an empty file" in results["_failed"]["services"]["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"build_mode": "revision"}, {"revision_source_artifact_version_id": "existing"},
+    {"workflow_sequence": "full_rebuild"}, {"brownfield_build_path": "existing"},
+    {"run_build_binding": {"phase": "revision"}}, {"brownfield_registration": {"workspace": "existing"}},
+])
+async def test_resumed_plan_drops_stale_initial_handler_authority(change):
+    context = _service_context()
+    context["build_mode"] = "initial"
+    plan = context["app_build_plan"]
+    app_plan_review._restate_handler_split(plan, context)
+    bind_module_generation_context(plan, context)
+    assert plan["initial_workspace_handlers"] == [MODULE]
+    wire = deepcopy(plan)
+    app_plan_review.strip_reviewed_plan_fields(wire)
+    assert "initial_workspace_handlers" not in wire
+    context.update(change)
+    await hydrate_app_build_plan_context(context)
+    assert "initial_workspace_handlers" not in context["app_build_plan"]
+
+
+@pytest.mark.asyncio
+async def test_resuming_after_service_completion_keeps_the_dispatched_plan_stable():
+    context = _service_context()
+    context["build_mode"] = "initial"
+    plan = context["app_build_plan"]
+    app_plan_review._restate_handler_split(plan, context)
+    context["app_task_batch_items"] = [{**t, "current_build_task": deepcopy(t)} for t in plan["build_tasks"]]
+    bind_module_generation_context(plan, context)
+    dispatched = deepcopy(plan)
+    context["generated_files"] = {f"{BACKEND}/handler.py": "# workspace", f"{BACKEND}/base_handler.py": _BASE}
+    await hydrate_app_build_plan_context(context)
+    assert context["app_build_plan"] == dispatched
+    plan.pop("initial_workspace_handlers")
+    await hydrate_app_build_plan_context(context)
+    assert "initial_workspace_handlers" not in context["app_build_plan"]
+
+
+def test_contract_infers_only_owned_layers_and_retains_custom_metadata():
+    context = _service_context()
+    plan = context["app_build_plan"]
+    task = plan["build_tasks"][-1]
+    task["owned_paths"].append(f"{BACKEND}/helper.py")
+    plan["build_tasks"].append({
+        "capability_pack_id": MODULE, "task_type": "data_models", "owned_paths": [f"{BACKEND}/schemas.py"],
+    })
+    output = _contract_output()
+    custom = [
+        {"path": "backend/service.py", "kind": "service", "purpose": "Custom summary", "contract_refs": ["task_summary"]},
+        {"path": "backend/admin.py", "kind": "admin_hook", "purpose": "Panel", "contract_refs": ["admin_yaml"]},
+    ]
+    output["module_contract"]["python_stubs"] = deepcopy(custom)
+
+    def close(payload):
+        return close_module_actions(payload, app_build_plan=plan, data_contract=_contract())
+
+    result = close(output)
+    stubs = result["module_contract"]["python_stubs"]
+    assert stubs[:2] == custom == output["module_contract"]["python_stubs"]
+    assert [stub["path"] for stub in stubs[2:]] == [
+        f"backend/{name}.py" for name in ("base_handler", "handler", "repo", "policy", "schemas")
+    ]
+    assert close(result)["module_contract"]["python_stubs"] == stubs
+    task["capability_pack_id"] = "other_module"
+    assert close(output)["module_contract"]["python_stubs"] == [*custom, stubs[-1]]
+    plan["capability_packs"][0]["capability_source"] = "build_pack"
+    assert close(output)["module_contract"]["python_stubs"] == custom
+    bind_module_generation_context(plan, {**context, "build_mode": "initial"})
+    assert "initial_workspace_handlers" not in plan
+
+
+@pytest.mark.parametrize("kinds", [["repo"], ["service", "service"]])
+def test_ambiguous_standard_stubs_fail_closed(kinds):
+    output = _contract_output()
+    output["module_contract"]["python_stubs"] = [
+        {"path": "backend/service.py", "kind": kind, "purpose": "Summary", "contract_refs": []} for kind in kinds
+    ]
+    with pytest.raises(ValueError, match="python_stubs"):
+        close_module_actions(output, app_build_plan=_service_context()["app_build_plan"], data_contract=_contract())
 
 
 @pytest.mark.asyncio

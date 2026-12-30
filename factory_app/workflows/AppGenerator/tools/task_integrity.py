@@ -9,6 +9,7 @@ from typing import Any, NoReturn
 
 import yaml
 
+from factory_app.workflows._shared.theme_background import theme_background_reference
 from factory_app.workflows.AppGenerator.tools.hydrate_app_revision_context import (
     revision_baseline_required,
 )
@@ -143,6 +144,38 @@ def task_allowed_paths(task: dict[str, Any], tasks: list[dict[str, Any]]) -> set
     return (own | optional_task_output_paths(task)) - foreign - {""}
 
 
+def initial_fixture_owner(task: dict[str, Any], context: dict[str, Any]) -> str | None:
+    """Allow deterministic test inputs only on the reviewed owner's first build."""
+    from mozaiksai.core.workflow.generator_support.module_action_inventory import (
+        is_initial_app_build,
+        pack_owned_output_paths,
+    )
+
+    from .reviewed_result_module_task import require_reviewed_build_task
+
+    module = task.get("capability_pack_id")
+    plan = context.get("app_build_plan") or {}
+    meta = (context.get("app_task_batch_results") or {}).get("_meta") or {}
+    if (
+        not isinstance(module, str) or not module or task.get("task_type") != "module_contract"
+        or task.get("initial_agent") != "ConfigMiddlewareAgent"
+        or context.get("app_plan_ready") is not True or context.get("bundle_repair_target")
+        or not meta.get("task_inventory_digest") or not (meta.get("input_digests") or {}).get("app_build_plan")
+        or not is_initial_app_build(plan, context)
+    ):
+        return None
+    path = f"modules/{module}/contracts/fixtures.yaml"
+    try:
+        require_reviewed_build_task(task, context)
+        tasks = approved_task_inventory(context)
+    except (TypeError, ValueError):
+        return None
+    if (f"modules/{module}/module.yaml" not in task["owned_paths"]
+            or path not in task_allowed_paths(task, tasks) or path in pack_owned_output_paths(context)):
+        return None
+    return module
+
+
 def repair_inventory(context: Any) -> list[dict[str, Any]]:
     """Repair authority includes the registry's existing workflow owner, outside build tasks."""
     tasks = approved_task_inventory(context)
@@ -153,6 +186,17 @@ def repair_inventory(context: Any) -> list[dict[str, Any]]:
     if any(task.get("task_id") == registry["task_id"] or "admin/admin_registry.yaml" in task.get("owned_paths", []) for task in tasks):
         raise ValueError("admin/admin_registry.yaml belongs to the workflow's AdminRegistryAgent")
     return [*tasks, registry]
+
+
+def accepted_task_matches(task: dict[str, Any], output: Any, digest: str | None) -> bool:
+    """Verify one completed owner, including when a different task still needs repair."""
+    return (
+        isinstance(output, dict)
+        and output.get("_task_id") == output.get("task_id") == task["task_id"]
+        and output.get("_worker_agent") == task.get("initial_agent")
+        and output.get("_owned_paths") == task.get("owned_paths")
+        and digest == task_evidence_digest(output)
+    )
 
 
 def settled_task_snapshot(context: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -198,12 +242,8 @@ def settled_task_snapshot(context: Any) -> tuple[list[dict[str, Any]], dict[str,
     for task in tasks:
         task_id = str(task["task_id"])
         output = results[task_id]
-        if not isinstance(output, dict) or (
-            output.get("_task_id") != task_id or output.get("task_id") != task_id
-            or output.get("_worker_agent") != task.get("initial_agent")
-            or output.get("_owned_paths") != task.get("owned_paths")
-            or digests[task_id] != task_evidence_digest(output)
-            or any(dependency not in ids for dependency in task.get("depends_on") or [])
+        if not accepted_task_matches(task, output, digests[task_id]) or any(
+            dependency not in ids for dependency in task.get("depends_on") or []
         ):
             raise ValueError(f"Approved compilation accepted task evidence is missing or changed for {task_id}")
     return items, results
@@ -322,10 +362,16 @@ def artifact_snapshot_digest(
         "binding": _get(context, "run_build_binding"),
         "files": files,
     }
+    theme_background = theme_background_reference(context, files)
+    if theme_background is not None and _get(context, "theme_capture_artifact_version_id"):
+        snapshot["theme_capture_artifact_version_id"] = _get(context, "theme_capture_artifact_version_id")
     if binary_assets:
         snapshot["binary_assets"] = {
             path: hashlib.sha256(content).hexdigest() for path, content in binary_assets.items()
         }
+    elif theme_background is not None:
+        path, digest = theme_background
+        snapshot["binary_assets"] = {path: digest}
     if _get(context, "revision_first_generation") is True:
         snapshot["revision_first_generation"] = True
     if revision:

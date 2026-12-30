@@ -66,7 +66,9 @@ export default function DownloadCenter({ payload = {}, onResponse, onCancel, col
             credentials: 'include',
           });
           if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`);
+            // Show the server's plain reason (for example, why the runtime cannot be exported).
+            const body = await response.json().catch(() => null);
+            throw new Error(typeof body?.detail === 'string' ? body.detail : `HTTP ${response.status}`);
           }
           const blob = await response.blob();
           const blobUrl = URL.createObjectURL(blob);
@@ -151,7 +153,9 @@ export default function DownloadCenter({ payload = {}, onResponse, onCancel, col
     <SurfaceCard
       title={payload.title || 'Download center'}
       subtitle={payload.summary || 'Review the generated files and finish the workflow when ready.'}
-      headerAction={<StatusPill label={`${files.length} file${files.length === 1 ? '' : 's'}`} tone="default" />}
+      headerAction={files.length > 0 ? (
+        <StatusPill label={`${files.length} file${files.length === 1 ? '' : 's'}`} tone="default" />
+      ) : null}
     >
       <div className="space-y-4">
         {downloadErrors.length > 0 ? (

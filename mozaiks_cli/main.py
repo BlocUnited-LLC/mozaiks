@@ -21,6 +21,7 @@ Commands:
     mozaiks gen <mode>        Convenience shortcut: generate from a prompt
     mozaiks migrations status Read-only generated-app migration health
     mozaiks package android  Package an existing app workspace for Android
+    mozaiks export <bundle>  Export a generated app with the exact runtime that built it
     mozaiks context index    Index local workspace App Intelligence
     mozaiks sync-agent-guidance  Sync app-local coding-agent guidance safely
     mozaiks info              Show current config and available presets
@@ -32,6 +33,7 @@ import sys
 from mozaiks_cli.commands import (
     add_command,
     context_command,
+    export_command,
     gen_command,
     info_command,
     init_command,
@@ -112,6 +114,12 @@ def create_parser():
         type=int,
         default=3000,
         help="Frontend port to use when launching Studio (default: 3000)",
+    )
+    quickstart_parser.add_argument(
+        "--build-validator",
+        action="store_true",
+        help="Build the local app test image from a clean source checkout before starting Studio, "
+             "or verify an explicit MOZAIKS_APP_RUNTIME_IMAGE_ID.",
     )
     quickstart_parser.add_argument(
         "--no-browser",
@@ -299,6 +307,12 @@ def create_parser():
         type=int,
         default=3000,
         help="Frontend port to use when launching Studio (default: 3000)",
+    )
+    studio_parser.add_argument(
+        "--build-validator",
+        action="store_true",
+        help="Build the local app test image from a clean source checkout before starting Studio, "
+             "or verify an explicit MOZAIKS_APP_RUNTIME_IMAGE_ID.",
     )
     studio_parser.add_argument(
         "--no-browser",
@@ -533,6 +547,27 @@ def create_parser():
         help="Export source and tooling without installing dependencies or compiling",
     )
 
+    export_parser = subparsers.add_parser(
+        "export",
+        help="Export a generated app bundle with the exact Mozaiks runtime that built it",
+        description=(
+            "Copy a generated app bundle after checking that the exact Mozaiks commit its "
+            "requirements.txt installs can be downloaded from GitHub. With --vendor-runtime, "
+            "build that commit into a wheel from this Mozaiks checkout and ship it in the bundle "
+            "instead. Nothing is pushed or published."
+        ),
+    )
+    export_parser.add_argument(
+        "bundle_dir",
+        help="App root containing app.json, provenance.yaml and requirements.txt "
+        "(for example generated/apps/<app>/<build>/app)",
+    )
+    export_parser.add_argument("--output", required=True, help="New or empty output directory")
+    export_parser.add_argument(
+        "--vendor-runtime", action="store_true",
+        help="Ship a runtime wheel built from the recorded Mozaiks commit instead of installing it from GitHub",
+    )
+
     # mozaiks info
     info_parser = subparsers.add_parser(
         "info",
@@ -594,6 +629,10 @@ def main():
                 sys.exit(result)
         elif args.command == "package":
             result = package_command.run(args)
+            if result:
+                sys.exit(result)
+        elif args.command == "export":
+            result = export_command.run(args)
             if result:
                 sys.exit(result)
         elif args.command == "context":

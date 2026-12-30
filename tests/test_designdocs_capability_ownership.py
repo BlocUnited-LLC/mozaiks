@@ -115,13 +115,25 @@ def test_subscription_state_module_normalized_before_storage(persistence):
     assert "update_subscription" not in facade["owned_mutations"]
 
 
-def test_disabled_monetization_cannot_select_managed_billing(persistence):
+@pytest.mark.parametrize("flag", [False, None, "true", 1])
+def test_disabled_monetization_cannot_select_managed_billing(persistence, flag):
     context = _context(managed=True)
-    context.set("monetization_enabled", False)
+    context.set("monetization_enabled", flag)
+    context.set("builder_options", {"monetization": {"enabled": True}})
     result = inventory._save(context, inventory._bundle(pricing=False))
-    assert result["outcome"] == "revise", result
-    assert "explicit monetization intent" in result["error"]
+    assert result["outcome"] == "reselect", result
+    assert result["reason"] == "pack_assignment_mismatch"
+    assert "Subscription assignment is disabled" in result["error"]
+    assert "mozaikspay" in result["error"]
+    assert context.get("experience_spec") is None
+    inventory.save_design_doc.use_ui_tool.assert_not_awaited()
     persistence[1].assert_not_called()
+
+
+def test_selector_cannot_pin_two_assignment_writers():
+    context = _context(managed=True)
+    with pytest.raises(ValueError, match="exactly one subscription assignment writer"):
+        pin_pack_choices(context, ["mozaikspay", "entitlement_dispatch"])
 
 
 def test_subscription_intent_does_not_select_a_provider(persistence):

@@ -220,8 +220,9 @@ other operator capabilities.
 ## Config Contract
 
 - `app/provenance.yaml` sits beside `app.json` because it describes app-bundle
-  lineage, not runtime configuration. `requirements.txt` remains the package
-  version source, app registry/artifact records remain the live hosted state,
+  lineage, not runtime configuration. It records the exact Mozaiks commit the
+  app installs (`runtime`). `requirements.txt` remains the package source and
+  pins that commit, app registry/artifact records remain the live hosted state,
   and app contracts remain the source of actual behavior. Provenance can
   reference those contracts so Studio, CI, and refinement workflows can explain
   which defaults and overlays shaped the bundle.

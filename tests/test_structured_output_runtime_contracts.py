@@ -86,7 +86,6 @@ def test_appgenerator_structured_outputs_load_task_batch_build_task_contract() -
         surface_id="app_shell",
         surface_kind="module",
         execution_target="AppGenerator",
-        initial_agent="ConfigMiddlewareAgent",
         description="Backend foundation task",
         initial_message="Execute only the backend foundation task.",
         owned_paths=["services/config.py"],
@@ -105,7 +104,12 @@ def test_appgenerator_structured_outputs_load_task_batch_build_task_contract() -
     )
 
     assert "AppChildWorkflowSpec" not in models
-    assert task.initial_agent == "ConfigMiddlewareAgent"
+    assert "initial_agent" not in task.model_dump()
+    assert "initial_agent" in models["BuildTaskBase"].model_fields
+    provider = _structured_mod.get_provider_response_model(registry["AppPlanAgent"])
+    task_schema = provider.model_json_schema()["properties"]["AppBuildPlan"]["properties"]["build_tasks"]["items"]
+    assert "initial_agent" not in task_schema["properties"]
+    assert "initial_agent" not in task_schema["required"]
     assert task.context_variables[1].key == "current_build_task_id"
 
 
@@ -127,6 +131,14 @@ def test_app_plan_context_variables_are_task_local() -> None:
 
     validated = model.model_validate(payload)
     assert validated.AppBuildPlan.build_tasks[0].context_variables[0].key == "task_run_mode"
+
+    proposed = deepcopy(payload)
+    proposed["AppBuildPlan"]["build_tasks"][0]["initial_agent"] = "ServiceAgent"
+    with pytest.raises(ValidationError) as error:
+        model.model_validate(proposed)
+    assert [(item["loc"], item["type"]) for item in error.value.errors()] == [
+        (("AppBuildPlan", "build_tasks", 0, "initial_agent"), "extra_forbidden"),
+    ]
 
     invalid = deepcopy(payload)
     invalid["AppBuildPlan"]["context_variables"] = []

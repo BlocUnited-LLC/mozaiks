@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any, cast
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.audit.audit_logger import AuditLogger, get_audit_logger
 from mozaiksai.core.ports.entitlement import EntitlementPort, NoOpEntitlementAdapter
+from mozaiksai.core.runtime.app.entitlements import ConfiguredEntitlementAdapter
 from mozaiksai.core.runtime.app.module_loader import (
     ModuleReaction,
     SettingDef,
@@ -85,6 +86,13 @@ from mozaiksai.core.runtime.persistence import (
     PersistencePrincipal,
     PlatformModuleDeclarations,
 )
+from mozaiksai.core.runtime.persistence.collection_writes import (
+    EXPECTED_UPDATED_AT,
+    RecordConflictError,
+    RecordVersion,
+    record_version_candidate,
+)
+from mozaiksai.core.runtime.persistence.intent_loader import iter_data_contract_collections
 from mozaiksai.core.runtime.persistence.request_scope import (
     bind_persistence_principal,
     current_persistence_principal,
@@ -198,6 +206,7 @@ class ModuleResult:
     error_code: str | None = None
     rejected_events: tuple[ModuleEventRejection, ...] = ()
     caller_reason: str | None = None
+    capability_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -488,11 +497,17 @@ class ModuleExecutor:
             result = replace(result, rejected_events=tuple(rejected_events))
         return result
 
+    async def check_access(self, request: ModuleRequest) -> ModuleResult:
+        """Check permission and plan gates only. A real dispatch still applies every policy."""
+        return await self._dispatch(request, None, [], access_only=True)
+
     async def _dispatch(
         self,
         request: ModuleRequest,
         context: ModuleContext | None,
         rejected_events: list[ModuleEventRejection],
+        *,
+        access_only: bool = False,
     ) -> ModuleResult:
         # The token guard loads runtime app contracts. Importing it while this
         # module is initialized creates a cycle when a consumer imports the
@@ -601,7 +616,8 @@ class ModuleExecutor:
                 error_code="PERMISSION_DENIED",
             )
 
-        # Entitlement check — only when the action declares an entitlement_gate.
+        # An explicit gate takes priority. Generated features that started out
+        # shared can move between plans without rewriting their manifest.
         # Enforce-mode dispatch always runs it; trusted_bypass authorities
         # (closed server-owned kinds only) skip both checks. The plan lookup
         # is keyed only by the verified identity: requested user, tenant and
@@ -609,6 +625,8 @@ class ModuleExecutor:
         # verified identity holds only what the app grants everyone.
         if dispatch_authority.permission_mode == "enforce":
             capability_id = self._action_entitlements.get(request.module, {}).get(request.action)
+            if capability_id is None and isinstance(self._entitlement_checker, ConfiguredEntitlementAdapter):
+                capability_id = self._entitlement_checker.feature_for_action(request.module, request.action)
             if capability_id:
                 identity = request.persistence_principal
                 ent_result = await self._entitlement_checker.check(
@@ -634,16 +652,23 @@ class ModuleExecutor:
                         reason="entitlement required",
                         entitlement_check=entitlement_check,
                     )
+                    if ent_result.reason in {"catalog_unavailable", "error"}:
+                        await self._finalize_dispatch_audit(denied_audit, error="ENTITLEMENT_UNAVAILABLE")
+                        return ModuleResult(success=False, error="Could not verify access.", error_code="ENTITLEMENT_UNAVAILABLE")
                     await self._finalize_dispatch_audit(denied_audit, error="ENTITLEMENT_REQUIRED")
                     return ModuleResult(
                         success=False,
                         error=f"Entitlement required for {request.module}.{request.action}: {capability_id}",
                         error_code="ENTITLEMENT_REQUIRED",
+                        capability_id=capability_id,
                     )
             else:
                 entitlement_check = ModuleEntitlementCheck(checked=False, status="not_applicable")
         else:
             entitlement_check = ModuleEntitlementCheck(checked=False, status="skipped")
+
+        if access_only:
+            return ModuleResult(success=True, capability_id=entitlement_check.capability_id)
 
         dispatch_audit = replace(
             dispatch_audit,
@@ -768,16 +793,40 @@ class ModuleExecutor:
                     {"result_record_key": record_key, "module_id": request.module, "action_id": request.action}
                     if record_key is not None else {}
                 )
+                params = request.params
+                required = (input_schema.get("required") or ()) if isinstance(input_schema, dict) else ()
+                if (
+                    EXPECTED_UPDATED_AT in required and self._data_contract is not None
+                    and not isinstance(context, WorkflowResultActionContext)
+                ):
+                    # An unrelated collection must not reserve a business parameter.
+                    # Keep ambiguous targets and invalid timestamps on the fail-closed path.
+                    collections = [
+                        collection for owner, kind, collection in iter_data_contract_collections(self._data_contract)
+                        if owner == request.module and kind == "module" and collection.get("entity")
+                        and record_version_candidate(collection, required)
+                    ]
+                else:
+                    collections = []
+                if collections:
+                    if not isinstance(context.persistence, MongoPersistenceContext):
+                        raise ModuleInputValidationError("A versioned action requires record storage.")
+                    try:
+                        version = RecordVersion.from_request(request.module, collections, required, params)
+                        context.persistence.require_record_version(version)
+                    except (ValueError, OverflowError) as exc:
+                        raise ModuleInputValidationError("Reload the record to obtain a valid version.") from exc
+                    params = {key: value for key, value in params.items() if key != EXPECTED_UPDATED_AT}
                 with bind_persistence_principal(str(request.app_id or "").strip(), request.persistence_principal, **capture):
                     if inspect.iscoroutinefunction(action_fn):
-                        coro = action_fn(context, **request.params)
+                        coro = action_fn(context, **params)
                         result = (
                             await asyncio.wait_for(coro, timeout=timeout)
                             if timeout is not None
                             else await coro
                         )
                     else:
-                        result = action_fn(context, **request.params)
+                        result = action_fn(context, **params)
             finally:
                 # Every terminal audit of this dispatch names the events the
                 # handler emitted that were rejected, whatever its outcome.
@@ -809,6 +858,14 @@ class ModuleExecutor:
                 success=False,
                 error="Required service is unavailable.",
                 error_code="DEPENDENCY_UNAVAILABLE",
+            )
+        except RecordConflictError:
+            await self._finalize_dispatch_audit(
+                replace(dispatch_audit, outcome="failed", reason="RECORD_CONFLICT"), error="RECORD_CONFLICT",
+            )
+            return ModuleResult(
+                success=False, error="The record changed. Reload and review it before trying again.",
+                error_code="RECORD_CONFLICT",
             )
         except ModuleRecordNotFoundError:
             await self._finalize_dispatch_audit(

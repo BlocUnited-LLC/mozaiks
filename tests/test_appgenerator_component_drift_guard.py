@@ -421,6 +421,49 @@ def test_custom_page_file_exists_but_not_registered_fails() -> None:
     ]
 
 
+def _render_custom_page(source: str) -> str:
+    from mozaiksai.core.workflow.generator_support.code_files import (
+        extract_code_file_map_from_payload,
+    )
+    from tests.test_appgenerator_save_app_schema import _custom_route_bundle
+
+    bundle = _custom_route_bundle()
+    page = bundle["page_files"][0]
+    page["content"] = source
+    files = extract_code_file_map_from_payload({"manifest": None, "pages": [], "custom_route_bundle": bundle})
+    return files[page["path"]]
+
+
+def test_custom_page_materializes_one_missing_page_frame_import() -> None:
+    header = "'use client';\r\n// résumé\r\n"
+    body = (
+        "import { RecordWorkflowAction } from '@mozaiks/chat-ui';\r\n"
+        "export default function Demo() { return <PageFrame><RecordWorkflowAction /></PageFrame>; }\r\n"
+    )
+    expected = header + body.replace("import { RecordWorkflowAction", "import { PageFrame, RecordWorkflowAction")
+    assert _render_custom_page(header + body) == expected
+    assert _render_custom_page(expected) == expected
+    assert _render_custom_page("export default () => <PageFrame />;") == (
+        "import { PageFrame } from '@mozaiks/chat-ui';\nexport default () => <PageFrame />;"
+    )
+
+
+@pytest.mark.parametrize("source", [
+    "import { Frame as PageFrame } from './frame'; export default () => <PageFrame />;",
+    "import { PageFrame as Frame } from '@mozaiks/chat-ui'; export default () => <Frame />;",
+    "import PageFrame from './local'; export default () => <PageFrame />;",
+    "function PageFrame() {} export default () => <PageFrame />;",
+    "export default ({ PageFrame }) => <PageFrame />;",
+    "export default PageFrame => <PageFrame />;",
+    "export default (props) => { const { frame: PageFrame } = props; return <PageFrame />; };",
+    r"const PageFr\u0061me = Local; export default () => <PageFrame />;",
+    "/* <PageFrame /> */ export default () => <other.PageFrame title='<PageFrame>' />;",
+    "export default () => <PageFrame>",
+])
+def test_custom_page_preserves_authored_or_ambiguous_page_frame(source: str) -> None:
+    assert _render_custom_page(source) == source
+
+
 @pytest.mark.parametrize("defect", [None, "missing_binding", "missing_file", "unregistered_file"])
 def test_custom_registry_resolves_key_through_actual_import_binding(defect) -> None:
     from mozaiksai.core.workflow.generator_support.code_files import _custom_route_bundle_code_files

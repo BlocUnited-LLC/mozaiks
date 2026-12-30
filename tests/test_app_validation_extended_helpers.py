@@ -30,13 +30,13 @@ test_app_validation_ast_helpers.py:
     - valid generated_files → file paths sanitized and returned
     - path with leading slash → stripped
 
-  _all_method_nodes:
+  service_entrypoints:
     - empty module → {}
-    - module with no classes → {}
+    - module-level functions included
     - class with methods → method names in result
     - async method included
     - duplicate method name → first occurrence kept
-    - non-class top-level nodes ignored
+    - unrelated assignments ignored
 
   _input_schema_required_fields:
     - no input_schema → empty set
@@ -51,13 +51,13 @@ from __future__ import annotations
 import ast
 
 from factory_app.workflows.AppGenerator.tools.app_validation import (
-    _all_method_nodes,
     _append_command_output,
     _input_schema_required_fields,
     _normalize_module_yaml,
 )
 from factory_app.workflows.AppGenerator.tools.code_file_utils import admitted_app_file_map
 from mozaiksai.core.workflow.agents.factory import ContextVariablesBridge
+from mozaiksai.core.workflow.generator_support.module_authored_code import service_entrypoints
 
 # ---------------------------------------------------------------------------
 # 1. _append_command_output
@@ -198,7 +198,7 @@ class TestGeneratedFilesFromContext:
 
 
 # ---------------------------------------------------------------------------
-# 4. _all_method_nodes
+# 4. service_entrypoints
 # ---------------------------------------------------------------------------
 
 def _parse_to_module(source: str) -> ast.Module:
@@ -208,23 +208,22 @@ def _parse_to_module(source: str) -> ast.Module:
 class TestAllMethodNodes:
     def test_empty_module_returns_empty(self):
         tree = _parse_to_module("")
-        assert _all_method_nodes(tree) == {}
+        assert service_entrypoints(tree) == {}
 
-    def test_module_with_no_classes_returns_empty(self):
-        source = "x = 1\ndef top_level(): pass\n"
-        tree = _parse_to_module(source)
-        assert _all_method_nodes(tree) == {}
+    def test_module_functions_take_precedence_over_unrelated_class_methods(self):
+        tree = _parse_to_module("x = 1\nclass Helper:\n    def revise(self): pass\nasync def revise(ctx, params): pass\n")
+        assert service_entrypoints(tree) == {"revise": tree.body[-1]}
 
     def test_class_method_included(self):
         source = "class MyHandler:\n    def list_orders(self): pass\n"
         tree = _parse_to_module(source)
-        result = _all_method_nodes(tree)
+        result = service_entrypoints(tree)
         assert "list_orders" in result
 
     def test_async_method_included(self):
         source = "class MyHandler:\n    async def list_orders(self): pass\n"
         tree = _parse_to_module(source)
-        result = _all_method_nodes(tree)
+        result = service_entrypoints(tree)
         assert "list_orders" in result
 
     def test_duplicate_method_name_first_class_wins(self):
@@ -233,7 +232,7 @@ class TestAllMethodNodes:
             "class B:\n    def my_method(self): return 'b'\n"
         )
         tree = _parse_to_module(source)
-        result = _all_method_nodes(tree)
+        result = service_entrypoints(tree)
         # "setdefault" means first class wins
         assert "my_method" in result
 
@@ -245,7 +244,7 @@ class TestAllMethodNodes:
             "    def delete(self): pass\n"
         )
         tree = _parse_to_module(source)
-        result = _all_method_nodes(tree)
+        result = service_entrypoints(tree)
         assert "create" in result
         assert "update" in result
         assert "delete" in result

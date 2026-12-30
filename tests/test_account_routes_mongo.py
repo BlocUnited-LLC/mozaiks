@@ -206,7 +206,7 @@ async def test_rendered_account_handler_exports_and_deletes_only_the_owners_rows
     rows = exported.json()[f"{host.module}_tasks"]
     assert len(rows) == 105 and {row["user_id"] for row in rows} == {"alice"}
     assert rows[0] == {"task_id": "a-000", "user_id": "alice", "title": "Task 0",
-                       "created_at": "2026-09-01T00:00:00", "updated_at": "2026-09-01T00:00:00"}
+                       "created_at": created.isoformat(), "updated_at": created.isoformat()}
     deleted = await host.http.request("DELETE", "/api/account", headers=headers, json={"user_id": "bob"})
     assert deleted.status_code == 200
     assert deleted.json()["results"] == {host.module: {"deleted_count": 105}}

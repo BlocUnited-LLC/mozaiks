@@ -120,8 +120,8 @@ tools:
   file: save_admin_registry.py
   function: save_admin_registry
   description: >
-    Persist AdminRegistryOutput to context. Saves admin_registry for downstream
-    page-ref validation and writes admin/admin_registry.yaml into the accumulated bundle. Called automatically after AdminRegistryAgent speaks.
+    Stage new-app page overrides for assembly, or save the complete registry
+    for an existing app or repair. Called automatically after AdminRegistryAgent speaks.
   tool_type: Agent_Tool
   auto_tool_call: true
   bind_to_agent: false
@@ -272,13 +272,13 @@ tools:
         properties: {}
         additionalProperties: true
 - agent: AppValidationAgent
-  file: app_validation.py
-  function: validate_app_bundle_from_request
+  file: studio_validation.py
+  function: validate_studio_build
   description: >
     Deterministically validate the generated app bundle from AppValidationAgent's
     structured request. Materializes auth scaffolding from assembled app.json
     before every validation, then runs app build validation, agent-backend checks when
-    agent backend context exists, and module/page wiring checks. Called
+    agent backend context exists, module/page wiring and configured browser checks. Called
     automatically after AppValidationAgent speaks.
   tool_type: Agent_Tool
   auto_tool_call: true

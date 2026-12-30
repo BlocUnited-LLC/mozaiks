@@ -49,6 +49,31 @@ def test_getting_started_explains_how_to_start_again() -> None:
     assert "Then open a new PowerShell before running `mozaiks`" not in doc
 
 
+def test_getting_started_builds_the_app_test_image_before_quickstart() -> None:
+    # Keep the manual setup for users who prefer to supply their own pin.
+    doc = _read("docs/getting-started.md")
+
+    assert "--build-validator" in doc
+    assert "### Build the app test image" in doc
+    assert "infra/docker/Dockerfile.preview" in doc
+    assert "--build-arg MOZAIKS_SOURCE_REVISION=" in doc
+    assert "python -m mozaiksai.source_revision --clean-head --root ." in doc
+    assert "MOZAIKS_APP_RUNTIME_IMAGE_ID" in doc
+    assert doc.index("### Build the app test image") < doc.index("python -m mozaiks quickstart")
+    # npm ci keeps the tracked lockfile unchanged, which app downloads require.
+    assert "npm --prefix web_shell ci" in doc
+    assert doc.index("npm --prefix web_shell ci") < doc.index("python -m mozaiks quickstart")
+    # Studio labels the step after acceptance "Activate"; /promote is only the API path.
+    assert "promote it" not in doc
+
+
+def test_local_model_advice_does_not_need_signed_in_admin_settings() -> None:
+    # With AUTH_ENABLED=false the AI model settings answer 403, so local setup
+    # advice must restrict models through provider keys instead.
+    for path in ("docs/local-setup.md", "docs/model-configuration.md"):
+        assert "allow only Gemini in" not in " ".join(_read(path).split()), path
+
+
 def test_getting_started_clarifies_workspace_terms() -> None:
     doc = _read("docs/getting-started.md")
     normalized = " ".join(doc.split())

@@ -226,7 +226,31 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
         return self._live_ag2_workflow_runs.pop(chat_id, None)
 
     async def close_live_ag2_workflow_runs(self) -> None:
-        """Close process-local paused runs and their owned AG2 resources."""
+        """Settle this host's turns before closing paused runs and the database."""
+        loop = asyncio.get_running_loop()
+        current = asyncio.current_task()
+
+        def owned_pending(tasks):
+            return {
+                task for task in tasks.values()
+                if task is not current and not task.done() and task.get_loop() is loop
+            }
+
+        # Accepted writes can outlive their HTTP/WS request. Allow persistence
+        # and waiter delivery to finish before interrupting any workflow.
+        finalizers = owned_pending(getattr(self, "_tool_call_response_tasks", {}))
+        if finalizers:
+            await asyncio.wait(finalizers)
+
+        # Cancel concurrently. Each turn unwinds its own holder-checked lease
+        # while Mongo is open. A second cancellation can interrupt that release.
+        turns = owned_pending(self._background_tasks)
+        for task in turns:
+            if not task.cancelling():
+                task.cancel()
+        if turns:
+            await asyncio.wait(turns)
+
         live_runs = tuple(self._live_ag2_workflow_runs.values())
         self._live_ag2_workflow_runs.clear()
         for live_run in live_runs:
@@ -1326,21 +1350,30 @@ class SimpleTransport(WebSocketProtocolMixin, WorkflowBridgeMixin, GeneralModeMi
         deterministic replay mechanism.
         """
         try:
+            from mozaiksai.core.session import get_session_router_for_chat
+
             conn_meta = self.connections.get(chat_id) or {}
             app_id = conn_meta.get('app_id')
-            workflow_startup_mode = None
-            if not app_id:
-                raise RuntimeError("Missing app_id for resume")
-
+            user_id = conn_meta.get('user_id')
             workflow_name = conn_meta.get('workflow_name')
-            if workflow_name:
-                try:
-                    from mozaiksai.core.workflow.workflow_manager import workflow_manager
+            if not workflow_name:
+                # General-only carriers have no workflow transcript to resume.
+                return
+            if not app_id or not user_id or conn_meta.get('websocket') is not websocket:
+                raise ValueError("Missing connection identity")
+            # A client can request another replay long after the handshake.
+            # Recheck the same stored identity and binding as a reconnect.
+            try:
+                await get_session_router_for_chat(app_id=app_id, user_id=user_id, chat_id=chat_id)
+            except Exception as exc:
+                raise ValueError("Workflow session is unavailable") from exc
 
-                    cfg = workflow_manager.get_config(str(workflow_name)) or {}
-                    workflow_startup_mode = cfg.get('workflow_startup_mode')
-                except Exception:
-                    workflow_startup_mode = None
+            workflow_startup_mode = None
+            try:
+                cfg = workflow_manager.get_config(str(workflow_name)) or {}
+                workflow_startup_mode = cfg.get('workflow_startup_mode')
+            except Exception:
+                workflow_startup_mode = None
 
             # Use the AG2-aligned replayer so visibility filtering and UI tool replay
             # semantics stay consistent with live events (no leaking hidden agents).

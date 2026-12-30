@@ -34,6 +34,12 @@ the run once rather than asking for a reply that would repeat the same checks.
 Messages distinguish incomplete validation from an unavailable environment and
 do not assert that an unverified app is defect-free.
 
+When the gate requests task recovery or assigns an artifact repair, the Studio
+auto-tool reports `pending` to chat. The failed checks remain in the validation
+evidence and export stays blocked. This keeps an intermediate rejection from
+leaving a permanent failure warning after the correction succeeds. If the gate
+ends the run, the tool reports `failed` and the blocking message remains visible.
+
 Build execution failures use that same approved-task repair policy after acceptance
 passes. TypeScript, webpack and supported Vite diagnostics resolve only against the
 actual staged app root and build working directory; ANSI formatting grants no path
@@ -58,10 +64,16 @@ validation tool sets that purpose itself even when supplied other metadata.
 Before candidate files are staged, build validation requires a locally inspected
 immutable image ID in `MOZAIKS_APP_RUNTIME_IMAGE_ID` and runs that exact image.
 No image is pulled automatically. On Windows, `scripts/run-studio.ps1` and
-`scripts/run-backend.ps1` build `infra/docker/Dockerfile.preview` from the
-checkout as `mozaiks-sandbox:local` and start the backend with that image's ID,
+`scripts/run-backend.ps1` build `infra/docker/Dockerfile.preview` as
+`mozaiks-sandbox:local` and start the backend with that image's ID,
 unless the ID is already set in the shell or `.env`
-(`scripts/validator-image.ps1`). When the operator explicitly selects
+(`scripts/validator-image.ps1`). When no packaged Mozaiks file in the checkout
+has an uncommitted, hidden or ignored change, the script builds the image from
+that commit's files (`git archive`) and labels it
+`org.mozaiks.source-revision=<commit>`; otherwise it builds the working files
+and records no commit. Studio pins a generated app to its own
+commit only when that label equals it, so the app installs the runtime its
+checks ran on (otherwise `RUNTIME_REVISION_MISMATCH`). When the operator explicitly selects
 `MOZAIKS_APP_VALIDATION_STRATEGY=docker` and no well-formed image ID is set,
 AppPlanAgent's second auto tool (`require_app_validation_setup`, which runs
 after `review_app_build_plan` in the same turn) withdraws the reviewed plan and
@@ -95,6 +107,35 @@ commands cannot replace these checks. The same checks run for Docker and E2B.
 Compilation does not bind or invent app identity before export. Static acceptance
 still checks schemas, references, module implementation, and runtime loading.
 Interactive runtime/browser acceptance is a separate step, not implied by a build.
+
+Studio runs AppGenerator's validation tool after each candidate and sends
+verified failures back through the approved task inventory. The compiler
+fallback accepts a single source location from the failed canonical Python or
+Vite command after sandbox teardown. A successful static scan preserves the
+last repair outcome. If a worker saves a response and the same diagnostic
+recurs, Factory stops selecting that task for the unchanged failure.
+
+For local Docker validation with a pinned preview image, install Python
+Playwright and its Chromium browser in the Studio environment and set
+`MOZAIKS_APP_BROWSER_CHECKS=1` before starting Studio. This optional check
+runs automatically after a passing build, including saved draft revalidation.
+It boots an offline candidate under the build owner. Chromium fills supported
+public, text-only schema forms with a unique value and intercepts the submit
+before it writes data. A missing required key or a forbidden extra key must
+match both the observed payload and a defect in that page's submit mapping.
+Only the page's approved task can be selected. Factory gives that worker its
+accepted prerequisites and repeats validation after the response. The page
+compiler folds typed modal targets into action payloads before checking
+reachability so a repair preserves existing controls without adding duplicates.
+
+The result lives in `app_validation_result.generated_ui_browser`. Export
+requires matching snapshot and image evidence and repeats the check when
+export scaffolding changes the snapshot. Unsupported apps, including apps
+requiring sign-in, get `not_applicable` with zero checks. A missing runner,
+stale snapshot, timeout or failed cleanup blocks export without dispatching
+a worker. This check covers request construction. A separate journey must
+still verify writes, reloads, authorization and other user-visible behavior.
+
 AppGenerator's runtime smoke seeds subscription assignments in its disposable
 database from the configured assignment store and the declared data-contract
 fields and unique indexes. This gives each synthetic user a distinct valid
@@ -143,16 +184,32 @@ source and installed dependencies against the candidate's framework pin and
 provenance before claiming exact candidate behavior. Source is staged once,
 read-only to the app UID. Docker has no network or published ports, and the
 per-app Vite dependency cache uses a bounded disposable `.vite-apps` tmpfs.
+The sealed container reserves up to 512 MiB of temporary space for MongoDB
+journal files and diagnostics within its existing 2 GiB memory limit.
 The manager returns health and identity without a preview URL. This does not
 provide a browser preview or authorize promotion. It boots the framework
-platform host; authenticated apps need a future preview-scoped OIDC setup, and
-hosted product entrypoints need a trusted fixed host selection before their
-behavior can be claimed. A trusted caller must verify the owner and build
+platform host. Hosted product entrypoints need a trusted fixed host selection
+before their behavior can be claimed. A trusted caller must verify the owner and build
 identity before stopping the session through the existing manager. Generic
 preview routes hide sealed sessions. Boot health is a point-in-time result:
 repeated create calls can return the cached active state. An authorized caller
 must use `status()` and account for its ten-second health-check interval before
 reporting a session as currently live.
+
+For [automatic private record checks](../foundations/app-intelligence-user-journey.md#automatic-private-record-checks),
+Factory supplies a fresh public verification key to the internal sealed
+candidate manager. The pinned preview image must include
+`mozaiksai.core.sandbox.preview_identity`. The image serves that key on
+loopback for the platform JWT verifier. The host keeps the signing key and
+issues short-lived test identities for one app and workspace. Each browser
+context verifies its own ordinary profile through `/api/me` before testing.
+There is no Studio sign-in, operator credential, external identity provider
+or live app data in this check. Interactive preview sign-in is unchanged.
+
+The manager checks the authenticated manifest and auth contract before
+allocation. It refuses to reuse an active session for a new key. A missing
+verifier or an incomplete run leaves permission coverage unverified. The
+preview ledger and journey report contain no signing keys or user tokens.
 
 The E2B adapter also recognizes the internal sealed candidate purpose. It
 requires a specific `template:build_id` reference and rejects guest environment
@@ -295,14 +352,28 @@ recreate it rather than launching a partially updated app. Cleanup retains state
 
 ### Local Docker setup
 
-Build the preview image from the same checkout as the Factory host:
+Build the preview image from the commit the Factory host runs, recording that
+commit, from the root of that checkout:
 
 ```bash
-docker build -f infra/docker/Dockerfile.preview -t mozaiks-sandbox:local .
+rev="$(python -m mozaiksai.source_revision --clean-head)" &&
+git archive "$rev" | docker build -t mozaiks-sandbox:local -f infra/docker/Dockerfile.preview   --build-arg MOZAIKS_SOURCE_REVISION="$rev" -
 ```
+
+`--clean-head` prints the checkout's commit only when no packaged Mozaiks file
+has an uncommitted, hidden or ignored change, the same check Studio applies,
+and `git archive` sends exactly that commit's files. Then set
+`MOZAIKS_APP_RUNTIME_IMAGE_ID` to the ID from
+`docker image inspect --format '{{.Id}}' mozaiks-sandbox:local`. An image
+built without `MOZAIKS_SOURCE_REVISION`, or from another commit, still
+validates apps, but they cannot be downloaded (`RUNTIME_REVISION_MISMATCH`):
+Studio pins an app only to a commit the image records. On Windows,
+`scripts/run-studio.ps1` builds the image this way.
 
 The image includes the installed OSS runtime, frontend dependencies, and Mongo.
 Generated `requirements.txt` installs against the image's dependency constraints.
+The preview drops the bundle's Mozaiks runtime line before installing, because
+the image already is the runtime; only the app's other packages are installed.
 The requirements scanner maps `bson` imports to `pymongo`, which supplies the
 MongoDB driver's BSON implementation.
 The install runs in the sandbox user's site directory with pip's

@@ -146,9 +146,11 @@ def prepare_bundle_repair(
         inventory = {}
     # A selected proposal which reaches validation without a settled save has
     # uncertain execution. Do not silently dispatch it again after interruption.
-    if select_repairs and active and active.get("status") == "selected":
-        active = {**active, "status": "interrupted"}
-    if select_repairs and active:
+    # A passing intermediate gate clears the active proposal too. Archive it
+    # before the compiler or browser can select the very same failure again.
+    if active:
+        if active.get("status") == "selected":
+            active = {**active, "status": "interrupted"}
         history.append(active)
     chosen = None
     no_progress = False
@@ -228,6 +230,10 @@ def prepare_bundle_repair(
             f"Repair approved task {task['task_id']} only, preserving its identities and public contracts.",
             "Read generated_files and the accepted prerequisite contracts. Emit only the allowed paths; preserve unrelated files.",
             "Allowed paths: " + ", ".join(chosen["allowed_paths"]),
+            *([
+                "Include the complete existing manifest in AppSchemaOutput even for a page-only correction. "
+                "save_app_schema requires it. Keep the manifest unchanged unless it is itself an approved repair target.",
+            ] if task["initial_agent"] == "AppSchemaAgent" else []),
             *[f"- {error}" for error in target_errors],
             *([
                 "Your previous output for this task was rejected and nothing was saved. Correct this as well:",
@@ -253,6 +259,10 @@ def prepare_bundle_repair(
         "selected_task_ids": sorted(tried | ({chosen["task_id"]} if chosen else set())),
         "retried_task_ids": sorted(retried | ({chosen["task_id"]} if chosen and "previous_rejection" in chosen else set())),
     }
+    # Only this validation consumed the saved response. History survives
+    # later validations (including export) and cannot identify a fresh repair.
+    if scan.get("passed") and active.get("status") == "responded" and active.get("request_id"):
+        result["repaired_paths"] = active.get("saved_paths") or []
     for suffix, value in {
         "status": status, "target": result["target_agent"], "attempt_count": attempts,
         "max_attempts": max_attempts, "request": request, "errors": errors,

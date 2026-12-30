@@ -1575,12 +1575,15 @@ async def test_recorded_dead_bundle_fails_for_its_known_runtime_reasons(mongo):
             "LookupError: Record not found (at modules/task_management/backend/repo.py:",
             "modules/task_management/backend/repo.py",
         ),
-        "entitlement.task_management.summarize_tasks.entitled_allowed": (
-            "got 402 ENTITLEMENT_REQUIRED", "config/subscriptions.yaml",
-        ),
-        "entitlement.task_management.update_task.entitled_allowed": (
-            "got 402 ENTITLEMENT_REQUIRED", "config/subscriptions.yaml",
-        ),
+        # A missing assignment alias prevents verification for both callers.
+        # A normal upgrade prompt here would incorrectly treat an outage as a paywall.
+        **{
+            f"entitlement.task_management.{action}.{probe}": (
+                "got 500 ENTITLEMENT_UNAVAILABLE", "data/contract.json",
+            )
+            for action in ("summarize_tasks", "update_task")
+            for probe in ("default_plan_denied", "entitled_allowed")
+        },
     }
     assert set(failed) == set(expected)
     for check, (fragment, path) in expected.items():

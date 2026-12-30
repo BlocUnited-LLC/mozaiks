@@ -328,6 +328,41 @@ the baseline for deciding whether the proposed design widens a write.
 The record key selects a row for an update and is added to the generated action
 schema. A workflow that saves a computed field uses its reviewed internal
 result action. The public update entry lists only the fields a person can edit.
+When a required server field is excluded from create, declare its typed
+default in the collection. An automatic repair must preserve that exclusion.
+DesignDocs keeps the omitted field names across retries and resume until
+owner review, so replacing an explicit list with implicit writes or adding
+server fields to a client request cannot resolve a missing default. A reviewed
+request for changes starts a new proposal.
+
+An on-demand answer about a selected record can stay on its page. In that
+case the app workflow surface carries a `page_input` binding.
+
+```json
+{
+  "route": "/reports",
+  "module_id": "reports",
+  "collection": "entries",
+  "fields": ["original", "proposal"]
+}
+```
+
+The route identifies a custom React page. The workflow uses its design
+surface ID to bind the visible user-initiated conversation. The input names
+come from a single app collection and must be caller-writable scalar fields.
+Dates travel as strings. For a selected child, reference its own collection
+instead of sending a parent document. Keep the record selector, scope,
+ownership, credentials and unrelated data out of the prompt. These inputs
+are untrusted content and grant no access.
+
+This binding adds no business event, result mutation or history collection.
+Other surfaces omit it or set it to null. Keep committed events, reviewed
+result writes and role checks when a workflow performs automatic work or
+the product must store its results. An internal result action restricts
+open canonical writes on every app-wide collection in the same module.
+Design that boundary around approved protected writes, the existing
+ownership policy or a separate owner for the result records.
+
 Each declared operation therefore has exactly one admissible request
 (`approved_write_request`), and the module loader refuses any other. The
 module contract task's prompt lists these requests for its module. Because
@@ -344,7 +379,33 @@ action identifiers. The saved design stays in the artifact store.
 See the [collection lifecycle example](../app/data-contracts.md#surfaces).
 
 Design surfaces declare `custom_reads` beside `owned_mutations` for actions such
-as dashboard summaries. Code supplies canonical entity list/get reads and, for
+as dashboard summaries. When a public app-owned custom mutation requires the
+named string ID of exactly one collection with a required non-null managed
+`updated_at`, AppGenerator adds the required string `expected_updated_at` to
+the action request. This happens before page generation. Fixture setup and
+target actions use the timestamp from the same response item as the ID.
+If a service also requires `updated_at`, the smoke fixture must bind both
+inputs to that same row and version. The runtime consumes `expected_updated_at`
+before dispatch. The service receives its declared `updated_at`. A literal
+timestamp or a timestamp from another setup step fails validation.
+The page and assembly checks reject direct calls missing the precondition.
+ServiceAgent receives the admitted action's remaining backend parameters.
+Service admission rejects direct reads of the consumed key and identifies
+the method and owned source file for repair. Final validation also checks
+module-level functions and class methods, including delegated actions from
+an inherited handler. The [runtime smoke gate](../app/generated-app-functional-acceptance.md#runtime-smoke-gate)
+executes the decisions and edits against stored records. The executor also
+checks dynamic payloads at runtime. See the
+[record precondition](../app/data-contracts.md#reviewed-changes-to-one-record).
+
+This rule does not infer mutations from verbs or extend pack manifests,
+internal workflow receivers, grants, canonical CRUD requests or custom reads.
+An unrelated refinement preserves inherited action contracts. To upgrade a
+saved unversioned app, revise the module manifest, fixtures and its callers
+together. The ordinary generated update of a versioned collection also checks
+and advances the stored timestamp so that an open approval becomes stale.
+
+Code supplies canonical entity list/get reads and, for
 every collection whose `lifecycle.write_mode` is `module_action` and whose
 `lifecycle.module_writes` is absent or null, the canonical
 `create_<entity>`, `update_<entity>` and `delete_<entity>` writes. Their ids
@@ -362,6 +423,100 @@ counts only when an index keeps it to one record per owner, as the account
 split's per-user collections declare. DesignDocs save clears any other
 `search_by` to null and records the change in `field_normalizations`; a
 recorded design is compiled as saved and is not re-checked.
+For a Mongo-backed record with no declared entity ID or `id`, an abbreviated
+entity ID can carry the exact same identity as `_id`. It must be uniquely
+indexed in scope, a required non-null string without an enum, and a suffix
+of the full entity ID at a word boundary. An empty default requires that
+field as `search_by`. The exact default `"server-assigned"` also permits
+an unset `search_by` when only one field declares that marker. In that case
+get requests keep using `_id`. Assignment replaces only a missing field or
+its own declared placeholder on insert. The explicit module
+writes must include create and exclude that field from every client input.
+Scope and owner fields never qualify. For example, a `ProjectTask` may declare
+`task_id` this way. Mongo assigns both values at insert. Existing records
+are unchanged. Prefer `project_task_id` with a null default for new designs.
+
+DesignDocs records a correction to `server-assigned` when a new design
+gives one eligible, immutable, scope-unique abbreviated ID a fixed default
+that would collide on the second insert. It preserves natural keys and
+client-writable fields. Ambiguous assignments and already assembled contracts
+with a conflicting default fail validation. Regenerate the affected contract
+and module schema before use. Existing rows are never rekeyed automatically.
+
+A server-assigned alias identifies the reviewed row for custom mutations
+and page selection even when `search_by` is null. The canonical get selector
+does not change. Neither the alias nor the storage ID is a workflow input.
+A declared record precondition must resolve to one versioned collection.
+Once a collection owns the ID, a writable reference with the same name on
+another collection does not compete for it. This includes implicit CRUD
+when `module_writes` is absent or null. An empty list grants no writes.
+Conflicting primary keys, lookups and server-assigned IDs remain ambiguous.
+A request for a matching entity ID without a valid version target fails
+before the handler can write.
+
+Canonical create/update responses declare Mongo `_id` when it is the generated
+ID. Custom writes may return a public ID only. Page admission and final
+validation reject direct checks that throw on an ID absent from the action's
+declared item fields. This includes consecutive guards that check the item
+first and its ID next. Use the returned public key or fetch the saved record.
+Dynamic response transformations still require browser verification.
+
+Custom React workers import the named `moduleAction` from
+`../../lib/moduleApi.js`. During generation the worker may supply a literal
+approved HTTP pair and its custom payload, for example
+`moduleAction('notes/approve', draft, {upgradePrompt: true})`. Page admission
+checks the pair against the same module inventory as declarative pages and
+emits `moduleAction("notes", "approve", draft, {}, {upgradePrompt: true})`.
+The compact form is authoring syntax only. The typed page and assembled
+source contain the same executable call. Unchanged pages are carried forward.
+Only literal pairs on the imported function qualify. A local parameter or
+loop variable with the same name keeps its own behavior. An interpolated
+pair such as `notes/${action}` requires correction. For dynamic calls pass
+separate module and action arguments. In mixed tasks the correction includes
+both custom call failures and declarative page errors.
+
+For scoped requests use `moduleAction(moduleId, actionId, input, scope, options)`.
+Only `tenant_id` and `workspace_id` belong in scope. An unscoped literal
+containing only `upgradePrompt` and/or `signal` is placed in argument five.
+Mixed or unknown literal scope keys require correction by the page owner.
+The client validates dynamic scopes and the host still enforces permissions.
+
+For an editable list, import `useRecordEditor` from `../../lib/recordEditor.js`.
+Assembly supplies the hook only to bundles that import it. The app layout
+registry permits this specific optional executable at `ui/lib/recordEditor.js`.
+Other helpers still need an explicit registered path. The hook uses
+`useRecordSelection` to restore the authorized row and projects only the
+editable keys in the default draft.
+
+```jsx
+const { selectedRecord, setSelectedRecord, mode, draft, setDraft } =
+  useRecordEditor(rows, 'note_id', 'notes.entries', { title: '', text: '' })
+```
+
+Call `setSelectedRecord(savedRow)` on selection or a successful write and
+`setSelectedRecord(null)` on New. Keep the same rows array while a list request
+is pending. The editor opts into `useRecordSelection` with `followList: true`.
+A replacement list updates a clean editor from the one matching authorized
+row and clears a missing or ambiguous selection. The first change via `setDraft` pins the
+displayed row and version with the unsaved input. Render the editor from
+`mode` and pass the saved row to `RecordWorkflowAction`. A selection-only
+page can use `useRecordSelection` or an equivalent route-controlled selection.
+For a versioned edit, read the ID and `updated_at` from `selectedRecord`.
+A second target set only on manual selection can silently block Save after
+reload. A separate confirmation step can explicitly capture the restored
+row. Wire the shared React `Button` with `onClick` or a form submit handler.
+The declarative page `action` property does not attach a React click handler.
+Validation flags direct examples of these mistakes and a separate create-mode
+switch hiding the action. Test custom interactions in a browser with a
+nondefault row, a full reload and no reselection.
+
+A custom decision using this key and a managed update timestamp must bind both
+from the same setup row. Only the canonical producer's required
+`item.updated_at` can supply a string revision from an untyped storage date.
+For new actions use `expected_updated_at` so the runtime enforces the reviewed
+version. An authored action accepting `updated_at` directly must enforce
+its own conditional write.
+
 Canonical get resolves `search_by`, then the record id canonical create assigns
 (`<entity>_id`, else `id`), the same key update and delete address. A collection
 without canonical create (workflow- or platform-written) resolves Mongo `_id`,
@@ -442,6 +597,16 @@ permission resolvers retain their separate owners.
 collections: record and input `TypedDict`s, field constants, a
 `serialize_<entity>` allowlist, `<entity>_create_values`,
 `<entity>_update_changes` and `new_<entity>_id`. Records are plain dicts.
+When an explicit `lifecycle.module_writes` list omits `update`, the renderer
+omits `<entity>_update_changes`. A canonical filter with no permitted fields
+would silently discard the entire custom edit. Service admission and final
+validation flag direct imports and qualified uses of that disabled helper.
+Keep the reviewed operation list intact. Validate custom parameters in
+`service.py`, then project only the supplied editable fields for that action
+in `repo.py`. Preserve omitted values and apply any server-derived changes,
+such as resetting approval on a text edit, separately. Identity, scope and
+managed timestamps remain protected.
+
 ServiceAgent writes business logic only as module-level hooks in `service.py`
 (`before_create_<entity>(ctx, values)`, `after_create_<entity>(ctx, record)`,
 `before_update_<entity>(ctx, record, changes)`, `after_update_<entity>(ctx,
@@ -635,6 +800,15 @@ Default rule:
 `core` is not an in-place destructive migration flow.
 
 ## Safe Migration Categories
+
+Before the first dispatch of a new app, plan review can replace `_app_key_`
+with `_app_scoped_` in a draft migration ID for a single unique index on
+`app_id` and a record ID. The app-owned module, collection, ordered keys and
+unique constraint must agree with the approved data contract. Review updates
+the ID, its sole task's filename and assignment together. The MongoDB index
+keeps its original name. Existing migrations, revisions and ambiguous
+ownership are ineligible. All filenames still pass the normal protected-path
+checks before dispatch.
 
 The runtime executes `ensure_collection` and `ensure_index`. Adding an
 optional field to an existing collection only changes `data/contract.json`.

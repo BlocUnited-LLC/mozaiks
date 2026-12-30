@@ -546,10 +546,9 @@ function paletteHex(scale, tone, fallback) {
 }
 
 function resolveThemeFontPreset(fontKey, fallbackKey = 'system') {
-  return {
-    ...(LEGACY_FONT_PRESETS[fallbackKey] || LEGACY_FONT_PRESETS.system),
-    ...(LEGACY_FONT_PRESETS[fontKey] || {}),
-  };
+  // Font sources belong to one preset. A system logo must not inherit
+  // the fallback logo's localFont flag and Bungee Inline URL.
+  return { ...(LEGACY_FONT_PRESETS[fontKey] || LEGACY_FONT_PRESETS[fallbackKey] || LEGACY_FONT_PRESETS.system) };
 }
 
 function buildSchemaChatTheme(config, basePath) {
@@ -756,13 +755,22 @@ function themeConfigToTheme(config, basePath) {
   };
 }
 
+function hasLocalFontForPreset(font, fontKey) {
+  const preset = LEGACY_FONT_PRESETS[fontKey];
+  if (font?.localFont !== true || !normalizeFontSource(font.src) || !preset) return false;
+  const familyKey = value => typeof value === 'string'
+    ? value.trim().replace(/^(['"])(.*)\1$/, '$2').toLowerCase() : null;
+  const family = familyKey(font.family);
+  return family !== null && family === familyKey(preset.family);
+}
+
 /**
  * Apply App UI --mz-* tokens when the config response contains a `theme` key
  * (the schema-driven format from the active app root's brand/theme_config.json).
  *
  * Applied with the resolved chat theme, after the consumer accepts the load.
  */
-function applyAppThemeTokens(themeConfig, root) {
+function applyAppThemeTokens(themeConfig, root, fonts = {}) {
   try {
     const tokens = generateThemeTokens(themeConfig);
     applyThemeTokens(tokens, root);
@@ -774,8 +782,12 @@ function applyAppThemeTokens(themeConfig, root) {
     const isDark = appearance === 'dark' || (appearance === 'system' && prefersDark);
     root.classList.toggle('dark', isDark);
 
-    // Inject Google Fonts for the selected fonts
-    for (const url of getFontImports(themeConfig)) {
+    // A matching declared local source owns that role. Filter before URL
+    // deduplication so another role can still explicitly select the hosted font.
+    const importConfig = { ...themeConfig };
+    if (hasLocalFontForPreset(fonts.body, themeConfig.font)) delete importConfig.font;
+    if (hasLocalFontForPreset(fonts.heading, themeConfig.font_heading)) delete importConfig.font_heading;
+    for (const url of getFontImports(importConfig)) {
       if (!document.querySelector(`link[href="${url}"]`)) {
         const link = document.createElement('link');
         link.rel  = 'stylesheet';
@@ -1066,18 +1078,21 @@ export function applyTheme(theme, element) {
     const t = theme || BARE_FALLBACK_THEME;
     const root = element || document.documentElement;
     const documentTheme = root === document.documentElement;
-    if (t._appThemeConfig) applyAppThemeTokens(t._appThemeConfig, root);
+    const fonts = t.fonts || BARE_FALLBACK_THEME.fonts;
+    if (t._appThemeConfig) applyAppThemeTokens(t._appThemeConfig, root, fonts);
 
     // Fonts
-    const fonts = t.fonts || BARE_FALLBACK_THEME.fonts;
     Object.values(fonts).forEach((font) => {
       if (font?.googleFont && !font.localFont) loadGoogleFont(font.googleFont);
       if (font?.localFont && font?.src) {
         void ensureLocalFont(font);
       }
     });
+    // Utility faces such as Share Tech are optional. The shell already
+    // knows which files it serves, so registering them needs no HTTP probe.
+    const available = import.meta.env?.MOZAIKS_BRAND_FONTS;
     BUILTIN_LOCAL_FONT_PRESETS.forEach((font) => {
-      void ensureLocalFont(font);
+      if (available?.includes(font.src)) loadLocalFont(font);
     });
 
     applyFontVariables(root, fonts);

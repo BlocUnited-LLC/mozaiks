@@ -242,6 +242,10 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
       can_accept:id!=='parent' && status==='passed', can_promote:id==='parent' && status==='passed'},
   });
   for (const id of ['parent','child','later','slow']) bodies.set(id,saved(id));
+  bodies.get('parent').workbench.validation_result = { generated_ui_browser: { journeys: {
+    build_id: 'parent-build', benchmark: { source: 'factory', metric: 'actions', journey_id: 'books-create',
+      build_id: 'parent-build', max_value: 3, correct: true, value: 4, target: 'missed' },
+  } } };
   bodies.set('failed',saved('failed','failed'));
   const server = http.createServer((req,res) => {
     if (req.url==='/fixture.js') {res.setHeader('Content-Type','text/javascript');res.end(bundle.outputFiles[0].text);return;}
@@ -297,6 +301,7 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
   const result=(id,status='validated')=>({execution_mode:'coding_worker',coding_worker:{status,metadata:id?{build_record_id:id}:{},
     validation_result:{validation_status:status==='validated'?'passed':'failed'},applied_files:{'app.json':'untrusted inline files'}}});
   await expect(page.getByRole('button',{name:'Start draft preview',exact:true})).toBeVisible();
+  await expect(page.getByText('4 actions · Limit 3 · Target missed')).toBeVisible();
   assert.deepEqual(recoveryRequests,['/api/sandbox?build_registry_id=registry-a']);
   assert.equal(requests[0].url,'/api/studio/build/artifacts/parent/bundle?build_registry_id=registry-a');
   await page.getByRole('button',{name:'Start draft preview',exact:true}).click();
@@ -304,6 +309,7 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
   await iframe.getByRole('button',{name:'Add item',exact:true}).click();
   const frameNode=await page.locator('iframe').elementHandle();
   await patch({refinement_pending:true});
+  await expect(page.getByText('4 actions · Limit 3 · Target missed')).toHaveCount(0);
   await expect(page.getByText('Making your changes. You can keep trying this preview.')).toBeVisible();
   await expect(page.getByRole('button',{name:'Download accepted app',exact:true})).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'Updating your draft',exact:true})).toBeVisible();
@@ -311,6 +317,7 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
   await expect(page.getByRole('button',{name:'Activate this version',exact:true})).toBeDisabled();
   await patch({refinement_pending:false,refinement_result:result('child')});
   await expect(page.getByRole('button',{name:'Update preview',exact:true})).toBeVisible();
+  await expect(page.getByText('4 actions · Limit 3 · Target missed')).toHaveCount(0);
   await expect(iframe.getByRole('button',{name:'Added',exact:true})).toBeVisible();
   assert.equal(await frameNode.evaluate(node=>node===document.querySelector('iframe')),true,'Payload update must preserve the running iframe');
   assert.equal(requests.filter(r=>r.url.startsWith('/api/artifacts/')).length,1,'A child result must not allocate automatically');
@@ -421,6 +428,22 @@ test('review workspace previews owned snapshots and keeps revision evidence sepa
   await patch({target_app_id:'app-b',build_registry_id:'registry-b',artifact_version_id:'other',refinement_result:null});
   await expect(page.locator('iframe')).toHaveCount(0);
   assert.deepEqual(errors,[]);
+});
+
+test('Value Engine benchmark stays advisory and distinguishes unmeasured and unmatched trials', () => {
+  const trial = {source:'factory', build_id:'next', journey_id:'books-create', metric:'actions',
+    max_value:3, correct:true, value:4, target:'missed', comparison:{verdict:'regressed', delta:2}};
+  const html = render({benchmark:trial});
+  assert.match(html, /4 actions · Limit 3 · Target missed/);
+  assert.match(html, /2 more actions than the previous build/);
+  assert.match(html, /<button disabled=""/);
+  assert.doesNotMatch(render({benchmark:trial, refinement_pending:true}), /Value Engine benchmark/);
+  assert.doesNotMatch(render({benchmark:{...trial, source:'owner'}}), /Value Engine benchmark/);
+  assert.match(render({benchmark:{...trial, value:null, correct:null}}), /No verified action count/);
+  assert.match(render({benchmark:{...trial, comparison:{verdict:'inconclusive'}}}), /No matching trial/);
+  const wrong = render({benchmark:{...trial, correct:false}});
+  assert.match(wrong, /record check failed/);
+  assert.doesNotMatch(wrong, /more actions/);
 });
 
 test('missing review evidence is visible as Missing, never Skipped', () => {
@@ -536,7 +559,6 @@ test('workbench reviews saved candidates without rerunning coding or replacing a
       <output aria-label="Preview version">{artifactVersionId}</output>
       <button onClick={onStartPreview}>Start owner preview</button></>; }`,
     '../../adapters/api.js': `export const authFetch = (...args) => fetch(...args);`,
-    '../../../app/admin/pages/studioApi.js': 'export const studioFetch = (...args) => fetch(...args);',
   };
   const fixture = await build({
     stdin: {resolveDir: shell, loader: 'jsx', contents: `
@@ -567,11 +589,15 @@ test('workbench reviews saved candidates without rerunning coding or replacing a
         app_validation_strategy_used:'parent-only-strategy',
         app_validation_result:{warnings:['Parent evidence only']}, integration_tests_passed:true,
         integration_test_result:{passed:true, warnings:['Custom page bindings need review.']}};
-      createRoot(document.getElementById('root')).render(<AppWorkbench payload={payload}
+      window.mozaiksAuth = {getAccessToken: () => 'fixture-owner'};
+      const root = createRoot(document.getElementById('root'));
+      window.renderWorkbench = overrides => root.render(<AppWorkbench payload={{...payload,...overrides}}
         onResponse={response => fetch('/fixture-response',{method:'POST',body:JSON.stringify(response)})} />);
+      window.renderWorkbench();
     `},
     bundle: true, write: false, jsx: 'automatic', loader: {'.js':'jsx', '.png':'dataurl'}, nodePaths: [path.join(shell, 'node_modules')],
     alias: {react:path.join(shell, 'node_modules/react'), 'react-dom':path.join(shell, 'node_modules/react-dom')},
+    define: {'import.meta':'{"env":{}}'},
     plugins: [{name:'workbench-boundaries', setup(builder) {
       builder.onResolve({filter:/.*/}, args => {
         if (Object.hasOwn(stubs, args.path)) return {path:args.path, namespace:'fixture'};
@@ -616,6 +642,7 @@ test('workbench reviews saved candidates without rerunning coding or replacing a
       actions:scenario.saved ? [{action_id:'review_patch', action_type:'review_patch', label:'Review patch'}] : []},
   });
   const review = id => ({
+    artifact_version_id: id,
     lifecycle_status:'draft', validation_status: id === 'baseline' ? 'passed' : scenario.validation,
     review_status: id === 'baseline' ? 'validated' : scenario.status,
     changed_file_count: id === 'baseline' ? 0 : 1,
@@ -625,7 +652,6 @@ test('workbench reviews saved candidates without rerunning coding or replacing a
     can_reject: id !== 'baseline', can_promote:scenario.promotion === true && accepted,
     can_revalidate: id === 'candidate' && scenario.revalidation === true && scenario.validation !== 'passed',
     ...(id === 'candidate' && scenario.revalidated ? {
-      artifact_version_id: id,
       validation_result: candidateValidation(),
     } : {}),
     risk_notes:['A binary asset was omitted from the text diff.'],
@@ -641,7 +667,8 @@ test('workbench reviews saved candidates without rerunning coding or replacing a
     }
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    requests.push({url:req.url, method:req.method, body:Buffer.concat(chunks).toString()});
+    requests.push({url:req.url, method:req.method, body:Buffer.concat(chunks).toString(),
+      authenticated:req.headers.authorization === 'Bearer fixture-owner'});
     res.setHeader('Content-Type','application/json');
     if (req.url === '/fixture-response') {res.end('{"accepted":true}'); return;}
     if (req.url === '/fixture-trigger') {
@@ -649,10 +676,18 @@ test('workbench reviews saved candidates without rerunning coding or replacing a
       res.end(JSON.stringify(triggerResult()));
       return;
     }
+    if (req.url === '/api/studio/build/artifacts/baseline/review?build_registry_id=other-build') {
+      res.statusCode=403; res.end('{"detail":"Review access denied."}'); return;
+    }
     const match = req.url.match(/^\/api\/studio\/build\/artifacts\/(baseline|candidate)\/(review|reject|accept|promote|revalidate)\?build_registry_id=owned-build$/);
     if (!match) { res.statusCode=404; res.end('{"detail":"Unexpected fixture route"}'); return; }
     if (scenario.reviewError && match[1] === 'candidate') {
       res.statusCode=503; res.end('{"detail":"Saved draft review is unavailable."}'); return;
+    }
+    if (scenario.holdReview && match[1] === 'candidate' && match[2] === 'review') {
+      const body = JSON.stringify({review:review('candidate')});
+      scenario.releaseReview = () => res.end(body);
+      return;
     }
     if (match[2] === 'revalidate') {
       scenario.revalidated = true;
@@ -1001,8 +1036,32 @@ test('workbench reviews saved candidates without rerunning coding or replacing a
           const panel = page.getByRole('region', {name:'Artifact review'});
           await page.getByRole('button', {name:'Review patch', exact:true}).click();
           await expect(panel).toBeFocused();
-          if (item.reviewError) await expect(panel.getByRole('alert')).toHaveText('Saved draft review is unavailable.');
-          else {
+          if (item.reviewError) {
+            await expect(panel.getByRole('alert')).toHaveText('Saved draft review is unavailable.');
+            const reload = panel.getByRole('button', {name:'Reload review', exact:true});
+            await expect(reload).toBeVisible();
+            await page.getByLabel('App change request').fill('Unsaved follow-up');
+            await page.getByLabel('Edit fixture file').fill('Unsaved file edit');
+            const start = requests.length;
+            await page.getByRole('button', {name:'Review patch', exact:true}).click();
+            assert.equal(requests.length, start);
+            scenario.reviewError = false;
+            scenario.revalidation = true;
+            await reload.click();
+            await expect(panel.getByRole('button', {name:'Revalidate draft'})).toBeEnabled();
+            await expect(panel.getByRole('button', {name:'Reject artifact'})).toBeEnabled();
+            await expect(panel.getByRole('button', {name:'Accept artifact'})).toHaveCount(0);
+            await expect(panel.getByRole('alert')).toHaveCount(0);
+            await expect(reload).toHaveCount(0);
+            await expect(panel).toBeFocused();
+            await expect(page.getByLabel('App change request')).toHaveValue('Unsaved follow-up');
+            await expect(page.getByLabel('Edit fixture file')).toHaveValue('Unsaved file edit');
+            await expect(page.getByLabel('Preview version')).toHaveText('baseline');
+            assert.deepEqual(requests.slice(start), [{
+              method:'GET', url:'/api/studio/build/artifacts/candidate/review?build_registry_id=owned-build',
+              body:'', authenticated:true,
+            }]);
+          } else {
             await expect(panel).toContainText('Version candidate');
             await expect(panel.getByText('-Original contents\n+Candidate contents', {exact:true})).toBeHidden();
             await panel.getByText('Code changes (1)', {exact:true}).click();
@@ -1027,6 +1086,58 @@ test('workbench reviews saved candidates without rerunning coding or replacing a
       } finally { await page.close(); }
     });
   }
+  await t.test('a failed review action is never offered as a read reload', async () => {
+    scenario = {status:'failed', validation:'failed', saved:true};
+    const page = await browser.newPage();
+    try {
+      await page.goto(`http://127.0.0.1:${server.address().port}/?initial=true`);
+      const panel = page.getByRole('region', {name:'Artifact review'});
+      const reject = panel.getByRole('button', {name:'Reject artifact'});
+      await expect(reject).toBeEnabled();
+      const start = requests.length;
+      scenario.reviewError = true;
+      await reject.click();
+      await expect(panel.getByRole('alert')).toHaveText('Saved draft review is unavailable.');
+      await expect(panel.getByRole('button', {name:'Reload review'})).toHaveCount(0);
+      assert.deepEqual(requests.slice(start).map(r => [r.method,r.url]), [
+        ['POST','/api/studio/build/artifacts/candidate/reject?build_registry_id=owned-build'],
+      ]);
+    } finally { await page.close(); }
+  });
+  await t.test('a late review reload cannot grant controls after changing registries with the same baseline', async () => {
+    scenario = {status:'failed', validation:'failed', saved:true, reviewError:true};
+    const page = await browser.newPage();
+    try {
+      await page.goto(`http://127.0.0.1:${server.address().port}/?initial=true`);
+      const panel = page.getByRole('region', {name:'Artifact review'});
+      const reload = panel.getByRole('button', {name:'Reload review', exact:true});
+      await expect(reload).toBeVisible();
+      const start = requests.length;
+      scenario.reviewError = false;
+      scenario.holdReview = true;
+      await reload.evaluate(button => { button.click(); button.click(); });
+      await expect.poll(() => typeof scenario.releaseReview).toBe('function');
+      await expect(panel.getByRole('status')).toHaveText('Loading artifact review…');
+      await expect(panel.getByRole('button')).toHaveCount(0);
+
+      await page.evaluate(() => window.renderWorkbench({build_registry_id:'other-build', refinement_result:null}));
+      await expect(panel.getByRole('alert')).toHaveText('Review access denied.');
+      const finished = page.waitForResponse(r => r.url().includes('/candidate/review?'));
+      scenario.releaseReview();
+      scenario.releaseReview = null;
+      assert.equal(await (await finished).finished(), null);
+      await page.evaluate(() => window.renderWorkbench({build_registry_id:'other-build', refinement_result:null,
+        title:'Other selection', review:{artifact_version_id:'baseline', can_accept:true}}));
+      await expect(page.getByText('Other selection', {exact:true})).toBeVisible();
+      await expect(panel.getByRole('alert')).toHaveText('Review access denied.');
+      await expect(panel.getByText('Review this draft')).toHaveCount(0);
+      await expect(panel.getByRole('button', {name:/artifact|activate|revalidate/i})).toHaveCount(0);
+      assert.deepEqual(requests.slice(start).map(r => [r.method,r.url,r.authenticated]), [
+        ['GET','/api/studio/build/artifacts/candidate/review?build_registry_id=owned-build',true],
+        ['GET','/api/studio/build/artifacts/baseline/review?build_registry_id=other-build',true],
+      ]);
+    } finally { scenario.releaseReview?.(); await page.close(); }
+  });
   for (const validation of ['passed', 'skipped']) {
     await t.test(`AppReview handoff uses actual ${validation} validation for a saved surface draft`, async () => {
       // An inconsistent success label must never override missing build proof.

@@ -9,7 +9,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/BlocUnited-LLC/mozaiks/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)](https://www.python.org/)
-[![AG2](https://img.shields.io/badge/AG2-1.4.1-green)](https://github.com/ag2ai/ag2)
+[![AG2](https://img.shields.io/badge/AG2-1.4.4-green)](https://github.com/ag2ai/ag2)
 [![Discord](https://img.shields.io/badge/Discord-join%20us-5865F2?logo=discord&logoColor=white)](https://discord.gg/Qnsywad9kp)
 
 [![Studio](https://img.shields.io/badge/Studio-management%20interface-7c3aed)](https://docs.mozaiks.ai/studio/)
@@ -61,9 +61,13 @@ Five steps from installation to your first app in Studio.
 - Node.js 20.19+ or 22.12+ (the Studio frontend builds with Vite 8, which
   requires Node.js `^20.19.0 || >=22.12.0`)
 - A reachable MongoDB database for workspace state
+- Git, and Docker for app builds: Studio tests every app it builds in a local
+  Docker image made from your checkout (see
+  [Getting Started's prerequisites](https://docs.mozaiks.ai/getting-started/#prerequisites)
+  for the Docker settings Studio needs on macOS and Linux)
 
-Docker Desktop is not required; use MongoDB Atlas, a local MongoDB install, or
-Docker only if that is how you prefer to run MongoDB.
+Docker Desktop is not required to run MongoDB; use MongoDB Atlas, a local
+MongoDB install, or Docker only if that is how you prefer to run MongoDB.
 
 Commands below are shown for Windows PowerShell and for macOS / Linux shells
 (bash or zsh) wherever the two differ.
@@ -79,13 +83,44 @@ cd mozaiks
 ```
 
 Follow [Local Setup’s editable install steps](https://docs.mozaiks.ai/local-setup/#manual-editable-setup)
-to create and activate a virtual environment and install the checkout.
+to create and activate a virtual environment and install the checkout, up to
+and including `python -m pip install -e .`, then come back here. In Windows
+PowerShell, if activating it says running scripts is disabled on this system,
+run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once (answer Y), then
+activate again.
+
+Then install the Studio frontend's packages (the same in every shell). `npm ci`
+leaves the tracked lock file unchanged, and Studio lets you download apps only
+from an unchanged checkout:
+
+```bash
+npm --prefix web_shell ci
+```
+
+Studio also tests every app it builds in a local Docker image that `quickstart`
+does not build. Build it as shown in
+[Getting Started](https://docs.mozaiks.ai/getting-started/#build-the-app-test-image),
+and again after each `git pull`; step 3 gives Studio its ID. Without it, every
+app build ends unverified: you cannot accept, activate or download it.
 
 The public [PyPI wheel](https://pypi.org/project/mozaiks/) is currently the older
-0.2.0 release from October 2026 and predates the Gemini setup below.
+0.2.0 release from October 2026 and predates the Gemini setup below: its builds
+call OpenAI only, with `OPENAI_API_KEY`.
 Use `python -m pip install 'mozaiks==0.2.0'` in a separate environment only if you need that release.
 Framework contributors can install development
 dependencies with `python -m pip install -e ".[dev]"`.
+
+Profile photo uploads, raster brand previews and new image backgrounds use
+the optional `images` extra. Run `python -m pip install -e ".[images]"` from
+the checkout and [restart Studio](https://docs.mozaiks.ai/getting-started/#troubleshooting)
+to enable them. This installs pyvips and
+the packaged libvips runtime. The development install includes them for tests.
+Neither install requires Pillow.
+
+With the base install, existing profile photos and saved backgrounds still
+work. Studio uses the app identity fallback for previews. You can keep a
+background, choose a solid color or reuse a verified SVG logo. Image uploads
+are rejected and background generation stays off until processing is available.
 
 On macOS and Linux, use `python3` wherever these steps say `python` if your
 system has no `python` command. If pip refuses with an
@@ -116,7 +151,7 @@ For another MongoDB server, replace the local URI with its connection string.
 If you need to start a local database, follow
 [Getting Started](https://docs.mozaiks.ai/getting-started/#2-start-mongodb).
 
-### 3. Set a provider key
+### 3. Set a provider key and the image ID
 
 You can open Studio without a key, but set an LLM API key before running builds.
 Studio defaults to Gemini 3.8 Flash when Gemini is available.
@@ -130,21 +165,24 @@ Use a paid project only if you accept its usage charges.
 
 ```powershell
 $env:GEMINI_API_KEY="your-gemini-api-key"
+$env:MOZAIKS_APP_RUNTIME_IMAGE_ID=(docker image inspect --format '{{.Id}}' mozaiks-sandbox:local)
 ```
 
 **macOS / Linux (bash or zsh)**
 
 ```bash
 export GEMINI_API_KEY="your-gemini-api-key"
+export MOZAIKS_APP_RUNTIME_IMAGE_ID="$(docker image inspect --format '{{.Id}}' mozaiks-sandbox:local)"
 ```
 
 Replace `your-gemini-api-key` with your own key and keep the quotes. In PowerShell, an
 unquoted key is treated as a command and produces "not recognized". Keep the
-key private when sharing terminal output.
+key private when sharing terminal output. The second line gives Studio the ID
+(`sha256:...`) of the app test image from step 1.
 
 To use OpenAI in Studio, configure `OPENAI_API_KEY`. That choice defaults to
 GPT-6 Luna with the
-Responses API and medium reasoning effort. See [Studio model configuration](docs/model-configuration.md#studio-models)
+Responses API and medium reasoning effort. See [Studio model configuration](https://docs.mozaiks.ai/model-configuration/#studio-models)
 for overrides and how they affect unfinished builds.
 
 Variables set this way last only for the current terminal session. Run
@@ -177,14 +215,17 @@ created later from inside Studio.
 
 ### 5. Start your Genesis Build
 
-In Studio (`http://127.0.0.1:3000/apps`), click `Create App`, then describe
-what you want to build. The workflow walks you through the build steps and saves
-the generated app as a draft for review. In-progress builds stay in **Apps**, so
-you can always pick up where you left off.
+In Studio (`http://127.0.0.1:3000/apps`), click `Create App`. On **Choose Your
+App Journey**, check the **AI model**, choose **Build Something New** →
+**Start Build**, then describe what you want to build. The workflow walks you
+through the build steps and, once the app passes its checks, saves it as a
+draft for review. In-progress builds stay under **Builds in progress** on
+**My Apps**, so you can always pick up where you left off.
 
 Generating and validating the draft does not accept it. Review it, then click
 **Accept this draft** when it is right: that makes it your app's current build.
-**Activate this version** then promotes the accepted build into the running app.
+**Activate this version** then makes that build the active version in your
+workspace.
 After you accept it, describe any later change to start a Refinement Run against
 the app you already have. See [Genesis Builds and Refinement Runs](https://docs.mozaiks.ai/getting-started/genesis-builds-and-refinement-runs/)
 for examples ranging from a typo fix to a major product rethink.
@@ -201,6 +242,14 @@ step 4. Administrator access is not needed. If you see `Setup complete` followed
 by `Backend failed to start`, the workspace was created but the server failed;
 keep the workspace and follow
 [backend startup troubleshooting](https://docs.mozaiks.ai/local-setup/#backend-failed-to-start).
+If a build ends with "The app build is unverified", Studio had no app test
+image or could not reach Docker (see
+[Getting Started's prerequisites](https://docs.mozaiks.ai/getting-started/#prerequisites)):
+build the image as in step 1 and set `MOZAIKS_APP_RUNTIME_IMAGE_ID` as in step 3.
+Then stop the running Studio servers and reopen the workspace, as shown in
+[Getting Started's troubleshooting](https://docs.mozaiks.ai/getting-started/#troubleshooting):
+running `quickstart` again reuses the servers that are already running. Finally,
+click **Retry failed workflow** in the build's chat.
 
 ### Where To Go Next
 

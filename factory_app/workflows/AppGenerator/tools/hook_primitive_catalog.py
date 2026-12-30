@@ -11,7 +11,10 @@ from mozaiksai.core.workflow.generator_support.page_plan_utils import (
     module_action_index_from_context,
     workflow_names_from_context,
 )
-from mozaiksai.core.workflow.ui_primitives import format_generated_page_ui_primitive_guidance
+from mozaiksai.core.workflow.ui_primitives import (
+    format_generated_page_ui_primitive_guidance,
+    get_component_ui_primitive_names,
+)
 from mozaiksai.core.workflow.ui_surface_taxonomy import format_ui_surface_taxonomy_guidance
 
 logger = logging.getLogger(__name__)
@@ -21,13 +24,31 @@ _SURFACE_HEADER = "[UI SURFACE TAXONOMY]"
 _SIGN_IN_HEADER = "[APP SIGN-IN]"
 
 
+def _react_reference(agent: Any) -> str | None:
+    scope = getattr(agent, "worker_scope", None)
+    if getattr(agent, "assignment_projected", False) is True and getattr(scope, "omitted_list", None) == "pages":
+        try:
+            names = get_component_ui_primitive_names()
+        except (OSError, ValueError):
+            names = ()
+        if names:
+            return (
+                "Compose the approved custom React experience with public exports from `@mozaiks/chat-ui/ui`:\n"
+                f"- {', '.join(names)}\n"
+                "Choose layout, interactions and domain wrappers to fit the brief. Use the React APIs. "
+                "Keep record keys, owners and timestamps read-only. Preserve the approved app_build_plan over "
+                "older design docs. Bind each control to its accepted action and use the declared response fields."
+            )
+    return None
+
+
 def inject_primitive_catalog(agent: Any, messages: list[dict[str, Any]]) -> None:
     agent_name = getattr(agent, "name", "")
     if agent_name != "AppSchemaAgent":
         return
 
     try:
-        body = (
+        body = _react_reference(agent) or (
             f"{format_generated_page_ui_primitive_guidance()}\n\n"
             "Rules:\n"
             "- Do not emit primitive names outside this shipped catalog.\n"
@@ -50,6 +71,8 @@ def inject_primitive_catalog(agent: Any, messages: list[dict[str, Any]]) -> None
             "\n- ui.datatable.refresh accepts only component_id naming a bound table on this page. It reloads the existing query; form values, category/status filters, and sorting are not refresh query inputs. Custom query interactions use the approved custom_react_page lane with moduleAction; request design/plan repair before changing an approved declarative surface."
             "\n- Code fills items/total only for a declared canonical list envelope; never invent or rename KPI fields based on their labels."
             "\n- Code writes and logs the bindings the contracts determine (cleared undeclared detail/trend keys, a metric id that names a returned field, a create/edit modal replacing a workflow button with no generated workflow, an Edit modal for a gated update action on a listed collection). Open choices fail with the valid options for every page at once."
+        )
+        body += (
             "\n- Every user-facing action with an entitlement_gate must be reachable from a page action or data binding. Give paid create/edit actions working forms and submit bindings."
             "\n- workflow actions may reference only workflows present in the supplied bundle artifacts. Do not invent a workflow for CRUD; use the declared module action."
             "\n- Custom React pages use these same shipped component APIs. DataTable columns do not execute render/cell callbacks. Use actions with selection and onAction(actionId, selectedRows), or compose a semantic list with shared Buttons for per-item controls. Never hide required actions inside unsupported column props."

@@ -27,12 +27,14 @@ from factory_app.workflows._shared.surface_ownership import (
 from factory_app.workflows.DesignDocs.tools.hook_accepted_module_actions import (
     validate_implicit_revision_writes,
 )
+from factory_app.workflows.DesignDocs.tools.page_input import validate_page_inputs
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.artifacts import persist_summary_artifact
 from mozaiksai.core.artifacts.models import BuildRecord
 from mozaiksai.core.artifacts.summary_artifacts import verified_summary_payload
 from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
 from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceManager
+from mozaiksai.core.runtime.persistence.collection_writes import MissingCreateDefaults
 from mozaiksai.core.runtime.persistence.intent_loader import (
     iter_data_contract_collections,
     validate_collection_ownership,
@@ -63,9 +65,14 @@ from mozaiksai.core.workflow.generator_support.module_action_inventory import (
 )
 from mozaiksai.core.workflow.generator_support.module_role_grants import (
     PackAuthorization,
+    compiled_role_grants,
     validate_access_policy,
     validate_reviewed_pack_data,
     verified_pack_authorization,
+)
+from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import (
+    MissingPackSmokeRole,
+    validate_pack_smoke_roles,
 )
 from mozaiksai.core.workflow.generator_support.persistence_artifacts import (
     normalize_data_contract_indexes,
@@ -361,11 +368,9 @@ def _refused(
     text is written to `design_docs_save_feedback`, because the retry turn reads
     the reason from context rather than from this return value.
 
-    `revise` means a structural repair; `review_changes` follows a validated
-    owner correction and preserves the structural attempt count. Both route back
-    to the agent. `blocked` is terminal for what a retry cannot change, such
-    as no bound target app. The outcome contract forbids retrying on the error
-    value, so these have to be two different words.
+    `revise` repairs the design and `reselect` repairs a pack mismatch.
+    Only `review_changes` preserves the structural attempt count after an
+    owner correction. `blocked` ends the workflow when a retry cannot help.
     """
     _cv_set(context_variables, "design_docs_save_feedback", detail)
     _cv_set(context_variables, "design_docs_failure_feedback", detail)
@@ -900,6 +905,43 @@ def _validate_design_collections(
     return field_normalizations
 
 
+def _remember_default_repair(context_variables: Any, error: MissingCreateDefaults) -> None:
+    """Remember only omitted inputs. A rejected design is never an approved contract."""
+    collection = error.collection
+    owner = (collection.get("ownership") or {}).get("surface_id")
+    if not owner:
+        return
+    writes = {w["operation"]: w["fields"] for w in collection["lifecycle"]["module_writes"]}
+    entry = {
+        "owner": owner, "collection": collection["name"],
+        "create": error.fields, "update": sorted(set(error.fields).difference(writes.get("update", []))),
+    }
+    repairs = detach(context_variables.get("design_docs_default_repairs")) or []
+    if entry not in repairs:
+        context_variables.set("design_docs_default_repairs", [*repairs, entry])
+
+
+def _validate_default_repairs(context_variables: Any, data_contract: dict[str, Any]) -> None:
+    """An automatic default correction cannot grant new client write access."""
+    repairs = detach(context_variables.get("design_docs_default_repairs"))
+    if not repairs:
+        return
+    collections = {(owner, c["name"]): c for owner, _, c in iter_data_contract_collections(data_contract)}
+    for repair in repairs:
+        owner, name = repair["owner"], repair["collection"]
+        collection = collections.get((owner, name))
+        if not collection:
+            raise ValueError(f"Keep {owner}.{name} when repairing missing defaults")
+        writes = canonical_write_fields(collection)
+        for operation in ("create", "update"):
+            excluded = set(repair[operation])
+            if writes is None or excluded.intersection(writes.get(operation, ())):
+                raise ValueError(
+                    f"{owner}.{name}: keep the explicit module_writes lists. Repair missing defaults "
+                    f"on {repair['create']} without adding them to client {operation} inputs."
+                )
+
+
 def _surface_map_yaml_block(surface_map: dict[str, Any]) -> str:
     return str(yaml.safe_dump(
         {"surface_map": surface_map},
@@ -915,13 +957,46 @@ def _inject_backend_surface_map(backend_markdown: str, surface_map: dict[str, An
         raise ValueError("backend_markdown must be a non-empty string")
 
     block = "## Surface Realization Map\n\n```yaml\n" + _surface_map_yaml_block(surface_map) + "\n```"
-    pattern = re.compile(
-        r"^## Surface Realization Map\s+```yaml\s+.*?```(?:\s+|$)",
-        flags=re.MULTILINE | re.DOTALL,
-    )
-    if pattern.search(doc):
-        return pattern.sub(lambda _: block + "\n\n", doc, count=1).strip()
-    return doc.rstrip() + "\n\n" + block
+    # Walk whole fences so a literal example cannot masquerade as an owned
+    # section. Older designs also used a third-level heading and bare surfaces.
+    heading = re.compile(r" {0,3}#{1,6}[ \t]+Surface Realization Map(?:[ \t]+#+)?", re.I)
+    fence = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+    lines = iter(doc.splitlines(keepends=True))
+    rendered: list[str] = []
+    inserted = False
+    after_heading = False
+    for line in lines:
+        if heading.fullmatch(line.rstrip()):
+            if not inserted:
+                rendered.append(block + "\n")
+                inserted = True
+            after_heading = True
+            continue
+        if after_heading and not line.strip():
+            continue
+        opening = fence.match(line)
+        if opening:
+            marker, language = opening.groups()
+            candidate = after_heading and language.strip().lower() in {"yaml", "yml", ""}
+            example = [line]
+            for inner in lines:
+                example.append(inner)
+                closing = fence.match(inner)
+                if closing and closing[1].startswith(marker) and not closing[2].strip():
+                    break
+                if candidate and (closing or re.match(r" {0,3}#{2,6}\s", inner)):
+                    raise ValueError("Unclosed Surface Realization Map fence in backend_markdown")
+            else:
+                raise ValueError("Unclosed code fence in backend_markdown")
+            # A different YAML example may itself contain a nested surfaces key.
+            content = (row.strip() for row in example[1:-1])
+            first_key = next((row for row in content if row and row != "---" and not row.startswith("#")), "")
+            if not candidate or not re.match(r"(?:surface_map|surfaces)\s*:", first_key):
+                rendered.extend(example)
+        else:
+            rendered.append(line)
+        after_heading = False
+    return "".join(rendered).rstrip() if inserted else doc + "\n\n" + block
 
 
 def _canonical_experience_spec(raw: Any, *, surface_map: dict[str, Any]) -> dict[str, Any]:
@@ -1354,13 +1429,14 @@ async def save_design_docs_bundle(
         if not isinstance(selection, list):
             raise ValueError("Call select_capability_packs before saving the design; [] explicitly selects none")
         pack_authorization = verified_pack_authorization(context_variables, selection=selection)
-        from factory_app.workflows._shared.pack_selection import subscription_assignment_writers
+        from factory_app.workflows._shared.pack_selection import (
+            design_assignment_error,
+            subscription_assignment_writers,
+        )
 
-        writers = subscription_assignment_writers(context_variables)
-        if writers and _cv_get(context_variables, "monetization_enabled") is not True:
-            raise ValueError("Subscription assignment requires explicit monetization intent before owner review")
-        if len(writers) > 1:
-            raise ValueError("Select exactly one subscription assignment writer before owner review")
+        assignment_error = design_assignment_error(context_variables, subscription_assignment_writers(context_variables))
+        if assignment_error:
+            return _refused(context_variables, "pack_assignment_mismatch", assignment_error, outcome="reselect")
         frontend_markdown = str(bundle.get("frontend_markdown") or "").strip()
         backend_markdown = str(bundle.get("backend_markdown") or "").strip()
         database_markdown = str(bundle.get("database_markdown") or "").strip()
@@ -1411,13 +1487,22 @@ async def save_design_docs_bundle(
         field_normalizations = _validate_design_collections(
             data_contract, surface_map, context_variables, pack_authorization=pack_authorization,
         )
+        _validate_default_repairs(context_variables, data_contract)
         await validate_implicit_revision_writes(context_variables, data_contract, set(pack_authorization.module_packs))
         access_policy = validate_access_policy(
             bundle.get("access_policy"), data_contract=data_contract, design_surface_map=surface_map,
             pack_authorization=pack_authorization,
         )
+        # A revision can retain app-authored fixtures instead of rendering the stock recipe.
+        if binding.phase == "genesis" and pack_authorization.module_packs:
+            roles = compiled_role_grants(access_policy, data_contract=data_contract, pack_authorization=pack_authorization)
+            validate_pack_smoke_roles(
+                context_variables, module_packs=pack_authorization.module_packs, actions=pack_authorization.actions,
+                grants={role["id"]: set(role["permissions"]) for role in roles},
+            )
         validate_design_page_roles(experience_spec, access_policy)
         _validate_app_button_writes(experience_spec, surface_map, data_contract, set(pack_authorization.module_packs))
+        validate_page_inputs(surface_map, experience_spec, data_contract)
         if not frontend_markdown or not backend_markdown or not database_markdown:
             raise ValueError("DesignDocsBundle must include all three Markdown documents")
         normalization_messages = [
@@ -1524,7 +1609,18 @@ async def save_design_docs_bundle(
         ) + "```\n"
         # Generate human-readable YAML for agents that consume ui_schema as a string
         ui_schema_content = _experience_spec_to_yaml(experience_spec, surface_map, ownership_normalizations)
+    except MissingPackSmokeRole as err:
+        feedback = (
+            f"Required pack check cannot run: {err}. Reselect only packs supplying requested actions. "
+            "Omit unrelated packs and keep app-owned behavior. Retain a required pack only when the "
+            "requested access model supports its actions. Never add privileges to satisfy a test."
+        )
+        return _refused(context_variables, "pack_role_mismatch", feedback, outcome="reselect")
     except Exception as err:
+        # DataContractLoadError retains the typed collection error as its cause.
+        cause = err.__cause__ or err
+        if isinstance(cause, MissingCreateDefaults):
+            _remember_default_repair(context_variables, cause)
         return _refused(context_variables, "invalid_design_docs_bundle", str(err))
 
     try:
@@ -1539,6 +1635,8 @@ async def save_design_docs_bundle(
         elif access_policy_review["status"] == "request_changes":
             context_variables.set("design_docs_review_requested_changes", True)
             context_variables.set("design_docs_owner_feedback", access_policy_review["rationale"])
+        if context_variables.get("design_docs_default_repairs"):
+            context_variables.set("design_docs_default_repairs", [])
     except Exception as err:
         return _refused(context_variables, "access_policy_review_failed", str(err), outcome="blocked")
     if access_policy_review["status"] == "request_changes":

@@ -8,3 +8,4 @@ visual_agents:
 progress:
   stages:
   - {id: building_app, label: Building your app, unit: tasks}
+  - {id: journey_failed, label: A preview check failed. Finishing validation.}

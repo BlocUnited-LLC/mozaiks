@@ -25,6 +25,7 @@ from pymongo.errors import DuplicateKeyError, OperationFailure
 from logs.logging_config import get_core_logger
 from mozaiksai.core.core_config import get_mongo_client
 from mozaiksai.core.data.persistence.namespaces import SYSTEM_DATABASE, RuntimeCollections
+from mozaiksai.core.runtime.app.live_catalog import _mutable as _mutable_catalog_features
 from mozaiksai.core.runtime.app.subscriptions_loader import (
     PlanDef,
     SubscriptionAssignmentStoreDef,
@@ -212,6 +213,12 @@ def _json_hash(value: Any) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+def _managed_revision(command: BillingFulfillmentCommand) -> bool:
+    """The command shape alone grants no authority to change a plan."""
+    return (command.source == "mozaikspay" and command.subject_revision is not None
+            and command.product_id is None and command.event_type in _SUBSCRIPTION_PLAN_EVENTS)
+
+
 def _command_document(command: BillingFulfillmentCommand) -> dict[str, Any]:
     """Canonical durable document for a command.
 
@@ -226,6 +233,10 @@ def _command_document(command: BillingFulfillmentCommand) -> dict[str, Any]:
         document.pop("subject_revision", None)
     if command.product_id is None:
         document.pop("product_id", None)
+    # Missing means use the installed grants. [] is a purchased empty set.
+    # The two decisions must not replay each other under a reused command ID.
+    if _managed_revision(command) and "granted_capabilities" not in command.model_fields_set:
+        document.pop("granted_capabilities", None)
     return document
 
 
@@ -843,10 +854,12 @@ class BillingFulfillmentService:
         collection_resolver: CollectionResolver | None = None,
         event_sink: FulfillmentEventSink | None = None,
         command_store: BillingFulfillmentCommandStore | None = None,
+        managed_app_id: str | None = None,
     ) -> None:
         if config is None and app_root is not None:
             config = load_subscriptions_config(Path(app_root))
         self._config = config
+        self._managed_app_id = managed_app_id
         self._ledger = ledger or get_token_wallet_ledger()
         self._collection_resolver = collection_resolver
         self._event_sink = event_sink
@@ -1125,17 +1138,57 @@ class BillingFulfillmentService:
     def _resolve_subscription_target(
         self, command: BillingFulfillmentCommand
     ) -> tuple[_SubscriptionTarget | None, str | None]:
+        if self._managed_app_id and command.app_id != self._managed_app_id:
+            return None, "wrong_subscription_app"
         config = self._config
         if config is None:
             return None, "subscriptions_config_missing"
         if config.schema_version == "mozaiks.subscriptions.v1":
             if command.product_id is not None:
                 return None, "unknown_product"
+            plans = tuple(config.plans)
+            installed = next((p for p in plans if p.plan_id == command.plan_id), None)
+            purchase = bool(self._managed_app_id and _managed_revision(command)
+                            and "granted_capabilities" in command.model_fields_set)
+            if purchase or installed is None:
+                # A purchase (including grandfathered terms) may differ from
+                # both the installed seed and the catalog now on sale. Permit
+                # exactly the feature moves available to the plan editor.
+                editable = _mutable_catalog_features(config.model_dump(mode="json"))
+                if editable and command.event_type == "subscription_cancelled":
+                    if config.assignment_store and command.status in config.assignment_store.active_statuses:
+                        return None, "invalid_subscription_status"
+                elif editable:
+                    # Do not fall through to the general v1 custom snapshot
+                    # path for a plan added after the app was generated.
+                    if not purchase:
+                        return None, "unknown_plan"
+                    before = set(installed.capabilities) if installed else set()
+                    if (before ^ set(command.granted_capabilities)) - editable:
+                        return None, "invalid_subscription_features"
+                    if not config.assignment_store or not config.assignment_store.plan_snapshot_field:
+                        return None, "plan_snapshot_required"
+                    if installed:
+                        plans = tuple(
+                            p.model_copy(update={"capabilities": command.granted_capabilities}) if p is installed else p
+                            for p in plans
+                        )
+                    else:
+                        if command.token_allowances or command.usage_limits:
+                            return None, "invalid_subscription_features"
+                        try:
+                            added = PlanDef(
+                                plan_id=command.plan_id or "", label=command.plan_label or command.plan_id or "",
+                                capabilities=command.granted_capabilities,
+                            )
+                        except ValueError:
+                            return None, "invalid_subscription_features"
+                        plans = (*plans, added)
             return _SubscriptionTarget(
                 product_id=None,
                 assignment_store=config.assignment_store,
                 default_plan_id=config.default_plan_id,
-                plans=tuple(config.plans),
+                plans=plans,
             ), None
 
         if command.product_id is not None:

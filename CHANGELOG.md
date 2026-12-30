@@ -12,8 +12,162 @@ This project follows a practical pre-1.0 changelog format:
 
 ## Unreleased
 
+### Added
+
+- Every plan button now answers where the person is looking. `PricingCatalog`
+  renders the result its action returns (a panel, a message, an error with
+  Retry, a navigation or a checkout dialog) directly under the clicked card,
+  scrolled into view and focused, and takes optional `entry_line`, `strip`,
+  `faq` and `compare` copy. New `ActionOutcome` and `CheckoutPanel` primitives
+  and billing adapter methods (`startCheckout`, `mountCheckout`,
+  `loadSubscription`, `changePlanHref`, `openPayments`) let a host plug in its
+  own checkout without forking. The MozaiksPay pack's `/pricing` now starts
+  checkout from each plan and marks the signed-in customer's plan; its broken
+  "Manage Billing" button on `/pricing` is gone. A failed action on any schema
+  page now shows a focused alert instead of an unfocused line below the
+  section, and any control (a card, `ActionButton`, `Form` or button) that
+  targets checkout or the payments portal goes through the billing adapter.
+  Pricing groups in `subscriptions.yaml` and page config take the same
+  optional `entry_line`, `strip`, `faq` and `compare` copy, and a new
+  `show_plans: false` marks a tab with no plan cards; an empty `plan_ids`
+  still means every plan. Hosts with a fixed header set `--mozaiks-scroll-offset`.
+  [Every plan action answers visibly](docs/architecture/mozaiksai/subscription-pricing-catalog.md#every-plan-action-answers-visibly).
+- Customers see their subscription on their profile: the MozaiksPay pack's
+  **Plan & billing** page at `/me?tab=billing` (replacing **Billing & usage** at
+  `/me?tab=tokens`, which has no redirect) shows the plan, price, status,
+  renewal or end date and included usage, with Change plan, Manage payments and
+  Cancel plan, using the subscriber's own recorded plan name and allowances
+  even after that offer is retired. `SubscriptionProfileTab` replaces
+  `TokenStatusTab`.
+  [Profile contract](docs/architecture/foundations/profile-panel-contract.md).
+- `web_shell/live-traversal/plan-journey.js` checks any subscription app:
+  `assertEveryControlAnswers`, `runPlanJourney` and `planStateFixtures`. Builds
+  that select the MozaiksPay pack record whether every control on the
+  generated `/pricing` and `/billing` answers.
 
 ### Changed
+
+- Customer plans shows each plan's own description beside its price, and the
+  subscription chat can now take context from the workspace: a
+  `build_context/{name}/context.yaml` that applies to
+  `SubscriptionContractDesigner` and declares a `catalog` asset (for example a
+  hosting product's payment terms) reaches the plan designer in builds and in
+  the Customer plans chat alike.
+  [Customer plans](docs/architecture/mozaiksai/subscription-pricing-catalog.md#customer-plans).
+- The plans-and-pricing step no longer asks its agent anything for a new build
+  that does not ask to sell: neither **Build with monetization** nor the
+  `MONETIZATION_ENABLED` server setting is on (both are off by default). The
+  "no subscription plans" result is recorded from code before any agent runs,
+  so this step can no longer fail on a malformed model reply. Guided builds also
+  no longer show a Subscription Plan Review card for that result. The agent runs
+  as before when either setting is on, for a run that carries a change request,
+  for a subscription revision, and for a revision of an app whose saved plans
+  sell (or cannot be verified).
+  [How the Factory builds your app](docs/getting-started/how-the-factory-builds-your-app.md).
+- Generated apps now install the exact Mozaiks commit that built them and
+  that their checks ran on. `requirements.txt` starts with
+  `mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/<commit>.zip`
+  (keeping extras such as `[azure]` that a runtime line asked for) instead of
+  `mozaiks==<version>`, and `provenance.yaml` records the commit under a new
+  `runtime` block (`revision`, `source`). Studio takes the commit from the
+  installed package's verified revision record, whose installed files
+  (Python sources, Factory YAML, pack templates, web shell and chat UI
+  sources; only bytecode caches, the run-log folders and the web shell's
+  `node_modules` and lockfile that `npm install` writes are exempt, each at
+  its exact location) must match the package's own file
+  hashes, or from the `HEAD` of the Git
+  checkout it runs from when no packaged file has an uncommitted, hidden
+  (assume-unchanged or skip-worktree) or ignored change. Edits outside the
+  package, such as `AGENTS.md`, local scripts or the web shell's Playwright
+  tests, do not count. Studio records the commit when it starts. A build is
+  pinned only when the app test image it is checked in
+  (`MOZAIKS_APP_RUNTIME_IMAGE_ID`) records that same commit in its
+  `org.mozaiks.source-revision` label; `scripts/run-studio.ps1` writes the
+  label when it builds the image from a clean checkout, and then builds it
+  from that commit's files (`git archive`), not from the working files, so
+  uncommitted edits to the image recipe or `.dockerignore` cannot reach a
+  labelled image. A distribution built with `setup.py` records its commit
+  only after the same check Studio applies, so a packaged file hidden from
+  `git status` or an ignored file under a packaged path refuses the build.
+  [Generated app deployment](docs/architecture/deployment/oss-infra-and-generated-app-deployment.md#the-runtime-a-generated-app-installs).
+- A build whose Mozaiks commit cannot be established still completes, and the
+  App Workbench says at once that it cannot be downloaded yet and why. Its
+  `requirements.txt` installs no Mozaiks and starts with a comment naming the
+  refusal. Studio's Launch page and downloads, the GitHub export and
+  `mozaiks export` refuse its bundle and say why in plain words, with a code:
+  `RUNTIME_REVISION_UNKNOWN` (with its cause, such as a build made before this
+  change, an image without a recorded version, Factory files loaded from
+  outside the running Mozaiks, a `requirements.txt` line that installs from
+  a link, a local path, a local archive or another package index, or a line
+  naming a package that is part of Mozaiks itself, such as `mozaiksai`),
+  `RUNTIME_REVISION_DIRTY` (also when the checkout changed after Studio
+  started; restart Studio), `RUNTIME_REVISION_MISMATCH` (the app test image
+  records another commit or none, or no app test image was set up),
+  `RUNTIME_REVISION_UNPUBLISHED` (the commit is not on the main branch of the
+  Mozaiks repository on GitHub, read as that branch's head commit so a tag
+  named `main` cannot stand in for it; a commit only on another branch or in a
+  fork is refused even though GitHub serves its archive, and a merge creates a
+  new commit, so build again from a Studio on `main` or export with
+  `--vendor-runtime`) or
+  `RUNTIME_REVISION_UNVERIFIED` (GitHub could not be reached, or answered with
+  an error such as a rate limit). Studio asks GitHub once per commit while it
+  runs, and repeats a refusal for a minute instead of asking again. Builds
+  saved before this change recorded no commit and must be built again.
+- App previews no longer install the bundle's Mozaiks line: the preview image
+  already is the runtime, so only the app's other packages and the
+  dependencies of extras the line asked for (`mozaiks[azure]`) are installed.
+- The repo image (`infra/docker/Dockerfile`) takes a
+  `MOZAIKS_SOURCE_REVISION` build argument that records the commit it is built
+  from, so a Studio running in that image can pin the apps it builds. Build it
+  from the commit itself, `git archive <commit> | docker build ... -`, as the
+  [self-hosting guide](docs/guides/self-hosting.md) shows, so the image holds
+  exactly the files of the commit it records. `docker-compose.prod.yml` no
+  longer passes the argument, so a value left in an env file can never label
+  other sources; build the image first, then start the stack. The file no
+  longer mounts `factory_app/workflows` from the host, and it sets
+  `MOZAIKS_WORKFLOWS_PATH` and `MOZAIKS_FACTORY_APP_PATH` to empty so a host
+  path in the `--env-file` cannot reach the container; production Studio runs
+  the Factory baked into the image, and a workflow change needs an image
+  rebuild. The development compose file runs unrecorded live source and
+  refuses app downloads by design. `.dockerignore` now leaves local env files,
+  build trees, caches and logs out at any depth.
+- `mozaiks export` leaves out what running an app adds beside it: `.env` files
+  with real keys, `logs/`, the files people stored through the served app
+  (chat uploads in `uploads/`, generated media in `generated_media/`, stored
+  artifact bundles in `generated_artifacts/`, and the folders
+  `UPLOAD_STORAGE_DIR` and `MOZAIKS_MEDIA_STORAGE_DIR` name inside the app),
+  virtual environments and caches, and lists what it left out. Generated apps
+  no longer list Mozaiks's own packages, such as `mozaiksai` or `logs`, as
+  dependencies to install from the package index. When `--vendor-runtime` cannot build the wheel, it
+  names the build requirements of that Mozaiks commit and the command that
+  installs them.
+- A validator image pinned through `MOZAIKS_APP_RUNTIME_IMAGE_ID` that was built
+  before this change rejects the new `runtime` block in `provenance.yaml`, so
+  app validation fails until the image is rebuilt from a current checkout
+  (`scripts/run-studio.ps1` rebuilds it automatically). An image built without
+  the revision label still validates apps, but they cannot be downloaded
+  (`RUNTIME_REVISION_MISMATCH`) until the image is rebuilt from a clean
+  checkout of the commit Studio runs.
+- MozaiksPay is the only payment provider for generated apps. A generated
+  store's checkout is always paid through MozaiksPay: buyers cannot choose a
+  provider, and the checkout callback records only MozaiksPay results. The
+  factory no longer offers another payment provider or an app-owned payment
+  adapter. Every generated integration now declares its purpose (`category`),
+  and the generated-bundle check fails an app whose `payments` integration is
+  not MozaiksPay or that has a `services/adapters/payments/` adapter, managed or
+  bring-your-own-key. A catalog of other processors' SDK packages, imports, API
+  hosts and credential names backs this up. Email, maps and other non-payment
+  integrations are unaffected, including ones named after payments (such as
+  payment-reminder email) or a processor (a maps connector or module called
+  `square`). An integration with a missing or unknown category is refused when
+  recorded, when assembled and by the bundle check
+  (`INTEGRATION_CATEGORY_REQUIRED`). Limit: hand-written code calling an unlisted payment
+  host without declaring it cannot be fully detected statically. `mozaiks init`
+  no longer scaffolds a `services/adapters/payments/` folder. MozaiksPay pack
+  0.1.14 and Mozaiks Cloud pack 0.1.3 declare their integration categories.
+- MozaiksPay pack `0.1.15` keeps the `payments` integration and adds subscriber
+  review and decision actions to the generated billing portal. Renew the pack
+  selection in design review to use the updated billing contract.
 
 - Studio, CLI scaffolding and setup guides now explain how to use Gemini Free Tier
   for supported calls and when a full build may exceed the project's model quota.
@@ -49,6 +203,52 @@ This project follows a practical pre-1.0 changelog format:
   booking conflict from the code, because it too saw only the generic text.
 
 ### Fixed
+
+- Getting Started, Local Setup and the README now say that app builds need
+  Docker and the app test image. `quickstart` does not build that image, so
+  Getting Started now builds it and sets `MOZAIKS_APP_RUNTIME_IMAGE_ID`;
+  without it, every build ended unverified with nothing to accept, activate or
+  download. Getting Started also installs the frontend packages with `npm ci`,
+  which keeps the checkout unchanged so built apps can be downloaded. The
+  onboarding pages, and the Studio guide, Key Concepts, CLI Reference,
+  Self-Hosting and Stability pages that repeated their claims, also correct
+  stale provider setup (the Google and OpenAI SDKs are in the base install, and
+  PyPI has only the older 0.2.0), the activate step and Studio labels, the
+  bootstrap script's scope, the local AI model settings advice, and a FalkorDB
+  integration that does not exist.
+  [Getting Started](docs/getting-started.md#build-the-app-test-image).
+
+- Reviewed integration-client edits that preserve the Python syntax tree can
+  now pass staged refinement validation without contacting a provider.
+  Changes to connector behavior or setup still require separate review.
+
+- Module actions no longer re-read the app's data contract
+  (`app/data/contract.json`) and secret policy (`app/security/secrets.yaml`) on
+  every alias lookup and database handle. Each file is now parsed once per
+  version on disk and re-read when it changes, so edits still apply without a
+  restart. A returned value was read no more than 5 seconds before the call's
+  last filesystem check; the only exception is the uncached fallback when
+  every attempt exceeds that. So a rewrite that keeps the file's size and puts
+  back its old modification time is seen on the next call on Linux and macOS,
+  and within 5 seconds on Windows. Each file has its own lock, so a slow file
+  never holds up reads of another. Environment variables are still read on
+  every call. On a 633 KB
+  contract a lookup drops from 5 to 30 ms, depending on machine load, to about
+  0.3 ms, so a page that fires several actions at once no longer queues them
+  for seconds (App Zero's pricing page showed "Billing status unavailable"
+  because of this).
+  `load_app_data_contract` and `load_secret_contract` now return a shared,
+  read-only `dict`: changing it raises `TypeError`, `copy.deepcopy` gives a
+  mutable copy, and JSON and YAML dump it like a plain `dict`.
+- A workflow run whose agent turn fails now ends on Python 3.11 instead of
+  waiting forever. Mozaiks supports Python 3.11, and CI and the app preview
+  image (`infra/docker/Dockerfile.preview`) run it; the runtime and
+  generated-app images use Python 3.13 and were not affected. On 3.11 the
+  runner's one request to stop waiting for the next message could be lost when
+  the failure and that message arrived together. The runner now repeats the
+  request until the wait ends, and after five seconds stops waiting for it and
+  logs a warning.
+  [AG2 watchpoint `AG2-WP-020`](docs/architecture/workflows/ag2-update-watchpoints.md#active-watchpoint-ledger).
 
 - A build no longer fails the moment Gemini reports that it is busy ("503
   UNAVAILABLE: This model is currently experiencing high demand"). AG2 sent
@@ -533,6 +733,22 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Added
 
+- Factory workflows can declare `entry_outcome` in `orchestrator.yaml`: a
+  function that runs once before any agent and can complete the run from code
+  when there is nothing for the agents to decide. Generated workflows cannot
+  declare it: the AgentGenerator quality gate and generated-bundle validation
+  refuse it with `ENTRY_OUTCOME_FACTORY_ONLY`, and the runtime refuses to load or
+  run it from an app's own workflows root unless that app is the Factory's own
+  bundle.
+  [Workflow Authoring Contracts](docs/architecture/workflows/workflow-authoring-contracts.md).
+- `mozaiks export <bundle> --output <dir>` copies a generated app after
+  checking that the Mozaiks commit it pins is on the main branch of the
+  Mozaiks repository on GitHub. With
+  `--vendor-runtime` it builds that commit (not the working files) into a wheel
+  from the local Mozaiks checkout, ships it as `vendor/mozaiks-*.whl`, points
+  `requirements.txt` and the generated `Dockerfile` at it, and records
+  `runtime.source: vendored`. Nothing is pushed or published.
+  [CLI reference](docs/cli-reference.md#export).
 - A new guide, "How the Factory builds your app", follows an app through each
   Studio step and names the workflows and agents behind it.
 - Private records can opt in to one read-only teammate per record. The owner can
@@ -1660,6 +1876,16 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Security
 
+- The `e2b` extra now requires `e2b` 2.68.1 or later. Every `e2b` release the
+  extra previously allowed (2.44.0 through 2.68.0) requires `wcmatch` below
+  13.0.0, so `mozaiks[e2b]` could install
+  `wcmatch` 12.0.4, which is affected by GHSA-5fhc-4v76-7q52
+  (CVE-2026-141598, medium: slow matching of untrusted paths against patterns
+  with several `**`). `e2b` 2.68.1 no longer depends on `wcmatch`. Upgrading
+  with `pip install -U "mozaiks[e2b]"` now replaces an older `e2b`; remove a
+  leftover `wcmatch` with `pip uninstall wcmatch` if nothing else needs it.
+  The development install now includes the E2B SDK, so the CI dependency
+  audit checks it too.
 - The admin API's stats, runs, sessions and usage reads now honour an
   admin's app binding. An admin whose sign-in token carries an app claim
   (`AUTH_APP_ID_CLAIM` or `KEYCLOAK_APP_ID_CLAIM`) reads only that app: an

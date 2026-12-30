@@ -36,8 +36,7 @@ def test_agentgenerator_payload_schema_spec_is_strict_compatible() -> None:
     """UIToolAction and UIToolContract must not declare payload_schema: type: dict.
 
     A bare `dict` field causes supports_provider_response_format() to return
-    False, silently disabling strict structured outputs for PackBuildCoordinator
-    and WorkflowBundleBuilderAgent.
+    False, silently disabling strict structured outputs for WorkflowBundleBuilderAgent.
     """
     data = _load_ag_so()
     models = data.get("models", {})

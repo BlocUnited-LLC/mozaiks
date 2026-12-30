@@ -195,6 +195,10 @@ def require_active_model(model: str) -> None:
     if not isinstance(model, str) or not model.strip():
         raise ValueError("A nonempty model is required for the selected provider")
     model_id = model.strip().lower()
+    # Chat Completions search models retrieve from the web even with no tool declaration.
+    for search_model in ("gpt-5-search-api", "gpt-4o-search-preview", "gpt-4o-mini-search-preview"):
+        if model_id == search_model or model_id.startswith(search_model + "-"):
+            raise ValueError("Dedicated web search models are unsupported. Use an approved Responses workflow.")
     if model_id == "gpt-5-nano" or model_id.startswith("gpt-5-nano-"):
         raise ValueError(
             "GPT-5 Nano has been retired. Configure an explicit supported model and "

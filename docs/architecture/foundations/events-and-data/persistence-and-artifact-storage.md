@@ -363,8 +363,20 @@ collections receive no additional owner filter.
 Repos call `ctx.persistence.collection(module_id, collection_name)` using the
 declared collection `name`. A declared `entity` value resolves to the same
 physical collection and ownership policy; unknown references fail closed.
-A filter that repeats the principal's own owner or app identity adds no
-condition and is not matched twice, so owned upserts may name the owner field.
+The runtime adds app scope even for `app_wide` collections. Pass only domain
+conditions to `find_one`, `find_many`, `count`, `update_one`, `delete_one` and
+`delete_many`. A top-level `app_id` in those queries, including one supplied
+by `scope_filter`, fails on an ownerless collection. AppGenerator flags
+statically identifiable repeats for repair in the originating module.
+Use `await collection.find_one({})` for a singleton per app. For targeted
+mutations keep the record key, state and concurrency predicates. Owned
+upserts may still name the principal's matching owner field.
+
+`insert_one` stamps app identity and any declared ownership on the stored
+document and rejects conflicting values. Fetch the row by its stable key
+when returning server-populated fields. `aggregate` prepends the scoped
+match to the supplied pipeline and returns a list. These query rules do
+not remove fields from projections, grouping keys or domain payloads.
 
 Platform modules a host mounts into a workspace, such as Studio's built-in
 modules, are bound by their own bundle's `data/contract.json` rather than the

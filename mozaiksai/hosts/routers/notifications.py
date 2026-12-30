@@ -9,7 +9,7 @@ Routes:
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -65,6 +65,23 @@ async def _verified_notification_scope(
     # workspace, but their module permissions are not notification grants.
     if not principal.workspace_id:
         return None
+    if not hooks.has_module_scope_resolver:
+        # Generated apps without a host membership service can verify their
+        # own purchaser against the same profile used by subscription billing.
+        # Never extend this to role audiences or other workspace messages.
+        from mozaiksai.core.core_config import get_mongo_client
+        from mozaiksai.core.profile.identity import is_verified_workspace_member
+
+        if (getattr(request.app.state, "subscriptions_config", None) is None or not principal.tenant_id
+                or not await is_verified_workspace_member(
+                    get_mongo_client(), app_id=app_id, user_id=principal.user_id,
+                    tenant_id=principal.tenant_id, workspace_id=principal.workspace_id,
+                )):
+            return None
+        return {
+            "app_id": app_id, "user_id": principal.user_id, "tenant_id": principal.tenant_id,
+            "workspace_id": principal.workspace_id, "roles": [], "permissions": [], "subscriber_direct_only": True,
+        }
     try:
         scope = await hooks.call_module_scope(
             principal=principal,
@@ -169,6 +186,14 @@ def _notification_query_for_principal(
         query["notification_id"] = notification_id
     query["$or"] = _notification_visibility_filter(principal, scope)
     query["$and"] = _notification_scope_filters(tenant_id, workspace_id)
+    customer_alert = {
+        "module_id": "billing_portal", "rule_id": "subscriber_notice",
+        "event_type": "hosted.billing.subscription.notice", "audience.user_ids": [principal.user_id],
+    }
+    if scope and scope.get("subscriber_direct_only"):
+        query["$and"].append({"$or": [{"$and": _notification_scope_filters(None, None)}, customer_alert]})
+    other_rules = {"$or": [{"module_id": {"$ne": "billing_portal"}}, {"rule_id": {"$ne": "subscriber_notice"}}]}
+    query["$and"].append({"$or": [other_rules, customer_alert]} if principal.is_authenticated else other_rules)
     return query
 
 
@@ -237,6 +262,7 @@ async def list_notifications(
     status: str = "all",
     limit: int = 50,
     app_id: str | None = None,
+    kind: Literal["subscription"] | None = None,
     principal: UserPrincipal = Depends(require_user_scope),
 ):
     """
@@ -260,6 +286,8 @@ async def list_notifications(
 
         scope = await _verified_notification_scope(request, principal, host_app_id)
         query = _notification_query_for_principal(principal, host_app_id, scope, status=status)
+        if kind == "subscription":
+            query.update({"module_id": "billing_portal", "rule_id": "subscriber_notice"})
         collection = get_mongo_client()["mozaiks"]["platform_notifications"]
         cursor = (
             collection.find(query, _NOTIFICATION_SAFE_PROJECTION)

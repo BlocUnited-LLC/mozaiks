@@ -27,7 +27,7 @@ async function ensureMermaidLoaded() {
     const script = document.createElement('script');
     script.src = 'https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.6.1/mermaid.min.js';
     script.onload = resolve;
-    script.onerror = reject;
+    script.onerror = () => reject(new Error('Diagram preview unavailable. The workflow steps are shown as text.'));
     document.head.appendChild(script);
   });
   return window.mermaid || null;
@@ -69,7 +69,7 @@ export default function DiagramViewer({ payload = {} }) {
         mermaid.initialize({
           startOnLoad: false,
           theme: 'dark',
-          securityLevel: 'loose',
+          securityLevel: 'strict',
           themeVariables: {
             primaryColor: '#1e40af',
             primaryTextColor: '#f8fafc',
@@ -129,7 +129,7 @@ export default function DiagramViewer({ payload = {} }) {
 
         {renderError ? (
           <div className="rounded-md border border-destructive/40 bg-background px-3 py-3 text-sm text-foreground">
-            Mermaid render failed: {renderError}
+            {renderError}
           </div>
         ) : null}
 

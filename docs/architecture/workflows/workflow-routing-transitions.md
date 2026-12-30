@@ -84,11 +84,24 @@ session or receiving nonfailed metadata clears the fallback. This projection
 does not write session state or insert synthetic messages into model history.
 
 A genesis retry starts with fresh execution state and preserves the saved
-`coding_participation` choice (`autonomous` or `guided`) through the existing
-launch-context authority check. Missing choices retain the workflow default;
-invalid persisted values fail before launch. Other failed-run state is not
-copied. Approved concept, design, theme and subscription inputs continue to
+`coding_participation` choice (`autonomous` or `guided`) and `builder_options`
+(a JSON object) from the owner's failed chat through the existing launch-context
+authority check. The retry request cannot replace those choices. Missing choices
+retain the workflow default and invalid stored values fail before launch.
+The operator's monetization setting is resolved afresh. Other failed-run state
+is not copied. Approved concept, design, theme and subscription inputs continue to
 resolve through the workflow's existing artifact references.
+
+For a failed genesis SubscriptionContractDesigner run, Studio also restores
+`design_docs_artifact_version_id`. A saved design ID and parent chat must
+agree with the completed DesignDocs session for the same host, owner and
+build. If an older retry lost both, exactly one such session must exist.
+Studio verifies that the session produced the current design before the
+failed chat started and checks the stored projections against its reviewed
+summary. Only the ID enters the retry. The designer loads and validates the
+record again when building the feature inventory and saving a proposal.
+Missing, ambiguous or conflicting evidence blocks the retry before launch.
+A failed proposal, owner edit state and repair attempts never cross chats.
 
 ThemeCapture's existing `before_chat` preloader also restores a missing concept
 for a bound greenfield genesis run. It reads only the newest CURRENT concept
@@ -545,6 +558,12 @@ or `full_migration`) becomes downstream scope context.
 
 ### Concept intake readiness
 
+`ValueOpeningAgent` asks what to build on an empty launch before any model
+turn. A nonblank `saved_idea` from the authorized app launch supplies the
+owner's starting point, so the interview can ask only for missing details.
+Peer feedback alone cannot start research. A saved brief still goes through
+the same interview, market comparison and owner review as a typed brief.
+
 ValueEngine intake returns a strict `ValueInterviewResult` with `agent_message`
 and `outcome: needs_input | ready`. Its workflow-local `record_value_interview`
 auto tool validates the output before the existing outcome wrapper records
@@ -554,9 +573,35 @@ returns to the user; invalid output or exhausted attempts fails the workflow.
 Conversation text never changes readiness. A sufficient user brief advances
 without another confirmation or implementation vocabulary in the chat.
 
+The owner's latest intent sets the comparison question. A single-task pilot
+can be a new product, an improvement to today's workflow, or a particular
+addition to an existing product. Only the last asks whether the addition
+itself is worth adopting. The interview acknowledges the scope, the market
+card shows it, and the validation plan uses that same decision unless the
+owner corrects it. This guidance grants no access to an existing app.
+
+The Value Engine build context asks the market comparison to preserve the
+owner's action, the thing it affects and the condition that makes the result
+usable. For example, finding free time on two calendars may still leave too
+little time to travel. The validation plan should compare the same task on
+both approaches, including a case just outside that condition. Correctness
+comes before counting saved clicks. These are instructions for drafting a
+test. Only the owner can report what happened or approve the concept.
+
+After a valid research turn, the workflow checks any attribution to saved
+app context. If that context is absent or unavailable, the comparison keeps
+the alternative as an unverified hypothesis. When the host offers a report,
+the owner sees the correction inline before choosing. The same
+rule applies to a new concept draft. This requires no additional turn and
+does not repair malformed input or select a report for the owner.
+
 Readiness starts concept research only. The separate structured concept review
 still requires owner approval before downstream generation. No sequence,
 entrypoint, or app authorization boundary changes with this intake contract.
+
+The owner can still see the selected market report on the concept. Factory
+stores the report alongside the blueprint and leaves external report text
+out of theme, design and subsequent revision prompts.
 
 Concept review `request_changes` requires nonblank feedback. The review tool
 persists it as `concept_review_feedback` and returns `changes_requested`, which
@@ -589,6 +634,37 @@ workflow partition as `not_required` and uses its existing `no_workflows` route.
 Both must persist their actual disposition before completing. Nonempty plans,
 collaborative mode, and missing or unknown modes retain their existing reviews.
 App validation, final artifact review, acceptance, and promotion gates still apply.
+
+When the build does not request monetization, SubscriptionContractDesigner ends
+through its `entry_outcome` in every participation mode. It treats monetization
+as requested when `monetization_enabled` (the `MONETIZATION_ENABLED` operator
+switch) is true, or when the Studio choice sets `builder_options.monetization.enabled`
+or a `monetization` entry in `builder_options.provider_backed_capabilities`. Code records the same
+`not_required` no-contract result, and `subscription_contract_entry_outcome`
+is `not_monetized`. No agent turn runs and no review card is shown. The designer
+agent still runs for a run that carries a change request (`refinement_request`
+text, a `subscription_patch` or `subscription_revision` sequence, or a
+`subscription_contract` request), for a subscription revision, and for a
+selected app whose saved contract sells or cannot be verified.
+
+In the designer, an explicit owner edit returns `review_changes` and
+preserves the automatic repair count. Invalid contracts and incomplete
+decisions return `changes_requested` and consume the three-attempt budget.
+Both return to the designer within the six-turn limit. Neither authorizes
+generation. Repairs retain the latest owner instruction, and a failed repair
+shows a category-specific message without copying the owner's text into
+the failure display.
+
+An explicit edit keeps the last validated input terms in the current chat's
+tool-owned `subscription_contract_edit_base`. The designer sees the proposed
+catalog with selectable feature IDs. For a display-name-only request it emits
+`plan_label_change` with the stable `plan_id` and a new `label`, leaving
+`subscription_config_file` null. The save tool applies this to the reviewed
+inputs, recompiles grants and gates against the approved inventory, validates
+the full contract, and opens a new review. Changing other terms still needs a
+full proposal. A new chat cannot apply an edit to another chat's review.
+Provider-specific exclusions become a generic prohibition. Plan data and
+generator instructions still have to pass the provider-neutrality check.
 
 DesignDocs defaults `coding_participation` to `guided`. Brownfield and refinement
 sequences that do not visit the participation selector therefore keep these

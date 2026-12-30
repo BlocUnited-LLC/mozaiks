@@ -12,7 +12,28 @@ import yaml
 from mozaiksai.core.runtime.composition.module_executor import ModuleResult
 from mozaiksai.core.workflow.outputs.structured import invalidate_workflow_structured_outputs
 from mozaiksai.core.workflow.workflow_manager import workflow_manager
-from tests.fixtures.commerce_workflows import commerce_workflow_fixture
+from tests.fixtures.commerce_workflows import commerce_workflow_fixture, threshold_revision
+
+
+def test_threshold_revision_changes_only_the_two_fulfillment_limits():
+    original = commerce_workflow_fixture()["bundle_entries"]
+    expected = copy.deepcopy(original)
+    revised = threshold_revision(original)
+    assert original == expected
+    changed = []
+    for entry in expected:
+        for file in entry["files"]:
+            if entry["workflow_name"] in ("PaidOrderReview", "Fulfillment") and file["filename"] == "context_variables.yaml":
+                changed.append(entry["workflow_name"])
+                settings = yaml.safe_load(file["content"])
+                source = settings["definitions"]["fulfillment_limit_amount"]["source"]
+                assert source == {"type": "config", "default": 10000}
+                source["default"] = 1000
+                file["content"] = yaml.safe_dump(settings, sort_keys=False)
+    assert sorted(changed) == ["Fulfillment", "PaidOrderReview"]
+    assert revised == expected
+    with pytest.raises(ValueError, match="standard fulfillment policy"):
+        threshold_revision(revised)
 
 
 class _Context(dict):
@@ -178,7 +199,7 @@ def test_saved_design_and_pattern_plan_share_exact_commerce_workflow_surfaces():
                 if row["surface_kind"] == "workflow"}
     assert surfaces == {row["name"]: row["design_surface_id"] for row in fixture["workflows_spec"]}
     assert {page["route"] for page in design["experience_spec"]["pages"]} == {
-        "/products", "/products/:productId", "/cart", "/orders", "/operations",
+        "/products", "/products/:productId", "/cart", "/orders", "/orders/:orderId", "/operations",
     }
     assert "Reports" not in str(design)
     assert design["data_contract"] == "selected_pack_data"

@@ -44,6 +44,7 @@ def _assert_first_run_ready(workspace, *, app_id: str) -> None:
     assert contract.secrets == []
 
     assert _load_json(workspace / "app" / "app.json")["appId"] == app_id
+    assert _load_json(workspace / "app" / "brand" / "theme_config.json")["assets"]["chatbackgroundImage"] is None
 
     env_example = _env_example_values(workspace / ".env.example")
     assert env_example["AUTH_ENABLED"] == "false"

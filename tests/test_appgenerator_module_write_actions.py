@@ -273,6 +273,75 @@ def test_explicit_collection_writes_control_generated_actions_and_each_request_s
     assert materialize_module_actions(files, app_build_plan=_plan(), data_contract=contract) == {}
 
 
+def _create_only():
+    contract = _contract()
+    contract["surfaces"][0]["collections"][0]["lifecycle"]["module_writes"] = [
+        {"operation": "create", "fields": ["title", "description"]},
+    ]
+    return contract
+
+
+def test_create_only_does_not_advertise_an_update_filter_that_drops_every_edit():
+    files = _files(_create_only())
+    namespace = {}
+    exec(compile(files[SCHEMAS], SCHEMAS, "exec"), namespace)
+    assert "task_update_changes" not in namespace
+    assert namespace["TASK_UPDATE_FIELDS"] == ()
+    assert namespace["task_hook_values"]({"title": "new"}, "update") == {}
+    assert namespace["task_create_values"]({"title": "ok"})["title"] == "ok"
+    assert "update_task" not in {row["id"] for row in yaml.safe_load(files[MANIFEST])["actions"]}
+
+
+@pytest.mark.parametrize("custom_only", [False, True])
+@pytest.mark.parametrize(("imports", "call"), [
+    ("from .schemas import task_update_changes as project", "project"),
+    ("from . import schemas as fields", "fields.task_update_changes"),
+    ("from . import schemas", "schemas.task_update_changes"),
+])
+def test_custom_edit_using_disabled_helper_is_rejected_at_its_owner_and_in_saved_code(imports, call, custom_only):
+    contract = _create_only()
+    if custom_only:
+        contract["surfaces"][0]["collections"][0]["lifecycle"]["module_writes"] = []
+    files = _files(contract)
+    path = f"{BACKEND}/repo.py"
+    files["data/contract.json"] = json.dumps(contract)
+    files[path] += f"\n{imports}\n\ndef filter_edit(values):\n    return {call}(values)\n"
+    files[f"{BACKEND}/service.py"] += "\nfrom .repo import filter_edit\n"
+    with pytest.raises(ValueError, match=r"repo\.py:\d+.*task_update_changes.*custom"):
+        materialize_module_write_implementations(
+            files, app_build_plan=_plan(), data_contract=contract, owned_paths=[path],
+        )
+    # A handler-only build still has to compile with its admitted service and repository.
+    with pytest.raises(ValueError, match=r"repo\.py:\d+.*task_update_changes.*custom"):
+        materialize_module_write_implementations(
+            files, app_build_plan=_plan(), data_contract=contract, owned_paths=[f"{BACKEND}/handler.py"],
+        )
+    # An unrelated scoped edit cannot rewrite or reject the inherited repository.
+    assert not materialize_module_write_implementations(
+        files, app_build_plan=_plan(), data_contract=contract, owned_paths=[f"{BACKEND}/policy.py"],
+    )
+    errors = validate_module_implementation_contract(files)["failed_tests"]
+    issue, = [e for e in errors if e["test"] == "module_custom_changes"]
+    assert issue["path"] == path
+    assert "task_update_changes" in issue["error"]
+
+
+def test_create_only_custom_edit_preserves_the_service_write_policy():
+    contract = _create_only()
+    files = _files(contract)
+    path = f"{BACKEND}/repo.py"
+    files["data/contract.json"] = json.dumps(contract)
+    files[path] += """
+def filter_edit(values):
+    return {key: values[key] for key in ('title', 'description') if key in values}
+"""
+    files[f"{BACKEND}/service.py"] += "\nfrom .repo import filter_edit\n"
+    changes = materialize_module_write_implementations(files, app_build_plan=_plan(), data_contract=contract)
+    assert changes.get(path, files[path]) == files[path]
+    assert not any(e["test"] == "module_custom_changes"
+                   for e in validate_module_implementation_contract(files)["failed_tests"])
+
+
 def test_explicit_empty_collection_writes_leave_only_reads_and_declared_custom_actions():
     contract = _contract()
     contract["surfaces"][0]["collections"][0]["lifecycle"]["module_writes"] = []
@@ -1446,6 +1515,10 @@ def test_generated_id_is_the_entity_id_field_never_a_natural_search_key():
     actions = _actions(_closed(contract=no_declared_id))
     assert sorted(actions["create_task"]["input_schema"]["properties"]) == ["display_name", "email"]
     assert actions["update_task"]["input_schema"]["required"] == ["_id"]
+    for name in ("create_task", "update_task"):
+        item = actions[name]["output_schema"]["properties"]["item"]
+        assert item["properties"]["_id"] == {"type": "string"}
+        assert "_id" in item["required"]
     owner_named_like_id = _contract(fields=[_field("user_id"), _field("title"), _field("created_at", "date")])
     owner_named_like_id["surfaces"][0]["collections"][0]["entity"] = "User"
     owner_named_like_id["surfaces"][0]["collections"][0]["search_by"] = "user_id"

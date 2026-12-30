@@ -63,7 +63,10 @@ from mozaiksai.core.transport.request_middleware import (
 )
 from mozaiksai.core.transport.security_headers import SecurityHeadersMiddleware
 from mozaiksai.core.transport.simple_transport import SimpleTransport
-from mozaiksai.core.transport.ui_tools import project_ui_tool_response_state
+from mozaiksai.core.transport.ui_tools import (
+    ToolCallPersistenceError,
+    project_ui_tool_response_state,
+)
 from mozaiksai.core.workflow.workflow_manager import (
     get_workflow_transport,
     workflow_status_summary,
@@ -170,7 +173,7 @@ if _cors_origins:
         allow_origins=_cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-App-ID", "X-User-ID"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-App-ID", "X-User-ID", "X-Mozaiks-Answer-SHA256"],
         expose_headers=["X-API-Version", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-Request-ID"],
     )
 
@@ -1258,9 +1261,12 @@ async def submit_tool_call_response(
     if not response_data:
         raise HTTPException(status_code=400, detail="response_data is required")
 
-    success = await simple_transport.submit_tool_call_response_for_user(
-        event_id, response_data, principal=principal,
-    )
+    try:
+        success = await simple_transport.submit_tool_call_response_for_user(
+            event_id, response_data, principal=principal,
+        )
+    except ToolCallPersistenceError as exc:
+        raise HTTPException(status_code=503, detail="Could not save your decision. Please retry.") from exc
     if not success:
         raise HTTPException(status_code=404, detail="UI tool event not found or already completed")
     return {"status": "success"}

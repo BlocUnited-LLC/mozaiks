@@ -45,11 +45,19 @@ def test_theme_capture_prompt_prefers_evidence_over_generic_questionnaire() -> N
 
 
 def test_interview_orchestrators_use_guidance_language() -> None:
-    value_orchestrator = _read("factory_app/workflows/ValueEngine/orchestrator.yaml")
+    import yaml
+
+    value_orchestrator = yaml.safe_load(_read("factory_app/workflows/ValueEngine/orchestrator.yaml"))
     app_orchestrator = _read("factory_app/workflows/AppGenerator/orchestrator.yaml")
     agent_orchestrator = _read("factory_app/workflows/AgentGenerator/orchestrator.yaml")
 
-    assert 'guide the user to a concrete app direction' in value_orchestrator
+    assert value_orchestrator['initial_agent'] == 'ValueOpeningAgent'
+    assert not value_orchestrator.get('initial_message')
+    interview = _read("factory_app/workflows/ValueEngine/agents.yaml")
+    opener = next(a for a in yaml.safe_load(interview)["agents"] if a["name"] == value_orchestrator["initial_agent"])
+    assert opener["reply_tool"] == "open_value_interview"
+    assert 'a concrete app direction actually exists in this conversation, supplied by the user' in interview
+    assert 'one useful direction or ask one blocking question' in interview
     assert 'guide the user through only the missing deterministic' in app_orchestrator
     assert 'only a missing question that changes the required AI workflow design' in agent_orchestrator
     assert 'WorkflowInterviewResult' in agent_orchestrator

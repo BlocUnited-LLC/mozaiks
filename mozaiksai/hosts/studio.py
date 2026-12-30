@@ -44,7 +44,10 @@ from pydantic import (
 )
 
 from factory_app.app.modules.app_registry.backend.schemas import GenesisImportClaim
-from factory_app.app.modules.app_registry.backend.service import AppRegistryService
+from factory_app.app.modules.app_registry.backend.service import (
+    AppRegistryService,
+    value_idea_chat_id,
+)
 from factory_app.workflows._shared.artifact_bundle import (
     APP_BUNDLE_MAX_FILE_BYTES,
     APP_BUNDLE_MAX_FILES,
@@ -163,7 +166,12 @@ from mozaiksai.core.runtime.app.metrics_loader import (
     load_metrics_config,
 )
 from mozaiksai.core.runtime.app.module_permissions import resolve_module_permissions
-from mozaiksai.core.runtime.app.paths import APP_BINARY_ASSET_SUFFIXES, app_bundle_workspace_path
+from mozaiksai.core.runtime.app.paths import (
+    APP_BINARY_ASSET_SUFFIXES,
+    APP_PROVENANCE_PATH,
+    app_bundle_workspace_path,
+)
+from mozaiksai.core.runtime.app.provenance import REQUIREMENTS_PATH, read_bundle_runtime
 from mozaiksai.core.runtime.app.studio_summary import (
     build_app_overview_summary,
     build_apps_summary,
@@ -213,6 +221,7 @@ from mozaiksai.core.workflow.generator_support.connector_service import (
     save_connector,
 )
 from mozaiksai.hosts import platform as platform_app
+from mozaiksai.hosts import studio_value_peers as peers
 from mozaiksai.hosts.bootstrap import register_repo_host_bootstrap
 from mozaiksai.hosts.platform import (
     build_shell_config,
@@ -224,6 +233,7 @@ from mozaiksai.hosts.source_path_policy import (
     authorize_http_workflow_source_paths,
     require_http_local_source_mode,
 )
+from mozaiksai.hosts.studio_branding import captured_brand, preview_images
 from mozaiksai.hosts.studio_documents import (
     ProjectDocumentDescriptor,
     ProjectDocumentInput,
@@ -237,6 +247,18 @@ from mozaiksai.hosts.studio_model_policy import (
     save_studio_model_policy,
     select_studio_model,
     studio_model_options,
+)
+from mozaiksai.hosts.studio_value_engine import (
+    OPEN_VALUE_IDEA,
+    RecordObservation,
+    SavedValueIdea,
+    ValueEngineConcept,
+    authorized_concept,
+)
+from mozaiksai.source_revision import (
+    RuntimeRevisionRefused,
+    capture_process_runtime_revision,
+    verify_runtime_published,
 )
 
 app = platform_app.app
@@ -274,6 +296,21 @@ async def _studio_preview_sessions_lifespan(app_instance):
 
 
 register_app_lifespan(app, _studio_preview_sessions_lifespan)
+
+
+@asynccontextmanager
+async def _studio_runtime_revision_lifespan(app_instance):
+    # Exports pin the commit this process started from, never a later checkout.
+    # Workers record theirs too: they run the builds that write the pin.
+    revision = await to_thread(capture_process_runtime_revision)
+    if isinstance(revision, RuntimeRevisionRefused):
+        logger.warning("App runtime cannot be pinned; app downloads will be refused (%s)", revision)
+    else:
+        logger.info("Apps built here pin Mozaiks commit %s (%s)", revision.commit, revision.evidence)
+    yield
+
+
+register_app_lifespan(app, _studio_runtime_revision_lifespan)
 logger = get_workflow_logger("studio_app")
 
 _BUNDLE_MAX_TEXT_FILES = 200
@@ -953,6 +990,55 @@ from mozaiksai.core.utils.path_containment import contains_symlink_component
 from mozaiksai.core.utils.sequences import dedupe_strings
 
 
+def _dashboard_host_id() -> str:
+    return getattr(app.state, "loaded_app_id", None) or platform_app._resolve_default_app_id()
+
+
+async def _verify_advisor_resume(
+    *, phase: str, app_id: str, user_id: str, workflow_name: str, chat_id: str, **_: Any,
+) -> dict[str, Any]:
+    """Authorize the saved advisor selection before the router permits replay."""
+    if phase != "resume" or not workflow_name:
+        return {}
+    configured = getattr(app.state, "studio_dashboard_advisor_workflow", None)
+    if workflow_name not in ("StudioAdvisor", configured):
+        return {}
+
+    from mozaiksai.core.multitenant import build_app_scope_filter
+    from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+
+    unavailable = ValueError("Advisor conversation is unavailable")
+    if app_id != _dashboard_host_id() or not user_id or user_id in {"anonymous", "system"}:
+        raise unavailable
+    # project_registry_id is a persisted workflow selection, never a trusted
+    # session field. Resolve it from this exact chat on every connection.
+    sessions = await _PERSISTENCE_MANAGER._coll()
+    saved = await sessions.find_one(
+        {"_id": chat_id, **build_app_scope_filter(app_id), "user_id": user_id, "workflow_name": workflow_name},
+        {"project_registry_id": 1},
+    )
+    try:
+        project_id = TypeAdapter(BuildIdentity).validate_python((saved or {}).get("project_registry_id"))
+    except ValidationError:
+        raise unavailable from None
+
+    if workflow_name == "StudioAdvisor":
+        record = (await _get_app_registry_service().get_app_record(
+            owner_user_id=user_id, build_registry_id=project_id,
+        )).get("app")
+        if (not isinstance(record, dict) or record.get("owner_user_id") != user_id
+                or record.get("chat_app_id") != app_id or record.get("build_registry_id") != project_id):
+            raise unavailable
+    else:
+        # A composing host may support an advisor before a Factory build is linked.
+        verify = getattr(app.state, "verify_studio_advisor_owner", None)
+        if not callable(verify) or await verify(
+            host_app_id=app_id, owner_user_id=user_id, dashboard_app_id=project_id,
+        ) is not True:
+            raise unavailable
+    return {}
+
+
 def register_studio_platform_hooks(registry: Any | None = None) -> None:
     """Install Studio's platform extension hooks.
 
@@ -960,7 +1046,8 @@ def register_studio_platform_hooks(registry: Any | None = None) -> None:
     assertable without depending on import side effects surviving a registry
     reset.
     """
-    (registry or get_platform_hooks()).register_bundle(
+    hooks = registry or get_platform_hooks()
+    hooks.register_bundle(
         {
             "chat_session_fields": bind_factory_session,
             "ask_context": studio_ask_context,
@@ -969,6 +1056,7 @@ def register_studio_platform_hooks(registry: Any | None = None) -> None:
         source="mozaiks.studio",
         prepend=True,
     )
+    hooks.register_bundle({"chat_session_fields": _verify_advisor_resume}, source="mozaiks.studio", prepend=True)
 
 
 register_studio_platform_hooks()
@@ -1344,13 +1432,16 @@ class StudioDashboardBinding(BaseModel):
 
 
 def _dashboard_host_scope(principal: UserPrincipal) -> tuple[str, str]:
-    host_app_id = getattr(app.state, "loaded_app_id", None) or platform_app._resolve_default_app_id()
-    return _resolve_studio_scope(principal, app_id=host_app_id)
+    return _resolve_studio_scope(principal, app_id=_dashboard_host_id())
 
 
 async def _get_owned_dashboard_app_record(principal: UserPrincipal, dashboard_app_id: str) -> dict[str, Any]:
     """Authorize the dashboard selection before using its Factory target for reads or writes."""
     host_app_id, user_id = _dashboard_host_scope(principal)
+    return await _dashboard_record_for_owner(host_app_id, user_id, dashboard_app_id)
+
+
+async def _dashboard_record_for_owner(host_app_id: str, user_id: str, dashboard_app_id: str) -> dict[str, Any]:
     bindings_for = getattr(app.state, "list_studio_app_bindings", None)
     unavailable = HTTPException(status_code=404, detail="Dashboard app not found")
     if bindings_for is None:
@@ -1381,6 +1472,75 @@ async def _get_owned_dashboard_app_record(principal: UserPrincipal, dashboard_ap
     ):
         raise unavailable
     return record
+
+
+@app.get("/api/studio/apps/{dashboard_app_id}/advisor/sessions")
+async def list_studio_advisor_sessions(
+    dashboard_app_id: BuildIdentity, response: Response, principal: UserPrincipal = Depends(require_studio_user),
+) -> dict[str, list[dict[str, str]]]:
+    """List resumable conversations for this dashboard's owner and exact project."""
+    from mozaiksai.core.adapters.ag2_stream_storage import stream_id_for_run
+    from mozaiksai.core.data.persistence.namespaces import RuntimeCollections
+    from mozaiksai.core.multitenant import build_app_scope_filter
+    from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+
+    response.headers["Cache-Control"] = "no-store"
+    record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+    host, owner = _dashboard_host_scope(principal)
+    unavailable = HTTPException(status_code=404, detail="Dashboard app not found")
+    registry_id = record.get("build_registry_id")
+    if (record.get("owner_user_id") != owner or record.get("chat_app_id") != host
+            or not isinstance(registry_id, str) or not registry_id):
+        raise unavailable
+
+    # A composing host can key its advisor by the verified dashboard ID.
+    # Neither the workflow nor the mapping may be selected by the caller.
+    workflow = getattr(app.state, "studio_dashboard_advisor_workflow", None)
+    if getattr(app.state, "list_studio_app_bindings", None) is not None:
+        if not isinstance(workflow, str) or not workflow.strip():
+            raise unavailable
+        registry_id = dashboard_app_id
+    else:
+        if workflow is not None or record.get("app_id") != dashboard_app_id:
+            raise unavailable
+        workflow = "StudioAdvisor"
+
+    sessions = await _PERSISTENCE_MANAGER._coll()
+    scope = build_app_scope_filter(host)
+    rows = await sessions.find(
+        {**scope, "user_id": owner, "workflow_name": workflow,
+         "project_registry_id": registry_id, "status": int(WorkflowStatus.IN_PROGRESS)},
+        {"project_registry_id": 1, "last_updated_at": 1},
+    ).sort("last_updated_at", -1).to_list(length=100)
+    # Mongo equality also matches arrays. A caller-supplied selection must be one scalar.
+    threads = {
+        str(stream_id_for_run(host, row["_id"])): row for row in rows
+        if row.get("project_registry_id") == registry_id
+    }
+    if not threads:
+        return {"sessions": []}
+
+    # ChatSessions stores no workflow messages. Read only the first owner input
+    # per verified AG2 stream, excluding unopened chats and internal agent text.
+    events = sessions.database[RuntimeCollections.AG2_STREAM_EVENTS]
+    first_questions = await events.aggregate([
+        {"$match": {**scope, "stream_id": {"$in": list(threads)}, "event_class": "TextInput",
+                    "event_payload.metadata.source": "workflow_user", "event_payload.metadata.user_id": owner}},
+        {"$sort": {"stream_id": 1, "sequence": 1}},
+        {"$group": {"_id": "$stream_id", "question": {"$first": "$event_payload.content"}}},
+    ]).to_list(length=len(threads))
+    questions = {row["_id"]: row.get("question") for row in first_questions}
+    result = []
+    for stream_id, row in threads.items():
+        question = questions.get(stream_id)
+        updated = _utc_instant(row.get("last_updated_at"))
+        if not isinstance(question, str) or not question.strip() or not updated:
+            continue
+        label = " ".join(question.split())
+        if len(label) > 80:
+            label = label[:79].rstrip() + "\u2026"
+        result.append({"chat_id": row["_id"], "label": label, "updated_at": updated.isoformat()})
+    return {"sessions": result}
 
 
 async def _dashboard_ids_by_target(
@@ -1595,8 +1755,13 @@ async def get_dashboard_app_billing(
 
     # V1 has one top-level plan list. V2 groups plans by product.
     groups = catalog.products or [catalog]
+    editor = (not catalog.products and version.lifecycle_status == ArtifactLifecycleStatus.CURRENT
+              and version.commit_metadata.author_user_id == record["owner_user_id"]
+              and version.canonical_inputs_version.get("subscription_contract")
+              and getattr(app.state, "list_studio_app_bindings", None) is None)
     return {
         **result, "status": "configured", "artifact_version_id": version.id,
+        **({"customer_plans": True} if editor else {}),
         **await _settings_refinement_projection(record, version, kind="subscription", dashboard_app_id=dashboard_app_id),
         "products": [{
             "product_id": getattr(group, "product_id", None),
@@ -1608,6 +1773,50 @@ async def get_dashboard_app_billing(
             ],
         } for group in groups],
     }
+
+
+@app.api_route("/api/studio/apps/{dashboard_app_id}/billing/catalog", methods=["GET", "POST"])
+async def dashboard_customer_plans(
+    dashboard_app_id: str, request: Request, body: dict[str, Any] | None = None,
+    principal: UserPrincipal = Depends(require_studio_user),
+) -> dict[str, Any]:
+    """Local Studio only. A managed seller must use its own authorized publisher."""
+    from factory_app.workflows._shared.customer_plans_chat import open_subscription_chat
+    from mozaiksai.core.runtime.app.live_catalog import CustomerPlans
+
+    record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+    if getattr(app.state, "list_studio_app_bindings", None) is not None:
+        raise HTTPException(status_code=403, detail="Open Customer plans in the selected app's billing portal.")
+    version = await _current_dashboard_app_bundle(record)
+    if not version or version.lifecycle_status != ArtifactLifecycleStatus.CURRENT:
+        raise HTTPException(status_code=409, detail="Accept this app's generated build before editing live plans.")
+    try:
+        _, baseline = await _settings_refinement_inputs(record, version, kind="subscription", dashboard_app_id=dashboard_app_id)
+        if not baseline:
+            raise ValueError("This build needs a reviewed subscription contract.")
+        if await get_connector(scope=ConnectorStore.SCOPE_APP, scope_id=record["app_id"], service="mozaikspay"):
+            raise PermissionError("Use the connected seller's Customer plans editor.")
+        catalog = CustomerPlans(
+            app_id=record["app_id"], owner_user_id=record["owner_user_id"],
+            workspace_id=record.get("workspace_id"), build_id=version.id,
+            seed=SubscriptionsConfig.model_validate(baseline["catalog"]),
+        )
+        if request.method == "GET":
+            return await catalog.read()
+        if not body or body.pop("build_id", None) != version.id:
+            raise RuntimeError("The selected build changed. Reload Customer plans.")
+        if body.get("action") == "chat":
+            return await open_subscription_chat(
+                catalog, chat_app_id=record["chat_app_id"], build_registry_id=record["build_registry_id"],
+                request=body.get("request", ""), expected_version=body.get("version"), artifact_store=get_artifact_store(),
+            )
+        return await catalog.apply(record["owner_user_id"], body)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Check the plan IDs, prices and feature assignments.") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get("/api/studio/integrations")
@@ -2502,6 +2711,115 @@ async def get_project_document(
     return await _project_document_descriptor(record, version, dashboard_app_id=dashboard_app_id)
 
 
+async def _saved_value_idea(
+    principal: UserPrincipal, dashboard_app_id: BuildIdentity,
+) -> tuple[dict[str, Any], SavedValueIdea | None]:
+    record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+    _, user_id = _dashboard_host_scope(principal)
+    idea = SavedValueIdea.from_record(
+        record, dashboard_app_id=dashboard_app_id, user_id=user_id,
+        tenant_id=principal.tenant_id, workspace_id=principal.workspace_id,
+    )
+    if idea and await get_artifact_store().list_build_records(
+        app_id=idea.target_app_id, build_family="concept", build_key="concept", limit=1,
+    ):
+        return record, None
+    return record, idea
+
+
+@app.get("/api/studio/apps/{dashboard_app_id}/value-engine/idea")
+async def get_saved_value_idea(
+    dashboard_app_id: BuildIdentity, principal: UserPrincipal = Depends(require_studio_user),
+) -> SavedValueIdea | None:
+    record, idea = await _saved_value_idea(principal, dashboard_app_id)
+    if idea and idea.started:
+        await idea.published(record)
+    return idea
+
+
+async def resolve_value_engine_concept(
+    principal: UserPrincipal, dashboard_app_id: BuildIdentity, artifact_version_id: BuildIdentity,
+) -> ValueEngineConcept:
+    """Shared authority for an exact saved proposal and its original conversation."""
+    record = await _get_owned_dashboard_app_record(principal, dashboard_app_id)
+    return await _bound_value_concept(record, dashboard_app_id, artifact_version_id)
+
+
+async def _bound_value_concept(
+    record: dict[str, Any], dashboard_app_id: str, artifact_version_id: str,
+) -> ValueEngineConcept:
+    version = await _project_document_version(record, artifact_version_id)
+    source = await _get_app_registry_service().repo.get_owned_document_session(
+        app_id=record["chat_app_id"], owner_user_id=record["owner_user_id"], chat_id=version.source_chat_id,
+    ) if version.source_chat_id else None
+    return await authorized_concept(
+        record=record, version=version, dashboard_app_id=dashboard_app_id,
+        source=source, binding=_document_session_binding(source, record),
+    )
+
+
+async def _invited_concept(scope: dict[str, str], artifact_version_id: str) -> ValueEngineConcept:
+    # Only the server-issued invitation can supply the owner, target and revision.
+    record = await _dashboard_record_for_owner(
+        scope["host_app_id"], scope["owner_user_id"], scope["dashboard_app_id"],
+    )
+    return await _bound_value_concept(record, scope["dashboard_app_id"], artifact_version_id)
+
+
+@app.post("/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/peer-invites")
+async def issue_peer_invitation(
+    dashboard_app_id: BuildIdentity, artifact_version_id: BuildIdentity, request: peers.Question, response: Response,
+    principal: UserPrincipal = Depends(require_studio_user),
+) -> dict[str, str]:
+    peers.signed_in(principal)
+    concept = await resolve_value_engine_concept(principal, dashboard_app_id, artifact_version_id)
+    response.headers["Cache-Control"] = "no-store"
+    return await peers.issue(concept, request)
+
+
+@app.post("/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/peer-invites/revoke")
+async def revoke_peer_invitation(
+    dashboard_app_id: BuildIdentity, artifact_version_id: BuildIdentity, request: peers.Invitation,
+    principal: UserPrincipal = Depends(require_studio_user),
+) -> dict[str, bool]:
+    peers.signed_in(principal)
+    concept = await resolve_value_engine_concept(principal, dashboard_app_id, artifact_version_id)
+    return await peers.revoke(concept, request)
+
+
+@app.post("/api/studio/value-engine/peer-review")
+async def review_peer_question(
+    request: peers.Invitation, response: Response, principal: UserPrincipal = Depends(require_studio_user),
+) -> dict[str, str | bool]:
+    response.headers["Cache-Control"] = "no-store"
+    return await peers.respond(principal, _dashboard_host_scope(principal)[0], request, _invited_concept)
+
+
+@app.post("/api/studio/value-engine/peer-reply")
+async def submit_peer_reply(
+    request: peers.Reply, principal: UserPrincipal = Depends(require_studio_user),
+) -> dict[str, str | bool]:
+    return await peers.respond(principal, _dashboard_host_scope(principal)[0], request, _invited_concept)
+
+
+@app.get("/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/observations")
+async def get_concept_observations(
+    dashboard_app_id: BuildIdentity, artifact_version_id: BuildIdentity,
+    principal: UserPrincipal = Depends(require_studio_user),
+) -> ValueEngineConcept:
+    return await resolve_value_engine_concept(principal, dashboard_app_id, artifact_version_id)
+
+
+@app.post("/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/observations")
+async def record_concept_observation(
+    dashboard_app_id: BuildIdentity, artifact_version_id: BuildIdentity, request: RecordObservation,
+    principal: UserPrincipal = Depends(require_studio_user),
+) -> ValueEngineConcept:
+    scope = await resolve_value_engine_concept(principal, dashboard_app_id, artifact_version_id)
+    await scope.record(request)
+    return scope
+
+
 @app.post("/api/studio/apps/{dashboard_app_id}/documents/{artifact_version_id}/resume", response_model=ProjectDocumentResume)
 async def resume_project_document(
     dashboard_app_id: BuildIdentity, artifact_version_id: BuildIdentity,
@@ -2893,20 +3211,93 @@ async def get_dashboard_app_branding(
     version, resume = await _settings_build_context(record, kind="branding", dashboard_app_id=dashboard_app_id)
     result = {"dashboard_app_id": dashboard_app_id, "app_name": record.get("name") or record["app_id"], **({"resume": resume} if resume else {})}
     if version is None:
+        if not resume and (record.get("current_build_run") or {}).get("phase") == "genesis":
+            captured = await captured_brand(record, get_artifact_store())
+            if captured:
+                return {**result, "status": "no_build", "theme": captured,
+                        "preview_images": await to_thread(preview_images, captured)}
         return {**result, "status": "edit_" + resume["status"] if resume else "no_build"}
     if version.validation_status != ArtifactValidationStatus.PASSED or version.app_validation_status != "passed":
         return {**result, "status": "validation_required"}
+    archive = await _verified_app_bundle(version)
+    theme = _theme_from_archive(archive)
     return {
         **result, "status": "configured", "artifact_version_id": version.id,
-        "theme": await _saved_parent_theme(version),
+        "theme": theme, "preview_images": await to_thread(preview_images, theme, partial(_app_bundle_entries, archive)),
         **await _settings_refinement_projection(record, version, kind="branding", dashboard_app_id=dashboard_app_id),
     }
 
 
+_RUNTIME_FILE_MAX_BYTES = 256_000
+
+
+async def _runtime_export_refusal(version: BuildRecord) -> RuntimeRevisionRefused | None:
+    """Why this build's runtime pin cannot be exported, or ``None`` when it can.
+
+    Builds saved before runtime pinning recorded no revision and must be rebuilt.
+    """
+    record = _version_metadata(version).get("runtime_revision")
+    if not isinstance(record, dict):
+        return RuntimeRevisionRefused(
+            "RUNTIME_REVISION_UNKNOWN", "the build recorded no runtime revision", reason="built_before_pinning",
+        )
+    if record.get("status") == "refused":
+        return RuntimeRevisionRefused.from_record(record)
+    revision = record.get("revision")
+    if record.get("status") != "pinned" or not isinstance(revision, str):
+        return RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the build's runtime record is invalid")
+    try:
+        await verify_runtime_published(revision)
+    except RuntimeRevisionRefused as refusal:
+        return refusal
+    except ValueError:
+        return RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the build's runtime record is invalid")
+    return None
+
+
+def _archive_runtime_refusal(version: BuildRecord, archive_bytes: bytes) -> RuntimeRevisionRefused | None:
+    """The archive itself must install the revision its build recorded."""
+    metadata = _version_metadata(version)
+    bundle_name = metadata.get("bundle_name")
+    files: dict[str, str] = {}
+    try:
+        if not isinstance(bundle_name, str) or not bundle_name:
+            raise ValueError("bundle name missing")
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+            for name in (APP_PROVENANCE_PATH, REQUIREMENTS_PATH):
+                try:
+                    info = archive.getinfo(f"{bundle_name}/{name}")
+                except KeyError:
+                    continue
+                if info.file_size > _RUNTIME_FILE_MAX_BYTES:
+                    raise ValueError(f"{name} is too large")
+                files[name] = archive.read(info).decode("utf-8")
+        runtime = read_bundle_runtime(files)
+    except RuntimeRevisionRefused as refusal:
+        return refusal
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, UnicodeDecodeError, ValueError):
+        return RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the archive's runtime files cannot be read")
+    if runtime.source != "pinned" or runtime.revision != (metadata.get("runtime_revision") or {}).get("revision"):
+        return RuntimeRevisionRefused("RUNTIME_REVISION_UNKNOWN", "the archive's runtime differs from its build record")
+    return None
+
+
+def _runtime_http_error(refusal: RuntimeRevisionRefused) -> HTTPException:
+    # Plain words and the code only; local paths in the detail stay server-side.
+    return HTTPException(status_code=409, detail=f"{refusal.message} ({refusal.code})")
+
+
 async def _app_bundle_download(version: BuildRecord, *, target_app_id: str, artifact_version_id: str) -> Response:
     _enforce_artifact_validation_gate(version, action="exported")
+    refusal = await _runtime_export_refusal(version)
+    if refusal is not None:
+        raise _runtime_http_error(refusal)
+    archive_bytes = await _verified_app_bundle(version, max_bytes=APP_BUNDLE_MAX_TOTAL_BYTES)
+    refusal = _archive_runtime_refusal(version, archive_bytes)
+    if refusal is not None:
+        raise _runtime_http_error(refusal)
     return Response(
-        await _verified_app_bundle(version, max_bytes=APP_BUNDLE_MAX_TOTAL_BYTES), media_type="application/zip",
+        archive_bytes, media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{target_app_id}-{artifact_version_id}.zip"'},
     )
 
@@ -2938,7 +3329,14 @@ async def get_dashboard_app_launch(
     except HTTPException:
         return {"status": "validation_required"}
     _check_launch_archive(version)
-    return {"status": "ready", "artifact_version_id": version.id, "filename": f"{version.app_id}-{version.id}.zip"}
+    launch = {"artifact_version_id": version.id, "filename": f"{version.app_id}-{version.id}.zip"}
+    refusal = await _runtime_export_refusal(version)
+    if refusal is not None:
+        return {
+            "status": "runtime_unavailable", **launch,
+            "runtime": {"code": refusal.code, "message": refusal.message, "retryable": refusal.retryable},
+        }
+    return {"status": "ready", **launch}
 
 
 @app.get("/api/studio/apps/{dashboard_app_id}/launch/{artifact_version_id}/download")
@@ -3214,7 +3612,11 @@ def _app_bundle_entries(zip_source: bytes, paths: set[str]) -> dict[str, bytes]:
 
 async def _saved_parent_theme(version) -> dict[str, Any]:
     """Get visual context from the same verified app archive the owner selected."""
-    entries = _app_bundle_entries(await _verified_app_bundle(version), {APP_THEME_PATH})
+    return _theme_from_archive(await _verified_app_bundle(version))
+
+
+def _theme_from_archive(archive: bytes) -> dict[str, Any]:
+    entries = _app_bundle_entries(archive, {APP_THEME_PATH})
     if APP_THEME_PATH not in entries:
         return {}
     try:
@@ -3522,6 +3924,95 @@ def _is_revalidatable_refinement_draft(version) -> bool:
     )
 
 
+async def _inline_review_snapshot(
+    draft: BuildRecord, *, build_registry_id: str | None, owner: str, principal: UserPrincipal,
+    host_app_id: str | None = None, accepting: bool = False,
+) -> dict[str, Any] | None:
+    """Capture the failed inline assignment before validation, without changing ordinary review."""
+    if (not _is_revalidatable_refinement_draft(draft) or draft.source_chat_id is not None
+            or _version_metadata(draft).get("phase") != "refinement"):
+        return None
+    conflict = HTTPException(status_code=409, detail="This draft no longer matches the inline build. Refresh the review.")
+    if not build_registry_id:
+        raise conflict
+    record = (await _get_app_registry_service().get_app_record(
+        build_registry_id=build_registry_id, owner_user_id=owner,
+    )).get("app") or {}
+    if record.get("lifecycle_state") == "review":
+        return None
+    host, _ = _resolve_studio_scope(principal, app_id=host_app_id)
+    binding = _artifact_build_binding(draft, build_registry_id=build_registry_id, target_app_id=draft.app_id)
+    run = record.get("current_build_run")
+    # Ordinary acceptance can select a prior draft from the same lineage. Never repair another run.
+    if (accepting and isinstance(run, dict) and run.get("build_id")
+            and run["build_id"] != binding.build_id and run.get("artifact_version_id") != draft.id):
+        return None
+    chat = record.get("active_chat_id")
+    if (
+        not isinstance(run, dict) or record.get("owner_user_id") != owner or draft.commit_metadata.author_user_id != owner
+        or record.get("chat_app_id") != host or record.get("app_id") != draft.app_id
+        or record.get("build_registry_id") != build_registry_id or run.get("build_id") != binding.build_id
+        or run.get("phase") != binding.phase or run.get("artifact_version_id") != draft.id
+        or record.get("lifecycle_state") != "needs_revision" or run.get("status") != "needs_revision"
+        or draft.commit_metadata.source_chat_id is not None or not draft.source_workflow
+        or draft.source_workflow != draft.commit_metadata.source_workflow
+        or run.get("active_chat_id") != chat or (chat is not None and (not isinstance(chat, str) or not chat.strip()))
+        or any(row.get("active_workflow_id") != ("AppReview" if chat else draft.source_workflow) for row in (record, run))
+    ):
+        raise conflict
+    return record
+
+
+async def _restore_inline_review(draft: BuildRecord, *, snapshot: dict[str, Any], store: Any) -> None:
+    """Reconcile a durable pass under the acceptance guard, preserving any owned review successor."""
+    conflict = HTTPException(status_code=409, detail="Draft or review changed. Refresh the review.")
+    await _verified_app_bundle(draft)
+    await _require_current_build_in_lineage(draft, app_id=draft.app_id, artifact_store=store)
+    chat = snapshot.get("active_chat_id")
+    if chat:
+        from mozaiksai.core.multitenant import build_app_scope_filter
+        from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+
+        sessions = await _PERSISTENCE_MANAGER._coll()
+        review = await sessions.find_one({
+            "_id": chat, "user_id": snapshot["owner_user_id"], **build_app_scope_filter(snapshot["chat_app_id"]),
+            "workflow_name": "AppReview", "status": WorkflowStatus.IN_PROGRESS, "artifact_version_id": draft.id,
+            "trigger_meta.source_artifact_version_id": draft.parent_build_record_id,
+        }, {"run_build_binding": 1})
+        binding = _artifact_build_binding(draft, build_registry_id=snapshot["build_registry_id"], target_app_id=draft.app_id)
+        if not review or review.get("run_build_binding") != binding.model_dump():
+            raise conflict
+
+    # Only record_draft_revalidation's evidence fields may have changed since the verified read.
+    saved = await store.get_build_record(app_id=draft.app_id, build_record_id=draft.id)
+    evidence_fields = {
+        "validation_status": True, "app_validation_status": True, "app_validation_strategy": True, "updated_at": True,
+        "commit_metadata": {"metadata": {"validation_status", "validation_result", "app_bundle_acceptance",
+                                         "validation_evidence", "app_validation_result"}},
+    }
+    if (not saved or saved.validation_status != ArtifactValidationStatus.PASSED or saved.app_validation_status != "passed"
+            or saved.model_dump(exclude=evidence_fields) != draft.model_dump(exclude=evidence_fields)
+            or (draft.validation_status == ArtifactValidationStatus.PASSED and saved != draft)):
+        raise conflict
+    metadata = _version_metadata(saved)
+    evidence = metadata.get("validation_result")
+    acceptance = metadata.get("app_bundle_acceptance")
+    build = metadata.get("app_validation_result")
+    if (metadata.get("validation_status") != "passed"
+            or not isinstance(evidence, dict) or evidence.get("validation_status") != "passed"
+            or not isinstance(acceptance, dict) or acceptance.get("passed") is not True
+            or not isinstance(build, dict) or build.get("validation_status") != "passed"
+            or evidence.get("app_bundle_acceptance_result") != acceptance or evidence.get("app_validation_result") != build):
+        raise conflict
+    result = await _get_app_registry_service().update_build_status(
+        owner_user_id=snapshot["owner_user_id"], build_registry_id=snapshot["build_registry_id"], status="review",
+        expected_build_id=snapshot["current_build_run"]["build_id"], expected_artifact_version_id=saved.id,
+        expected_lifecycle_state="needs_revision", expected_active_chat_id=chat, expected_state=snapshot,
+    )
+    if not result["success"]:
+        raise HTTPException(status_code=409, detail="The selected build changed. Refresh the review.")
+
+
 @app.post("/api/studio/build/artifacts/{artifact_version_id}/revalidate")
 async def revalidate_refinement_draft(
     artifact_version_id: str,
@@ -3547,7 +4038,13 @@ async def revalidate_refinement_draft(
         or draft.commit_metadata.author_user_id != owner
     ):
         raise HTTPException(status_code=409, detail="This build is not eligible for draft revalidation")
+    snapshot = await _inline_review_snapshot(
+        draft, build_registry_id=build_registry_id, owner=owner, principal=principal,
+    )
     if draft.validation_status == ArtifactValidationStatus.PASSED:
+        if snapshot:
+            async with _workspace_acceptance_guard(app_id, draft):
+                await _restore_inline_review(draft, snapshot=snapshot, store=store)
         return {
             "validation_status": "passed",
             **await get_build_artifact_review(
@@ -3582,6 +4079,8 @@ async def revalidate_refinement_draft(
         await _require_current_build_in_lineage(draft, app_id=app_id, artifact_store=store)
         if not await store.record_draft_revalidation(record=draft, validation=result):
             raise HTTPException(status_code=409, detail="Draft changed during validation. Refresh the review.")
+        if snapshot and result["validation_status"] == "passed":
+            await _restore_inline_review(draft, snapshot=snapshot, store=store)
     return {
         "validation_status": result["validation_status"],
         **await get_build_artifact_review(
@@ -3599,7 +4098,8 @@ async def accept_build_artifact_version(
     principal: UserPrincipal = Depends(require_studio_user),
 ):
     validate_path_id(artifact_version_id, "artifact_version_id")
-    app_id, owner_user_id = await _resolve_studio_artifact_scope(principal, app_id=app_id, build_registry_id=build_registry_id)
+    host_app_id = app_id
+    app_id, owner_user_id = await _resolve_studio_artifact_scope(principal, app_id=host_app_id, build_registry_id=build_registry_id)
     artifact_store = get_artifact_store()
     version = await artifact_store.get_build_record(app_id=app_id, build_record_id=artifact_version_id)
     if not version:
@@ -3654,6 +4154,13 @@ async def accept_build_artifact_version(
                 or run.get("active_chat_id") != current_version.source_chat_id
             ):
                 raise HTTPException(status_code=409, detail="Selected artifact is not the current build under review")
+        # After a registry interruption the refreshed, validated draft offers Accept instead of Retry.
+        snapshot = await _inline_review_snapshot(
+            version, build_registry_id=build_registry_id, owner=owner_user_id,
+            principal=principal, host_app_id=host_app_id, accepting=True,
+        )
+        if snapshot:
+            await _restore_inline_review(version, snapshot=snapshot, store=artifact_store)
         if refinement_review_record is not None:
             try:
                 accepted_result = await accept_staged_refinement_build_record(
@@ -4466,9 +4973,57 @@ async def _app_contract_revision_inputs(source: BuildRecord, *, user_id: str, bu
     }
 
 
+async def _genesis_subscription_design_id(
+    sessions: Any, *, source: dict[str, Any], binding: RunBuildBinding, app_id: str, user_id: str,
+) -> str:
+    """Recover the reviewed input of a failed designer, never its failed proposal."""
+    from factory_app.workflows._shared.export_inputs import load_pinned_input_record
+    from factory_app.workflows.DesignDocs.tools.save_design_doc import verify_design_projections
+    from mozaiksai.core.multitenant import build_app_scope_filter
+
+    # Older manual retries lost both the parent edge and the design ID. In that
+    # case only a unique completed DesignDocs session in this build can supply it.
+    key = "design_docs_artifact_version_id"
+    scope = binding.model_dump()
+    query: dict[str, Any] = {
+        **build_app_scope_filter(app_id), "user_id": user_id, "workflow_name": "DesignDocs", "status": 1,
+        **{f"run_build_binding.{k}": v for k, v in scope.items()},
+    }
+    if source.get("journey_parent_chat_id") is not None:
+        query["_id"] = TypeAdapter(BuildIdentity).validate_python(source["journey_parent_chat_id"])
+    if source.get(key) is not None:
+        query[key] = TypeAdapter(BuildIdentity).validate_python(source[key])
+    parents = await sessions.find(
+        query, {"_id": 1, key: 1, "run_build_binding": 1, "created_at": 1, "completed_at": 1},
+    ).limit(2).to_list(length=2)
+    if len(parents) != 1 or parents[0].get("run_build_binding") != scope:
+        raise ValueError("Cannot identify one completed DesignDocs review for this build")
+    parent = parents[0]
+    design_id = parent.get(key)
+    if not isinstance(design_id, str) or not design_id.strip():
+        raise ValueError("The completed DesignDocs session has no saved design ID")
+    design = await load_pinned_input_record(
+        artifact_store=get_artifact_store(), family="design_docs", record_id=design_id,
+        app_id=binding.target_app_id, user_id=user_id,
+    )
+    started = _utc_instant(parent.get("created_at"))
+    saved = _utc_instant(design.created_at)
+    completed = _utc_instant(parent.get("completed_at"))
+    failed_session_start = _utc_instant(source.get("created_at"))
+    if (design.source_chat_id != parent["_id"] or design.lifecycle_status != ArtifactLifecycleStatus.CURRENT
+            or design.validation_status == ArtifactValidationStatus.FAILED
+            or started is None or saved is None or completed is None or failed_session_start is None
+            or not started <= saved <= completed <= failed_session_start):
+        raise ValueError("The saved design is not a current input from the completed DesignDocs session")
+    await verify_design_projections(design, user_id=user_id, build_id=binding.build_id)
+    return design.id
+
+
 async def _failed_workflow_retry_contribution(
     body: WorkflowTriggerRequest, *, principal: UserPrincipal, app_id: str, user_id: str,
 ) -> TriggerRoutingContribution:
+    from pydantic import JsonValue
+
     from mozaiksai.core.multitenant import build_app_scope_filter
     from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER, validate_context_for_workflow
 
@@ -4482,9 +5037,10 @@ async def _failed_workflow_retry_contribution(
         {"_id": body.source_chat_id, "user_id": user_id, "workflow_name": body.workflow_id,
          **build_app_scope_filter(app_id)},
         {"status": 1, "run_build_binding": 1, "saved_genesis_review": 1, "trigger_meta": 1, "change_request_id": 1,
-         "revision_id": 1, "coding_participation": 1, "workflow_name": 1, "created_at": 1,
+         "revision_id": 1, "coding_participation": 1, "builder_options": 1, "workflow_name": 1, "created_at": 1,
          "session_router_session_id": 1, "journey_position": 1, "journey_key": 1,
          "journey_instance_id": 1, "journey_total_steps": 1, "journey_parent_chat_id": 1, "artifact_version_id": 1,
+         "design_docs_artifact_version_id": 1,
          "refinement_request_meta": 1, "revision_source_artifact_version_id": 1, "workflow_bundle_artifact_version_id": 1,
          "workflow_bundle_repair_result": 1, "workflow_bundle_export_outcome": 1, "workflow_bundle_validation_status": 1,
          "workflow_bundle_validation_errors": 1, "workflow_review_outcome": 1, "workflow_plan_review": 1, "PatternSelection": 1},
@@ -4504,11 +5060,19 @@ async def _failed_workflow_retry_contribution(
             {"_id": 1},
         ):
             raise ValueError("This generation already has a saved build for review")
-        seed = {}
+        seed: dict[str, Any] = {}
+        if body.workflow_id == "SubscriptionContractDesigner":
+            seed["design_docs_artifact_version_id"] = await _genesis_subscription_design_id(
+                sessions, source=source, binding=binding, app_id=app_id, user_id=user_id,
+            )
         if source.get("coding_participation") is not None:
             seed["coding_participation"] = TypeAdapter(Literal["guided", "autonomous"]).validate_python(
                 source["coding_participation"],
             )
+        if source.get("builder_options") is not None:
+            seed["builder_options"] = TypeAdapter(
+                dict[str, JsonValue], config=ConfigDict(strict=True, allow_inf_nan=False, hide_input_in_errors=True),
+            ).validate_python(source["builder_options"])
         return TriggerRoutingContribution(
             workflow_id=body.workflow_id, journey_id=trigger_meta.get("journey_id"),
             context_seed=validate_context_for_workflow(body.workflow_id, seed),
@@ -5291,6 +5855,106 @@ async def update_studio_model_policy(
     return Response(status_code=204)
 
 
+async def _open_saved_value_idea(
+    body: WorkflowTriggerRequest, principal: UserPrincipal, app_id: str, user_id: str,
+) -> dict[str, Any]:
+    from mozaiksai.core.runtime.persistence.distributed_lock import (
+        ChatLeaseLostError,
+        ChatLockAuthorityUnavailableError,
+        LockAcquisitionError,
+        chat_execution_lease,
+    )
+    from mozaiksai.core.session.launcher import validate_context_for_workflow
+
+    if (body.workflow_id != "ValueEngine" or body.trigger_source != "manual" or not body.build_registry_id
+            or body.context_variables or body.retry_failed or body.journey_id or body.source_chat_id
+            or body.artifact_key or body.settings_selection
+            or set(body.trigger_payload) - {"peer_notes"} != {"dashboard_app_id", "revision"}):
+        raise HTTPException(400, "Open a saved idea from its selected app.")
+    peer_notes = body.trigger_payload.get("peer_notes")
+    if "peer_notes" in body.trigger_payload:
+        if not isinstance(peer_notes, str) or not peer_notes.strip() or len(peer_notes) > 1200:
+            raise HTTPException(400, "Use 1 to 1,200 characters of feedback without names, or omit it.")
+        peer_notes = peer_notes.strip()
+    try:
+        dashboard = TypeAdapter(BuildIdentity).validate_python(body.trigger_payload["dashboard_app_id"])
+    except ValidationError as exc:
+        raise HTTPException(400, "Invalid dashboard selection.") from exc
+    changed = HTTPException(409, "This idea changed. Reopen the app before starting Value Engine.")
+
+    async def selected() -> tuple[dict[str, Any], SavedValueIdea]:
+        record, idea = await _saved_value_idea(principal, dashboard)
+        if (not idea or idea.host_app_id != app_id or record["owner_user_id"] != user_id
+                or idea.build_registry_id != body.build_registry_id or idea.revision != body.trigger_payload["revision"]):
+            raise changed
+        if peer_notes is not None and not idea.description:
+            raise HTTPException(400, "A saved brief is required to attach feedback before the interview.")
+        return record, idea
+
+    record, idea = await selected()
+    chat_id = value_idea_chat_id(record)
+    result = {"app_id": app_id, "workflow_id": "ValueEngine", "chat_id": chat_id}
+
+    async def published(record: dict[str, Any], idea: SavedValueIdea) -> bool:
+        from mozaiksai.core.session.launcher import _PERSISTENCE_MANAGER
+
+        ready = await idea.published(record)
+        if peer_notes is not None:
+            sessions = await _PERSISTENCE_MANAGER._coll()
+            existing = await sessions.find_one(
+                {"_id": chat_id, "app_id": app_id, "user_id": user_id, "workflow_name": "ValueEngine",
+                 "trigger_meta.saved_idea_revision": idea.revision},
+                {"peer_notes": 1},
+            )
+            # A partial launch may already have persisted the seed before
+            # recording its router session. A retry must not replace it.
+            if ((ready and not existing)
+                    or (existing is not None and existing.get("peer_notes") != peer_notes)):
+                raise HTTPException(409, "This interview already started. Resume without resubmitting feedback.")
+        return ready
+
+    if idea.started and await published(record, idea):
+        return result
+    try:
+        async with chat_execution_lease(app_id=app_id, chat_id=chat_id):
+            record, idea = await selected()
+            if await published(record, idea):
+                return result
+            model = await select_studio_model(principal, body.refinement_model)
+            # Leave an empty draft unseeded so the normal Value Engine opener asks for direction.
+            seed = {"saved_idea": idea.description} if idea.description else {}
+            if peer_notes is not None:
+                seed["peer_notes"] = peer_notes
+            if validate_context_for_workflow("ValueEngine", seed) != seed:
+                raise HTTPException(409, "The saved brief could not be loaded into this workflow.")
+            with CancelScope(shield=True):
+                launch = await prepare_routed_workflow_launch(
+                    app_id=app_id, user_id=user_id, chat_id=chat_id, workflow_id="ValueEngine",
+                    trigger_source="manual", build_registry_id=idea.build_registry_id,
+                    refinement_model=model, session_router=get_session_router(),
+                    routing_contribution=TriggerRoutingContribution(
+                        workflow_id="ValueEngine", require_exact_route=True, context_seed=seed,
+                    ),
+                    extra_trigger_meta={"action_id": OPEN_VALUE_IDEA, "saved_idea_revision": idea.revision},
+                )
+                record, idea = await selected()
+                binding = _document_session_binding(launch.session_fields, record)
+                if (not idea.started or not binding or binding.build_id != record["current_build_run"]["build_id"]
+                        or binding.phase != "genesis" or launch.workflow_id != "ValueEngine" or launch.chat_id != chat_id
+                        or launch.validated_context.get("saved_idea") != (idea.description or None)
+                        or launch.validated_context.get("peer_notes") != peer_notes):
+                    raise changed
+                await launch_prepared_workflow(launch)
+                record, idea = await selected()
+                if not await published(record, idea):
+                    raise changed
+                return result
+    except (ValueError, LockAcquisitionError) as exc:
+        raise changed from exc
+    except (ChatLeaseLostError, ChatLockAuthorityUnavailableError) as exc:
+        raise HTTPException(503, "Unable to reserve the Value Engine conversation. Retry from this app.") from exc
+
+
 @app.post("/api/workflows/trigger")
 async def trigger_workflow(
     body: WorkflowTriggerRequest,
@@ -5298,6 +5962,12 @@ async def trigger_workflow(
 ):
     app_id, user_id = _resolve_studio_scope(principal, app_id=body.app_id, user_id=body.user_id)
     authorize_http_workflow_source_paths(body.context_variables, principal=principal)
+    if body.action_id == OPEN_VALUE_IDEA:
+        return await _open_saved_value_idea(body, principal, app_id, user_id)
+    if body.workflow_id == "ValueEngine" and (
+        "peer_notes" in body.context_variables or "peer_notes" in body.trigger_payload
+    ):
+        raise HTTPException(400, "Peer feedback can only accompany a saved idea from its selected app.")
     settings_selection = body.settings_selection
     settings_baseline = None
     document_origin = None
@@ -5330,6 +6000,13 @@ async def trigger_workflow(
             if not saved:
                 raise HTTPException(404, "Source build session not found")
         else:
+            if body.workflow_id == "ValueEngine" and body.build_registry_id:
+                from mozaiksai.hosts.studio_validator import check_fresh_build, local_studio
+
+                if local_studio():
+                    await check_fresh_build(
+                        record, app_id=app_id, user_id=user_id, build_registry_id=body.build_registry_id,
+                    )
             genesis_model = await select_studio_model(principal, body.refinement_model)
     if body.refinement_model is not None and genesis_model is None:
         raise HTTPException(422, "A build model can only be selected for a new Factory build.")

@@ -115,6 +115,15 @@ class SimpleLLMCapabilityService:
         # Request overrides are applied to both provider payloads.
         if extra_payload and "model" in extra_payload:
             require_active_model(str(extra_payload["model"]))
+        # Raw payload overrides cannot authorize separately billed web search.
+        if extra_payload and (
+            "web_search_options" in extra_payload
+            or any(
+                isinstance(tool, dict) and str(tool.get("type", "")).startswith("web_search")
+                for tool in extra_payload.get("tools") or ()
+            )
+        ):
+            raise ValueError("Hosted web search must be configured through the workflow agent")
         if temperature is None and provider.get("temperature") is not None:
             try:
                 temperature = float(provider["temperature"])

@@ -93,18 +93,18 @@ def test_frontend_catalog_matches() -> None:
     assert all(page.get("description") for page in frontend["pages"])
 
 
-def test_admin_registry_agent_declares_each_standard_page_exactly() -> None:
-    agents = _read("factory_app/workflows/AppGenerator/agents.yaml")
-    guidance = agents[agents.index("- name: AdminRegistryAgent"):]
-    declared = re.findall(
-        r"^\s*- `([a-z-]+)` — label `([^`]+)`; path `([^`]+)`; icon `([^`]+)`; order (\d+)\s*$",
-        guidance,
-        flags=re.MULTILINE,
+def test_registry_defaults_are_the_canonical_catalog() -> None:
+    from factory_app.workflows.AppGenerator.tools.save_admin_registry import (
+        materialize_admin_registry,
     )
-    assert declared == [
-        (page["id"], page["label"], page["path"], page["icon"], str(page["order"]))
-        for page in STANDARD_ADMIN_PAGES
-    ]
+
+    result = materialize_admin_registry(
+        {}, overrides={"pages": []}, auth_strategy=None,
+        backend_sections=set(STANDARD_ADMIN_PAGE_IDS), pack_paths=frozenset(),
+    )
+    assert result == AdminRegistry.model_validate({"pages": list(STANDARD_ADMIN_PAGES)}).model_dump(
+        mode="json", exclude_none=True,
+    )
 
 
 def _agent_sections(agents: str) -> dict[str, str]:
@@ -123,61 +123,39 @@ def test_generator_prompts_place_panels_only_on_standard_pages() -> None:
         for name, text in _agent_sections(agents).items()
         if "→ `page: " in text
     }
-    # The planner, the module contract agent, and the registry agent each state
-    # the placement rule. Each copy must name every standard page, so one copy
-    # cannot lose a page while the others hide it.
-    assert {"AppPlanAgent", "AdminRegistryAgent"} <= set(placing)
-    assert len(placing) == 3
+    # Only the planner and the module contract agent choose panel destinations.
+    assert "AppPlanAgent" in placing and "AdminRegistryAgent" not in placing
+    assert len(placing) == 2
     for name, placed in placing.items():
         assert placed == set(STANDARD_ADMIN_PAGE_IDS), f"{name} places panels on {sorted(placed)}"
     # A module panel names its page with `page`; `section` belongs to app-backend panels.
     assert "→ `section: " not in agents
 
 
-def _pack_template_admin_pages() -> dict[str, set[str]]:
-    """Page ids the shipped capability packs' own admin panels render on, by pack id."""
-    pages: dict[str, set[str]] = {}
-    for contract in sorted((ROOT / "factory_app/build_context").glob("*/templates/modules/*/contracts/admin.yaml")):
-        pack_id = contract.relative_to(ROOT / "factory_app/build_context").parts[0]
-        panels = yaml.safe_load(contract.read_text(encoding="utf-8")).get("panels") or []
-        pages.setdefault(pack_id, set()).update(panel["page"] for panel in panels)
-    return pages
+def test_all_shipped_panel_contracts_resolve_without_a_pack_list() -> None:
+    from factory_app.workflows.AppGenerator.tools.save_admin_registry import (
+        materialize_admin_registry,
+    )
+
+    contracts = sorted((ROOT / "factory_app/build_context").glob("*/templates/modules/*/contracts/admin.yaml"))
+    assert contracts
+    for contract in contracts:
+        files = {contract.relative_to(contract.parents[3]).as_posix(): contract.read_text(encoding="utf-8")}
+        pages = {panel["page"] for panel in yaml.safe_load(next(iter(files.values())))["panels"]}
+        registry = AdminRegistry.model_validate(materialize_admin_registry(
+            files, overrides={"pages": []}, auth_strategy=None, backend_sections=set(), pack_paths=frozenset(files),
+        ))
+        assert registry.page_ids() == pages | {"overview", "usage", "settings", "operations"}, contract
 
 
-def test_registry_agent_declares_the_pages_capability_pack_panels_use() -> None:
-    """A pack's admin.yaml is copied in at assembly, after the registry agent runs.
-
-    The agent cannot read those panels, so its prompt lists each pack's page.
-    If a pack gains a panel on another page and this list is not updated, the
-    first registry misses the page and the bundle scanner rejects the bundle.
-    """
-    shipped = _pack_template_admin_pages()
-    assert shipped, "expected at least one capability pack with admin panels"
-    registry_agent = _agent_sections(_read("factory_app/workflows/AppGenerator/agents.yaml"))["AdminRegistryAgent"]
-    listed: dict[str, set[str]] = {}
-    for pack_id, page in re.findall(r"^\s*- `([a-z_]+)` pack: page `([a-z-]+)`\s*$", registry_agent, flags=re.MULTILINE):
-        listed.setdefault(pack_id, set()).add(page)
-    assert listed == shipped
-    # The plan field the agent matches against is named, and it is told why.
-    assert "`capability_pack_id`" in registry_agent
-    assert "after you run" in registry_agent
-
-
-def test_registry_agent_inclusion_rules() -> None:
-    registry_agent = _agent_sections(_read("factory_app/workflows/AppGenerator/agents.yaml"))["AdminRegistryAgent"]
-    # The four pages the framework fills are always declared.
-    assert "- `overview`, `usage`, `operations`, and `settings` — always include." in registry_agent
-    assert "1. Always include `overview`, `usage`, `operations`, and `settings`." in registry_agent
-    # Access follows sign-in: DesignDocs routes user administration to it.
-    assert "- `access` — include when the app has sign-in (`app_build_plan.auth_strategy`" in registry_agent
-    # The pages with no framework content are declared only for a panel.
-    assert "- `billing`, `activity`, `integrations`, and `support` — the framework shows" in registry_agent
-    # Both places a panel reference lives are named by field.
-    assert "`admin_yaml.panels[].page`" in registry_agent
-    assert "`app_backend_admin_config.panels[].section`" in registry_agent
-    # The retired rule (pages inferred from whether the app "runs AI workflows") is gone.
-    assert "runs AI workflows" not in registry_agent
-    assert "agent_backend_required" not in registry_agent
+def test_registry_agent_only_requests_explicit_choices() -> None:
+    agent = _agent_sections(_read("factory_app/workflows/AppGenerator/agents.yaml"))["AdminRegistryAgent"]
+    assert not re.search(r"pack: page |; icon `|; order [0-9]", agent)
+    assert '"pages":[]' in agent
+    assert "complete corrected list" in agent
+    assert "app_task_batch_results" not in yaml.safe_load(
+        _read("factory_app/workflows/AppGenerator/context_variables.yaml")
+    )["agents"]["AdminRegistryAgent"]["variables"]
 
 
 def test_controller_example_validates_against_its_own_output_schema() -> None:

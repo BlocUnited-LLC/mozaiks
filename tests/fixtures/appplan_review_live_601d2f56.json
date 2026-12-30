@@ -920,6 +920,7 @@
     "pack_source_path": "factory_app/build_context/mozaikspay",
     "required_integrations": [
      {
+      "category": "payments",
       "display_name": "MozaiksPay",
       "kind": "api_key",
       "optional_fields": [
@@ -1726,6 +1727,7 @@
     ],
     "required_integrations": [
      {
+      "category": "payments",
       "display_name": "MozaiksPay",
       "kind": "api_key",
       "optional_fields": [

@@ -252,6 +252,7 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
         "AppRevenuePage": "app revenue route stays responsive across desktop and mobile widths",
         "AppUsersPage": "app users analytics route stays responsive across desktop and mobile widths",
         "DashboardPortalPage": "app project route stays responsive across desktop and mobile widths",
+        "ValuePeerReviewPage": "peer review route stays responsive across desktop and mobile widths",
         "AppHealthPage": "app health route stays responsive across desktop and mobile widths",
         "AppUsagePage": "app usage route stays responsive across desktop and mobile widths",
         "AppIntegrationsPage": "app integrations route stays responsive across desktop and mobile widths",
@@ -280,6 +281,9 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
 
     assert console_components == (route_components - APP_AUTH_COMPONENTS) | {
         "AppStudioChrome",
+        "AppOverviewFrame",
+        "PrivateAgentChat",
+        "PrivateAppOverview",
         "CreateAppRedirectPage",
         "RefinementControls",
         "SettingsRefinement",
@@ -292,6 +296,7 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
         "GenesisImportReview",
         # Project page parts (DashboardPortalPage) and My Apps' builds in progress (AppsPage)
         "AppProjectPanel",
+        "AppValueEnginePanel",
         "ProjectDocumentWorkspace",
         "ProjectBuildButton",
         "SavedBuildRecovery",
@@ -329,6 +334,9 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/workflows/_shared/ui/app_preview/OwnerAccessCard.jsx",
         "factory_app/workflows/AgentGenerator/ui/WorkflowPlanReview.jsx",
         "factory_app/app/admin/pages/AppStudioChrome.jsx",
+        "factory_app/app/admin/pages/AppOverviewFrame.jsx",
+        "factory_app/app/admin/pages/PrivateAgentChat.jsx",
+        "factory_app/app/admin/pages/PrivateAppOverview.jsx",
         "factory_app/app/admin/pages/CreateAppRedirectPage.jsx",
         "factory_app/app/admin/pages/RefinementControls.jsx",
         "factory_app/app/admin/pages/SettingsRefinement.jsx",
@@ -342,6 +350,7 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/app/admin/pages/GenesisImportReview.jsx",
         # Project page parts and My Apps' builds in progress
         "factory_app/app/admin/pages/AppProjectPanel.jsx",
+        "factory_app/app/admin/pages/AppValueEnginePanel.jsx",
         "factory_app/app/admin/pages/ProjectDocumentWorkspace.jsx",
         "factory_app/app/admin/pages/ProjectBuildButton.jsx",
         "factory_app/app/admin/pages/SavedBuildRecovery.jsx",
@@ -355,9 +364,16 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/workflows/ExistingAppDiscovery/ui/AppIntelligenceOverviewCard.jsx",
         "factory_app/workflows/ExistingAppDiscovery/ui/AppIntelligenceProgressCard.jsx",
         "factory_app/workflows/ExistingAppDiscovery/ui/RepoAccessRecoveryCard.jsx",
+        # ValueEngine comparison, recommendations, and saved concept panels
+        "factory_app/workflows/ValueEngine/ui/ValueEngine/components/MarketDiscovery.jsx",
+        "factory_app/workflows/ValueEngine/ui/ValueEngine/components/ValueRecommendation.jsx",
+        "factory_app/workflows/ValueEngine/ui/ValueEngine/components/ConceptBenchmark.jsx",
+        "factory_app/workflows/ValueEngine/ui/ValueEngine/components/ConceptValidation.jsx",
         # AppReview workflow-owned browser artifacts — summary and preview workspace
         "factory_app/workflows/AppReview/ui/AppReview/AppReviewSummary.jsx",
         "factory_app/workflows/AppReview/ui/AppReview/AppReviewWorkspace.jsx",
+        # ThemeCapture uses a workflow-owned backdrop chooser on both layouts.
+        "factory_app/workflows/ThemeCapture/ui/ThemeCapture/components/ThemeBackgroundPicker.jsx",
         # SubscriptionContractDesigner agentic UI artifact — approval card for contract review
         "factory_app/workflows/SubscriptionContractDesigner/ui/SubscriptionContractDesigner/SubscriptionContractReview.jsx",
     }

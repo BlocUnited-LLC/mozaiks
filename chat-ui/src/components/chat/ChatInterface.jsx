@@ -1,5 +1,6 @@
 import { designPermissionsBreakdownMessage } from './inlineSurfaces';
 import React, { useEffect, useState, useRef, useCallback } from "react";
+import { useMentionComposer, withMentionRows } from '../../ui/components/MentionComposer.jsx';
 import ChatMessage from "./ChatMessage";
 import ChatStatusBar from "./ChatStatusBar";
 import { useNavigate, useParams } from "react-router-dom";
@@ -214,9 +215,12 @@ const ModernChatInterface = ({
   sendDisabled = false,
   composerLabel,
   composerValue,
+  mentions,
+  conversationId,
   rejectedDraft,
   onComposerChange,
   transcriptLabel,
+  readFinalAnswer = false,
 }) => {
   const [localMessage, setLocalMessage] = useState('');
   const message = composerValue ?? localMessage;
@@ -227,6 +231,7 @@ const ModernChatInterface = ({
   const [hasUserInteracted, setHasUserInteracted] = useState(false);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const chatContainerRef = useRef(null);
+  const finalAnswerRef = useRef(null);
   const fileInputRef = useRef(null);
   const textareaRef = useRef(null);
   const [buttonText, setButtonText] = useState('SEND');
@@ -267,7 +272,12 @@ const ModernChatInterface = ({
   // Composer focus helpers
   // ---------------------------------------------------------------------------
 
-  const isComposerDisabled = composerDisabled || buttonText === 'NEXT' || hasPendingHarnessDecision || Boolean(failedWorkflowRetry);
+  const locked = composerDisabled || buttonText === 'NEXT' || hasPendingHarnessDecision || Boolean(failedWorkflowRetry);
+  const picker = useMentionComposer({
+    mentions, conversationId, input: textareaRef, value: message, change: setMessage,
+    disabled: locked || modelSaving || sendDisabled || waitingForConnection || Boolean(onStartWorkflow),
+  });
+  const isComposerDisabled = locked || picker.pending;
 
   const focusComposer = useCallback(() => {
     if (!isComposerDisabled) {
@@ -291,6 +301,7 @@ const ModernChatInterface = ({
       if (e.key.length !== 1) return;                  // skip non-printable keys
       if (isComposerDisabled) return;
       const active = document.activeElement;
+      if (transcriptLabel && (active?.closest('button, a, [role="dialog"]') || !textareaRef.current?.getClientRects().length)) return;
       if (
         active &&
         (active.tagName === 'INPUT' ||
@@ -304,7 +315,7 @@ const ModernChatInterface = ({
     };
     document.addEventListener('keydown', handleGlobalKeyDown);
     return () => document.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [isComposerDisabled]);
+  }, [isComposerDisabled, transcriptLabel]);
 
   // Chat flow UI tool event handling
   // This keeps the main chat interface clean and avoids hook violations.
@@ -374,7 +385,7 @@ const ModernChatInterface = ({
     ? 'Choose an action to continue...'
     : (pendingComposerInputToolCall || pendingComposerReply)
       ? 'Reply to continue the workflow...'
-      : 'Message the agent\u2026';
+      : composerLabel ? composerLabel + '\u2026' : 'Message the agent\u2026';
 
   // Agent action handler - used by UI tool event responses
   const handleAgentAction = (action) => {
@@ -405,7 +416,7 @@ const ModernChatInterface = ({
     }
 
     if (hasPendingHarnessDecision || waitingForConnection) return;
-    if (message.trim() === '') return;
+    if (message.trim() === '' || picker.intercept()) return;
 
     const newMessage = { "sender": "user", "content": message, "artifactContext": artifactContext || null };
     followingRef.current = true;
@@ -441,6 +452,7 @@ const ModernChatInterface = ({
   };
 
   const handleKeyDown = (event) => {
+    if (picker.onKeyDown(event)) return;
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       onSubmitClick(event);
@@ -455,6 +467,16 @@ const ModernChatInterface = ({
   }, [messages, loading]);
 
   useEffect(() => {
+    if (readFinalAnswer) {
+      // Follow live chunks, then show the final answer from the start. Respect a
+      // reader who already scrolled back and never move the surrounding page.
+      const log = chatContainerRef.current;
+      const answer = finalAnswerRef.current;
+      if (followingRef.current && log && answer) {
+        log.scrollTop += answer.getBoundingClientRect().top - log.getBoundingClientRect().top;
+      }
+      return;
+    }
     if (transcriptLabel) {
       if (followingRef.current) scrollToBottom('auto');
       return;
@@ -466,7 +488,7 @@ const ModernChatInterface = ({
       window.cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [messages, scrollToBottom, transcriptLabel]);
+  }, [messages, mentions?.messages, scrollToBottom, transcriptLabel, readFinalAnswer]);
 
   useEffect(() => {
     const chatContainer = chatContainerRef.current;
@@ -479,6 +501,17 @@ const ModernChatInterface = ({
       };
     }
   }, []);
+
+  // Keep a followed transcript in view as the panel wraps or returns from another tab.
+  useEffect(() => {
+    const log = chatContainerRef.current;
+    if (!transcriptLabel || readFinalAnswer || !log || typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(() => {
+      if (log.clientHeight && followingRef.current) log.scrollTop = log.scrollHeight;
+    });
+    observer.observe(log);
+    return () => observer.disconnect();
+  }, [transcriptLabel, readFinalAnswer]);
 
   const handleModeToggle = () => {
     if (!onConversationModeChange) {
@@ -582,7 +615,7 @@ const ModernChatInterface = ({
       } catch {}
 
       return (
-        <div key={index}>
+        <div key={index} ref={readFinalAnswer && index === lastContentIndex && chat.sender === 'assistant' ? finalAnswerRef : null}>
           <ChatMessage
             message={chat.content}
             message_from={chat.sender}
@@ -640,7 +673,7 @@ const ModernChatInterface = ({
   const messageStack = (
     <div className={messageStackClass} style={{ rowGap: 'var(--chat-bubble-stack-gap, 1rem)' }}>
       {/* Messages render below */}
-      {renderedMessages}
+      {withMentionRows(mentions, conversationId, messages, renderedMessages)}
       {showReopenedFailure && (
         <div className="message-container">
           <section className="workflow-failure-message" aria-label="Workflow failure">
@@ -832,6 +865,7 @@ const ModernChatInterface = ({
           ref={chatContainerRef}
           role={transcriptLabel ? 'region' : undefined}
           aria-label={transcriptLabel}
+          tabIndex={readFinalAnswer ? 0 : undefined}
           className={`absolute inset-0 overflow-y-auto my-scroll1 z-10 ${isOnChatPage ? '' : 'px-2 py-2 md:p-6'}`}
         >
           {isOnChatPage ? (
@@ -848,11 +882,13 @@ const ModernChatInterface = ({
         </div>
 
         {/* Scroll gradient fades */}
-        <div className="chat-scroll-fade-top" aria-hidden="true" />
-        <div className="chat-scroll-fade-bottom" aria-hidden="true" />
+        {!readFinalAnswer && <>
+          <div className="chat-scroll-fade-top" aria-hidden="true" />
+          <div className="chat-scroll-fade-bottom" aria-hidden="true" />
+        </>}
 
         {/* Jump to Present Button - Positioned over the messages area */}
-        {isScrolledUp && (
+        {isScrolledUp && !readFinalAnswer && (
       <div className="absolute bottom-6 left-1/2 transform -translate-x-1/2 z-20">
             <button
               onClick={scrollToBottom}
@@ -868,7 +904,8 @@ const ModernChatInterface = ({
       <ChatStatusBar chatStatus={chatStatus} connectionStatus={connectionStatus} onRetry={onRetry} />
 
   {/* Fixed Transmission Input Area - Never moves */}
-            <div className={`flex-shrink-0 p-3 sm:p-4 border-t border-[rgba(var(--color-primary-light-rgb),0.2)] bg-gradient-to-r from-[rgba(var(--color-primary-rgb),0.05)] to-[rgba(var(--color-secondary-rgb),0.05)] backdrop-blur-xl shadow-lg transition-all duration-500 transmission-input-tight rounded-b-[inherit]`}>
+      <div hidden={readFinalAnswer && !message && !modelPicker}
+        className={`flex-shrink-0 p-3 sm:p-4 border-t border-[rgba(var(--color-primary-light-rgb),0.2)] bg-gradient-to-r from-[rgba(var(--color-primary-rgb),0.05)] to-[rgba(var(--color-secondary-rgb),0.05)] backdrop-blur-xl shadow-lg transition-all duration-500 transmission-input-tight rounded-b-[inherit]`}>
         {false && showComposerBanner && (
           <div className="mb-2 rounded-xl border border-[rgba(var(--color-primary-light-rgb),0.3)] bg-[rgba(var(--color-primary-rgb),0.08)] px-3 py-2 backdrop-blur-sm">
             <div className="flex items-start justify-between gap-3">
@@ -987,6 +1024,7 @@ const ModernChatInterface = ({
           {message !== rejectedDraft.text && <details><summary>View unsent message</summary>
             <p className="whitespace-pre-wrap break-words">{rejectedDraft.text}</p></details>}
         </aside>}
+        {picker.panel}
         <form
           onSubmit={onSubmitClick}
           className={modelPicker
@@ -1004,9 +1042,10 @@ const ModernChatInterface = ({
           <div className="relative flex min-w-0 flex-1 items-center">
             <textarea
               ref={textareaRef}
+              {...picker.inputProps}
               value={message}
               onChange={(e) => {
-                setMessage(e.target.value);
+                picker.onChange(e);
                 if (!hasUserInteracted) setHasUserInteracted(true);
                 // Auto-resize textarea
                 e.target.style.height = 'auto';
@@ -1036,6 +1075,7 @@ const ModernChatInterface = ({
           </div>
 
           <div className={modelPicker ? 'flex items-center gap-2 px-2 pb-2 pt-1 sm:px-3' : 'contents'}>
+            {picker.trigger}
             {onUploadFile && (
               <button
                 type="button"
@@ -1061,7 +1101,7 @@ const ModernChatInterface = ({
             <button
               type="submit"
               aria-label={onStartWorkflow ? 'Start' : buttonText === 'NEXT' ? 'Continue' : 'Send message'}
-              disabled={onStartWorkflow ? startWorkflowDisabled : !message.trim() || hasPendingHarnessDecision || composerDisabled || modelSaving || ((sendDisabled || waitingForConnection) && buttonText !== 'NEXT')}
+              disabled={onStartWorkflow ? startWorkflowDisabled : picker.pending || !message.trim() || hasPendingHarnessDecision || composerDisabled || modelSaving || ((sendDisabled || waitingForConnection) && buttonText !== 'NEXT')}
               className={`
                 px-2 py-1.5 rounded-md transition-all duration-300 min-w-[36px] sm:min-w-[40px] w-auto h-8 sm:h-9 oxanium font-bold text-[13px] flex items-center justify-center letter-spacing-wide border-2 flex-shrink-0
                 ${(onStartWorkflow ? startWorkflowDisabled : !message.trim())

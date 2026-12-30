@@ -44,6 +44,23 @@ def test_worker_references_only_declared_mirrors_and_keeps_typed_hooks_and_templ
     assert "page.yaml" in render(exposures=[{"variables": ["current_build_task"], "template": "{current_build_task}"}])
 
 
+def test_scoped_brief_references_only_exact_task_mirrors():
+    task = {"task_id": "a", "name": "Review", "brief": "Create a custom review."}
+    dependencies = {"source": {"files": ["source.py"], "_ag2_task_lifecycle": {"events": ["prior reply"]}}}
+    variables = {
+        "current_task_batch_id": "build", "current_task_id": "a", "current_task": task,
+        "current_build_task": task, "dependency_task_outputs": dependencies,
+    }
+    envelope = TaskBatchEnvelope.from_context(variables, include_lifecycle=False, prompt_field="brief")
+    prompt = envelope.prompt(task["brief"], echo_identity=False, response_fields={"workflow_name": "name"})
+    assert prompt.count(task["brief"]) == 1 and "source.py" in prompt and "prior reply" not in prompt
+    view = envelope.exposure_context(variables, variables)
+    assert "See current_task" in view["current_build_task"]
+    assert "See dependency_task_outputs" in view["dependency_task_outputs"]
+    changed = {**variables, "current_build_task": {**task, "brief": "A different assignment."}}
+    assert envelope.exposure_context(changed, changed) is changed
+
+
 def test_first_planner_call_carries_verified_login_and_module_task_ownership(tmp_path, monkeypatch):
     from factory_app.workflows.AppGenerator.tools.hook_file_contract_context import (
         inject_cookie_cutter_contracts_context,

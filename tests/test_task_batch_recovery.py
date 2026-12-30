@@ -142,7 +142,7 @@ async def test_exhausted_or_unchanged_correction_never_restarts(monkeypatch, ret
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("damage", ["root_error", "accepted_output", "approved_plan", "dependency", "historical", "request_scope"])
+@pytest.mark.parametrize("damage", ["root_error", "accepted_output", "approved_plan", "dependency", "response_identity", "historical", "request_scope"])
 async def test_missing_or_incompatible_evidence_blocks_without_worker_calls(monkeypatch, damage):
     context, checkpoints, config = _context(), [], _config()
     _, counts = _runner(monkeypatch, checkpoints)
@@ -156,6 +156,10 @@ async def test_missing_or_incompatible_evidence_blocks_without_worker_calls(monk
         context["approved_plan"]["revision"] = 2
     elif damage == "dependency":
         context["tasks"][1]["depends_on"] = []
+    elif damage == "response_identity":
+        config.batches[0].worker.response_identity = [
+            tb.TaskResponseIdentity(task_field="task_id", response_field="name")
+        ]
     elif damage == "historical":
         context["results"]["_meta"].pop("evidence_version")
     else:

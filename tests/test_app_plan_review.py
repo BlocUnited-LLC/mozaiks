@@ -126,6 +126,20 @@ def test_revision_schedules_only_missing_reviewed_form_write(source, reachable, 
     validate_plan_coverage(cached, context)
 
 
+def test_unchanged_reviewed_page_keeps_ask_bindings_without_a_proposed_worker():
+    plan, context, _, ask = _revision_with_form("update_report")
+    assert review_app_build_plan(AppBuildPlan=plan, context_variables=context)["outcome"] == "ready"
+    submitted = detach(context.get("app_build_plan"))
+    for task in submitted["build_tasks"]:
+        task.pop("initial_agent")
+    submitted["pages"][0].pop("retained_ask_context")
+
+    result = review_app_build_plan(AppBuildPlan=submitted, context_variables=context)
+
+    assert result["outcome"] == "ready", result
+    assert detach(context.get("app_build_plan"))["pages"][0]["retained_ask_context"] == ask
+
+
 def test_reviewed_prefilled_edit_requires_page_work_when_only_an_empty_table_can_open_it():
     plan, context, path, _ = _revision_with_form("update_report", reachable=True)
     baseline = yaml.safe_load(context.get("generated_files")[path])
@@ -1532,7 +1546,8 @@ def test_structural_persistence_label_cannot_authorize_other_work(defect):
         context.set("data_contract", None)
     result = review_app_build_plan(AppBuildPlan=plan, context_variables=context)
     assert result["outcome"] == "needs_revision", result
-    assert "unapproved surface 'main'" in result["error"]
+    expected = "conflicting worker" if defect == "wrong_agent" else "unapproved surface 'main'"
+    assert expected in result["error"]
     assert not context.get("app_task_batch_items")
 
 

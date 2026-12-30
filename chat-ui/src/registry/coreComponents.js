@@ -28,7 +28,7 @@ import { ConfirmScreen } from '../ui/screens/ConfirmScreen.jsx';
 import WorkflowCompletion from '../ui/screens/WorkflowCompletion.jsx';
 
 // Token usage surfaces — profile tab + admin panels
-import TokenStatusTab from '../components/profile/TokenStatusTab.jsx';
+import SubscriptionProfileTab from '../components/profile/SubscriptionProfileTab.jsx';
 import AdminMyUsagePanel from '../admin/components/AdminMyUsagePanel.jsx';
 import AdminAppUsagePanel from '../admin/components/AdminAppUsagePanel.jsx';
 
@@ -67,9 +67,9 @@ registerComponent('WorkflowCompletion', WorkflowCompletion, {
   description: 'Terminal transition screen shown when a workflow run completes with no server transition pending. Receives { transition, onResolve } from TransitionScreen.',
 });
 
-registerComponent('TokenStatusTab', TokenStatusTab, {
+registerComponent('SubscriptionProfileTab', SubscriptionProfileTab, {
   core: true,
-  description: 'Profile tab showing the signed-in user\'s AI token balance and usage bar. Receives { tab, data } from ProfilePage. Data shape: { wallets: [{ wallet_id, label, unit, balance, plan_allowances }] }.',
+  description: 'Owner-only profile page for the signed-in person\'s plan, included usage and billing actions. Receives { tab, data } from ProfilePage. data is billing_portal.get_my_subscription output, or the platform wallet summary { wallets } for the built-in Tokens page. A host billing adapter installed with installSubscriptionUpgrade supplies loadSubscription, changePlanHref and openPayments.',
 });
 
 registerComponent('AdminMyUsagePanel', AdminMyUsagePanel, {
@@ -82,5 +82,5 @@ registerComponent('AdminAppUsagePanel', AdminAppUsagePanel, {
   description: 'Admin portal panel showing aggregate AI token consumption across all app users. Fetches /api/admin/usage. Receives { panel, apiBaseUrl, auth }.',
 });
 
-export const CORE_COMPONENTS = ['ChatPage', 'SchemaPage', 'LauncherScreen', 'ConfirmScreen', 'ProfilePage', 'WorkflowCompletion', 'TokenStatusTab', 'AdminMyUsagePanel', 'AdminAppUsagePanel'];
+export const CORE_COMPONENTS = ['ChatPage', 'SchemaPage', 'LauncherScreen', 'ConfirmScreen', 'ProfilePage', 'WorkflowCompletion', 'SubscriptionProfileTab', 'AdminMyUsagePanel', 'AdminAppUsagePanel'];
 

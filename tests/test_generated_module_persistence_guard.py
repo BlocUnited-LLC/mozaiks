@@ -72,6 +72,78 @@ class Repo:
     assert scan_module_persistence({PATH: source}) == []
 
 
+@pytest.mark.parametrize("method", ["find_one", "find_many", "count", "update_one", "delete_one", "delete_many"])
+def test_scoped_query_rejected_before_dispatch_with_repair_guidance(method):
+    update = ", update={'$set': {'title': 'next'}}" if method == "update_one" else ""
+    source = f"""
+async def apply(context, task_id):
+    persistence = getattr(context, "persistence", None)
+    rows = persistence.collection('tasks', 'tasks')
+    return await rows.{method}(query={{'app_id': _identity(context), 'task_id': task_id}}{update})
+
+def _identity(context):
+    return context.app_id
+"""
+    finding, = scan_module_persistence({PATH: source})
+    assert finding.startswith(f"{PATH}:5:")
+    assert "find_one({})" in finding and "Keep record" in finding
+    assert finding in scan_generated_bundle({PATH: source})
+
+
+def test_detects_singleton_filter_and_preserves_compare_and_set_on_repair():
+    source = """
+async def append(ctx, prior, next_value):
+    rows = _rows(ctx)
+    query = _for_app(ctx)
+    current = await rows.find_one(query)
+    condition = {**query, 'revision': prior}
+    return await rows.update_one(condition, {'$set': {'revision': next_value}})
+
+def _rows(ctx):
+    return ctx.persistence.collection('tasks', 'tasks')
+
+def _for_app(ctx):
+    return {'app_id': ctx.app_id}
+"""
+    assert len(scan_module_persistence({PATH: source}, bounded=True)) == 2
+    fixed = source.replace("return {'app_id': ctx.app_id}", "return {}")
+    assert scan_module_persistence({PATH: fixed}) == []
+
+
+@pytest.mark.parametrize("query", ["ctx.persistence.scope_filter({})", "dict(app_id=ctx.app_id)",
+                                    "{'title': value} | {'app_id': ctx.app_id}"])
+def test_rejects_pre_scoped_query_forms(query):
+    source = f"""
+async def select(ctx, value):
+    return await ctx.persistence.collection('tasks', 'tasks').find_one({query})
+"""
+    assert scan_module_persistence({PATH: source})
+
+
+def test_scope_guard_allows_documents_aliases_projections_and_domain_filters():
+    source = """
+from mozaiksai.core.runtime.persistence import app_data_from_context
+
+async def save(ctx):
+    rows = ctx.persistence.collection('tasks', 'tasks')
+    query = {'app_id': ctx.app_id}
+    return await rows.insert_one(query)
+
+async def read(ctx):
+    rows = ctx.persistence.collection('tasks', 'tasks')
+    query = {'subject_app_id': ctx.app_id, 'metadata': {'app_id': 'domain-id'}}
+    await rows.find_one({}, projection={'app_id': 1})
+    await rows.aggregate([{'$project': {'app_id': 1}}])
+    return await rows.find_many(query)
+
+async def raw(ctx, db):
+    rows = app_data_from_context(ctx).collection("billing.subscriptions")
+    await rows.find_one({'app_id': ctx.app_id})
+    await db['archive'].delete_many({'app_id': ctx.app_id, 'user_id': ctx.user_id})
+"""
+    assert scan_module_persistence({PATH: source}) == []
+
+
 def test_scanner_does_not_treat_comments_or_strings_as_database_access():
     assert scan_module_persistence({PATH: '# never use motor\nmessage = "MongoPersistenceContext and ._collection"'}) == []
 

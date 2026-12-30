@@ -51,6 +51,9 @@ Canonical startup key is `workflow_startup_mode` (`AgentDriven`, `UserDriven`,
 patternbook label. The runtime does not route from this string; it routes from
 the compiled `transition_graph.yaml` transition graph.
 
+The Factory-only `entry_outcome` has no AG2 object: it runs before the AG2
+channel opens and only decides whether the graph runs.
+
 ### `agents.yaml`
 
 Each agent entry becomes an AG2 agent definition after prompt composition and

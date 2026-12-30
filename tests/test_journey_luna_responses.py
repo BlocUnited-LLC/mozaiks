@@ -90,7 +90,7 @@ def limits(budget=RESERVE, attempts=4, output_limit=OUTPUT):
 
 
 @asynccontextmanager
-async def exchange(tmp_path, response, *, budget=RESERVE, output_limit=OUTPUT):
+async def exchange(tmp_path, response, *, budget=RESERVE, output_limit=OUTPUT, lease_expiry_utc=None):
     journal = tmp_path / "attempts.jsonl"
     policy, digest = limits(budget, output_limit=output_limit)
     reserve = 1_050_000 * 550 + output_limit * 825
@@ -104,14 +104,89 @@ async def exchange(tmp_path, response, *, budget=RESERVE, output_limit=OUTPUT):
         assert attempt["phase"] == "attempt"
         assert attempt["reserved_max_nusd"] == reserve and attempt["committed_nusd"] <= budget
         received.append(json.loads(request.content))
+        if callable(response):
+            return await response(request)
         return response
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as upstream:
         gate = meter.ProviderGateway(limits=policy, token=LOCAL, upstream_key=UPSTREAM,
-                                     client=upstream, journal=journal, pricing_sha256=digest)
+                                     client=upstream, journal=journal, pricing_sha256=digest, lease_expiry_utc=lease_expiry_utc)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=meter.make_app(gate)),
                                      base_url="http://fixture", headers={**HEADERS, "X-Mozaiks-Journey-Instance": grant}) as worker:
             yield worker, received, journal
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("elapsed", [201, 241])
+async def test_generation_deadline_preserves_one_reservation_and_trace(tmp_path, monkeypatch, elapsed):
+    # Advance only this test loop's clock, without sleeping for several minutes.
+    loop = asyncio.get_running_loop()
+    now = loop.time
+    delay = 0
+    monkeypatch.setattr(loop, "time", lambda: now() + delay)
+    monkeypatch.setattr(meter, "time", SimpleNamespace(monotonic=loop.time))
+
+    async def provider(request):
+        nonlocal delay
+        attempt = rows(journal)[0]
+        assert request.headers["X-Client-Request-Id"] == attempt["client_request_id"]
+        assert len(bytes.fromhex(attempt["client_request_id"])) == 16
+        timeout = request.extensions["timeout"]
+        assert 201 < timeout["read"] <= 240 and timeout["connect"] == 10
+        delay = elapsed
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        return httpx.Response(200, json=completed())
+
+    async with exchange(tmp_path, provider, budget=2 * RESERVE) as (client, received, journal):
+        response = await client.post(wire.PATH, json=request_body(), headers={"X-Client-Request-Id": "private"})
+        result = rows(journal)[-1]
+        if elapsed == 201:
+            assert response.status_code == 200 and result["committed_nusd"] == SETTLED
+        else:
+            assert response.status_code == 502 and result["outcome"] == "unknown"
+            assert result["failure_kind"] == "deadline" and result["elapsed_ms"] >= elapsed * 1000
+            assert result["status"] is None and result["committed_nusd"] == RESERVE
+            assert (await client.post(wire.PATH, json=request_body())).status_code == 429
+        assert len(received) == 1 and len(rows(journal)) == 2 and "private" not in journal.read_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expiry", [True, float("nan"), 999, 1240])
+async def test_invalid_or_short_lease_does_not_consume_grant(tmp_path, monkeypatch, expiry):
+    monkeypatch.setattr(meter, "time", SimpleNamespace(time=lambda: 1000))
+    with pytest.raises(ValueError, match="provider lease"):
+        async with exchange(tmp_path, None, lease_expiry_utc=expiry):
+            pytest.fail("invalid lease was accepted")
+    assert not (tmp_path / "attempts.jsonl.claimed").exists()
+    assert not (tmp_path / "attempts.jsonl").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wall", [900, 1100])
+async def test_queued_request_must_fit_remaining_lease_before_reserving(tmp_path, monkeypatch, wall):
+    started, release = asyncio.Event(), asyncio.Event()
+    clock = SimpleNamespace(time=lambda: 1000, monotonic=lambda: 0)
+    monkeypatch.setattr(meter, "time", clock)
+
+    async def provider(request):
+        started.set()
+        await release.wait()
+        return httpx.Response(200, json=completed())
+
+    async with exchange(tmp_path, provider, budget=2 * RESERVE, lease_expiry_utc=1300) as (client, received, journal):
+        async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+            first = group.create_task(client.post(wire.PATH, json=request_body()))
+            await started.wait()
+            queued = group.create_task(client.post(wire.PATH, json=request_body()))
+            await asyncio.sleep(0)
+            assert not queued.done()
+            clock.time = lambda: wall
+            clock.monotonic = lambda: 61 if wall < 1000 else 10
+            release.set()
+        assert first.result().status_code == 200 and queued.result().status_code == 429
+        assert len(received) == 1 and len(rows(journal)) == 2
+        assert rows(journal)[-1]["committed_nusd"] == SETTLED
 
 
 @pytest.mark.asyncio

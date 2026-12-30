@@ -202,7 +202,8 @@ class UnifiedWorkflowManager:
                         'tool_type': tool_type,
                     }
 
-                    key = f"{workflow_name}.{lookup_id}"
+                    # A component may render several handlers with distinct owners and contracts.
+                    key = f"{workflow_name}.{tool_id}"
                     self._ui_registry[key] = rec
                     if module_path:
                         self._ui_tool_path_cache[module_path] = key
@@ -267,7 +268,7 @@ class UnifiedWorkflowManager:
                             'trigger': entry.get('trigger'),  # preserve lifecycle metadata
                         }
                         
-                        key = f"{workflow_name}.{lookup_id}"
+                        key = f"{workflow_name}.{tool_id}"
                         self._ui_registry[key] = rec
                         if module_path:
                             self._ui_tool_path_cache[module_path] = key
@@ -279,10 +280,7 @@ class UnifiedWorkflowManager:
 
 
     def get_ui_tool_record(self, tool_path_or_id: str) -> dict[str, Any] | None:
-        """Lookup UI tool record by module path or tool id.
-
-        Accepts either the full python path or the tool_id.
-        """
+        """Look up a handler by path or function, or the first registration of a shared component."""
         registry_key = self._ui_tool_path_cache.get(tool_path_or_id)
         if registry_key and registry_key in self._ui_registry:
             return self._ui_registry[registry_key]
@@ -378,6 +376,10 @@ class UnifiedWorkflowManager:
             workflow_config=config,
             workflow_path=workflow_path,
         )
+        if config.get("entry_outcome"):
+            from .execution.entry_outcome import require_factory_entry_outcome
+
+            require_factory_entry_outcome(workflow_name, workflow_path)
 
         workflow_info = WorkflowInfo(name=workflow_name, config=config, path=str(workflow_path))
 

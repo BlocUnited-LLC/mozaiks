@@ -232,8 +232,10 @@ Use `services/adapters/{area}/{provider}.py` for provider mechanics such as SDK
 calls, protocol translation, signing, retries, and response normalization only
 when the app itself directly owns that provider integration.
 Common adapter areas include `auth/`, `source_control/`, `deployment/`, `dns/`,
-`registrar/`, `cloud/`, `storage/`, `search/`, `email/`, `database/`,
-`secrets/`, and `payments/`.
+`registrar/`, `cloud/`, `storage/`, `search/`, `email/`, `database/`, and
+`secrets/`. There is no `payments/` area: MozaiksPay is the only payment
+provider, and generated apps contain no other payment provider's client,
+adapter, webhook, SDK or credentials.
 
 Do not generate hosted platform provider adapters into customer app bundles.
 Mozaiks-hosted deployment, DNS/domain, billing, wallet, and platform operations

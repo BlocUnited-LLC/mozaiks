@@ -224,12 +224,27 @@ Both CLI archive consumers use the retained awaited `extract({file, cwd})` API.
 Changes to this override require a fresh install and audit, both archive-consumer
 checks, and the Node 22 Android build checks.
 
+The same CLI scope pins `plist` to `5.2.2` for Capacitor and its `native-run`
+dependency to address [GHSA-rwwr-mcmf-whxp](https://github.com/advisories/GHSA-rwwr-mcmf-whxp).
+Both tools load the ES module through CommonJS. When updating the pin, run
+`npm ci` and `npm audit`, verify XML reads and writes on Node 22.12.0, then
+run the Android build checks.
+
 ## Authentication and supported inputs
 
 Browser source remains intact. The build creates a temporary app view with the
 native browser adapter, which delegates OAuth and PKCE to the shared auth
 implementation. Android opens the system browser and returns to the callback
 derived from the package identifier and the app's canonical callback route.
+During listener registration, Android can replay a prior sign-out on that same
+URI. Before requesting the browser, the transport ignores a callback with a
+single nonempty state belonging to another attempt. A matching early callback
+can still complete without opening a second tab. After the browser request
+starts, the transport ignores a foreign state only when the complete callback
+matches the app's last delivery receipt. It processes callbacks and cancellation
+in arrival order while checking that digest. Other state mismatches still reach
+the shared validator and fail the attempt.
+
 The native transport requests closure of the Android browser controller after
 each callback or cancelled attempt before permitting another sign-in. The pinned
 Browser plugin resolves that call when it dispatches the close intent; Android

@@ -51,17 +51,18 @@ The generic OSS contract is:
 - provider-neutral runtime effects such as `BillingFulfillmentCommand`,
   `EntitlementPort`, subscription assignment records, and token-wallet debits
 - scanner rules that reject hosted internals, provider SDK leakage, raw secrets,
-  app-local wallet ledgers, and app-local usage ledgers
+  app-local wallet ledgers, app-local usage ledgers, and any payment provider
+  other than MozaiksPay
 
-The selected adapter owns only the external fact source. For monetization, that
-fact could come from MozaiksPay, another hosted operator service, an enterprise
-invoice system, a self-hosted payment adapter, or a test fulfillment command.
+The selected adapter owns only the external fact source. For money, that source
+is MozaiksPay, the only payment provider Mozaiks apps use: a generated app never
+contains another payment provider's client, adapter, webhook, SDK or
+credentials, whether managed or bring-your-own-key. Non-payment entitlement
+facts (an operator grant, a test fulfillment command) may come from elsewhere.
 After verification, the effect must cross into OSS through the same
-provider-neutral fulfillment and entitlement boundaries.
-
-This means generated apps should not require a rewrite when the payment adapter
-changes. Replacing the adapter should preserve the app-facing facade actions,
-`config/subscriptions.yaml`, entitlement gates, and token guard behavior.
+provider-neutral fulfillment and entitlement boundaries, so the app-facing
+facade actions, `config/subscriptions.yaml`, entitlement gates, and token guard
+behavior do not depend on the provider's internals.
 
 Pack-level capability flags are the machine-readable part of that boundary.
 For monetization, a managed pack that owns subscription assignment writes must
@@ -355,6 +356,15 @@ Generated bundle scanners should reject managed-capability leakage:
 - webhook handlers for managed payment/provider callbacks
 - provider customer/account IDs in generated config
 - raw secrets in source, config, deployment artifacts, or docs
+- any payment provider other than MozaiksPay, in every bundle whether or not a
+  managed lane is selected: a requirement declared `category: payments` with a
+  provider other than `mozaikspay`, a requirement without a valid category,
+  anything under `services/adapters/payments/`, and, as a backstop, strong
+  evidence from `build_context/AppGenerator/payment_provider_backstop.yaml`
+  (SDK packages and imports, API hosts, credential handles, webhook signature
+  headers, SDK calls; processor-named clients, adapters and routes only with
+  that evidence). Undeclared hand-written code calling an unlisted payment host
+  cannot be fully detected statically
 
 Scanner rules are contract driven. A selected managed capability pack
 declares `forbidden_outputs` in its verified `contract.yaml`; the generated

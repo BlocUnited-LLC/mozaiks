@@ -139,7 +139,54 @@ def normalize_setup_lanes(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Declared purposes of an integration (AppGenerator ``AppIntegrationCategory``).
+# ``payments`` is any money movement; MozaiksPay is its only allowed provider.
+INTEGRATION_CATEGORIES: frozenset[str] = frozenset({
+    "payments", "email", "sms", "push", "notifications", "llms", "storage", "database",
+    "cache", "search", "maps", "analytics", "crm", "auth", "source_control", "hosting", "other",
+})
+INTEGRATION_CATEGORY_REQUIRED = "INTEGRATION_CATEGORY_REQUIRED"
+
+
+class IntegrationCategoryError(ValueError):
+    """An integration need without a valid declared category (``INTEGRATION_CATEGORY_REQUIRED``)."""
+
+    code = INTEGRATION_CATEGORY_REQUIRED
+
+
+def normalize_integration_category(category: Any) -> str | None:
+    """The declared category, or None when it is absent or not a known category."""
+    value = str(category or "").strip().lower()
+    return value if value in INTEGRATION_CATEGORIES else None
+
+
+def integration_category_error_message(label: Any, category: Any) -> str:
+    """Repairable message naming the integration, the value it carried and the allowed values."""
+    raw = str(category or "").strip()
+    found = f"invalid category {raw!r}" if raw else "no category"
+    return (
+        f"{INTEGRATION_CATEGORY_REQUIRED}: integration {str(label or '<unknown>')!r} has {found}. "
+        f"Declare category as one of: {', '.join(sorted(INTEGRATION_CATEGORIES))}. "
+        "Use payments for any money movement (checkout, subscriptions, top-ups, invoices, payouts, "
+        "refunds); its only allowed provider is mozaikspay."
+    )
+
+
+def require_integration_category(category: Any, *, label: Any) -> str:
+    """Return the declared category or raise ``IntegrationCategoryError``."""
+    declared = normalize_integration_category(category)
+    if declared is None:
+        raise IntegrationCategoryError(integration_category_error_message(label, category))
+    return declared
+
+
 __all__ = [
+    "INTEGRATION_CATEGORIES",
+    "INTEGRATION_CATEGORY_REQUIRED",
+    "IntegrationCategoryError",
+    "integration_category_error_message",
+    "normalize_integration_category",
+    "require_integration_category",
     "DEFAULT_SETUP_LANE",
     "SECRET_FIELD_TYPES",
     "SENSITIVE_METADATA_KEY_PARTS",

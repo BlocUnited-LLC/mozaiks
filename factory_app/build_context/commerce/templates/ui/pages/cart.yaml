@@ -91,7 +91,6 @@ sections:
           action_type: submit
           href: /api/modules/commerce/start_checkout
           payload:
-            payment_provider: mozaikspay
             success_url: /checkout/success
             cancel_url: /cart
 roles: null

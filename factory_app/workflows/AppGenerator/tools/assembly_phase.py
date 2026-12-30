@@ -27,6 +27,7 @@ from factory_app.workflows.AppGenerator.tools.code_file_utils import (
     extract_code_file_entries_from_payload,
 )
 from factory_app.workflows.AppGenerator.tools.module_api_template import get_module_api_template
+from factory_app.workflows.AppGenerator.tools.page_module_bindings import materialize_record_editor
 from factory_app.workflows.AppGenerator.tools.render_auth_scaffold import materialize_auth_scaffold
 from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templates import (
     resolve_managed_capability_templates,
@@ -341,6 +342,11 @@ def _merge_code_files(
         declared_auth_scopes=admitted_scopes,
         access_policy=resolve_authored_module_access_policy(context_variables),
         pack_owned_manifest_paths=pack_manifests,
+        # A page or service edit cannot change the request contract of inherited callers.
+        inherited_manifest_paths=frozenset(
+            path for path, content in (revision_baseline or {}).items()
+            if path.endswith("/module.yaml") and synthesis_files.get(path) == content
+        ),
         result_action_schemas=pinned_result_action_schemas(context_variables),
     ))
     synthesis_files.update(materialize_module_policies(synthesis_files, data_contract))
@@ -402,6 +408,7 @@ def _merge_code_files(
                 if path.startswith("modules/") and path.endswith("/module.yaml") and path not in pack_manifests:
                     assert_generated_action_permissions(path.split("/")[1], yaml.safe_load(content), app_build_plan, final_grants)
         file_map.setdefault("ui/lib/moduleApi.js", get_module_api_template())
+        materialize_record_editor(file_map)
     # Pages follow the final auth decision, so this runs after the auth scaffold.
     unchanged_baseline = frozenset(path for path, content in (revision_baseline or {}).items() if file_map.get(path) == content)
     file_map = materialize_public_page_auth(file_map, preserved_paths=frozenset(pack_paths) | unchanged_baseline)

@@ -15,10 +15,11 @@ tools:
       context_key: subscription_contract_review_status
       attempts_key: subscription_contract_review_attempts
       result_field: review_status
-      values: [confirmed, not_required, not_requested_headless, changes_requested, blocked]
+      values: [confirmed, not_required, not_requested_headless, changes_requested, review_changes, blocked]
       error_value: blocked
       max_attempts: 3
-      retry_on: [changes_requested]
+      retry_on: [changes_requested, review_changes]
+      retry_without_attempt: [review_changes]
     ui:
       component: SubscriptionContractReview
       mode: artifact
@@ -32,6 +33,8 @@ tools:
           title:
             type: string
           contract_required:
+            type: boolean
+          customer_plans_draft:
             type: boolean
           plans:
             type: array
@@ -48,7 +51,7 @@ tools:
         additionalProperties: true
       actions_schema:
         - id: confirm
-          description: Confirm this provider-neutral subscription contract for downstream generation.
+          description: Save a Customer plans draft for owner review or confirm a build contract for downstream generation.
           label: Confirm Subscription Plan Contract
           variant: primary
           approved: true

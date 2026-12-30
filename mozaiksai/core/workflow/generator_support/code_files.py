@@ -33,6 +33,13 @@ from .subscription_data_contract import ensure_subscription_assignment_stores
 
 logger = logging.getLogger(__name__)
 
+_PAGE_PATCH_OUTPUTS = {
+    "theme_config_patch": "brand/theme_config.json",
+    "shell_config": "config/shell.json",
+    "asset_manifest": "config/asset_manifest.json",
+}
+APP_SCHEMA_JSON_OUTPUTS = {"journeys": "config/journeys.json", **_PAGE_PATCH_OUTPUTS}
+
 _MODULE_CONTRACT_FILENAMES = {
     "admin.yaml",
     "events.yaml",
@@ -250,6 +257,58 @@ def _build_custom_ui_index(custom_route_bundle: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _materialize_page_frame_import(source: str) -> str:
+    """Supply the public custom-page frame only when JSX is its sole use."""
+    if "PageFrame" not in source:
+        return source
+    from mozaiksai.core.app_context.context_graph import _tree_sitter_parser
+
+    parser = _tree_sitter_parser("javascript")
+    if parser is None:
+        return source
+    raw = source.encode()
+    root = parser.parse(raw).root_node
+    if root.has_error:
+        return source
+
+    # A non-tag occurrence anywhere may bind or reference a different value.
+    # Decline ambiguous scopes instead of trying to resolve JavaScript names.
+    used = False
+    named_imports = None
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        pending.extend(node.named_children)
+        if node.type == "named_imports":
+            module = node.parent.parent.child_by_field_name("source")
+            if module and module.text[1:-1] == b"@mozaiks/chat-ui":
+                named_imports = node
+        if node.type not in {"identifier", "shorthand_property_identifier_pattern", "shorthand_property_identifier"}:
+            continue
+        if b"\\" in node.text:  # Unicode escapes can spell the same binding.
+            return source
+        if node.text == b"PageFrame":
+            if node.parent.type not in {"jsx_opening_element", "jsx_self_closing_element", "jsx_closing_element"}:
+                return source
+            used = True
+    if not used:
+        return source
+    if named_imports is not None:
+        at = named_imports.start_byte + 1
+        return (raw[:at] + b" PageFrame," + raw[at:]).decode()
+
+    # Preserve the hashbang and directive prologue, including 'use client'.
+    for statement in root.named_children:
+        if statement.type in {"hash_bang_line", "comment"}:
+            continue
+        if statement.type == "expression_statement" and statement.named_children[0].type == "string":
+            continue
+        at = statement.start_byte
+        newline = b"\r\n" if b"\r\n" in raw else b"\n"
+        return (raw[:at] + b"import { PageFrame } from '@mozaiks/chat-ui';" + newline + raw[at:]).decode()
+    return source
+
+
 def _custom_route_bundle_code_files(custom_route_bundle: Any) -> list[dict[str, str]]:
     if not isinstance(custom_route_bundle, dict):
         return []
@@ -273,7 +332,7 @@ def _custom_route_bundle_code_files(custom_route_bundle: Any) -> list[dict[str, 
         files.append(
             {
                 "filename": str(entry.get("path") or "").replace("\\", "/"),
-                "content": str(entry.get("content") or ""),
+                "content": _materialize_page_frame_import(entry["content"]),
             }
         )
     return files
@@ -331,12 +390,7 @@ def _materialize_app_schema_file_map(
             default_flow_style=False,
         )
 
-    optional_json_outputs = {
-        "theme_config_patch": "brand/theme_config.json",
-        "shell_config": "config/shell.json",
-        "asset_manifest": "config/asset_manifest.json",
-    }
-    for key, path in optional_json_outputs.items():
+    for key, path in _PAGE_PATCH_OUTPUTS.items():
         value = payload.get(key)
         if isinstance(value, dict):
             file_map[path] = json.dumps(value, indent=2, ensure_ascii=False)
@@ -830,6 +884,11 @@ def extract_code_file_map_from_payload(
         return {}
 
     file_map = _normalize_code_file_entries(payload.get("code_files"))
+    lifecycle = payload.get("_ag2_task_lifecycle")
+    if isinstance(lifecycle, dict) and lifecycle.get("status") == "operator_supplied" and lifecycle.get("build_timestamp"):
+        if build_timestamp is not None and build_timestamp != lifecycle["build_timestamp"]:
+            raise ValueError("Recovered page build timestamp changed")
+        build_timestamp = lifecycle["build_timestamp"]
     file_map.update(
         _materialize_app_schema_file_map(
             payload,
@@ -922,12 +981,6 @@ def extract_code_file_entries_from_payload(
 
 
 _FILE_ENTRY_LANES = ("code_files", "python_files", "database_files", "model_files", "js_files")
-_APP_SCHEMA_JSON_OUTPUTS = {
-    "journeys": "config/journeys.json",
-    "theme_config_patch": "brand/theme_config.json",
-    "shell_config": "config/shell.json",
-    "asset_manifest": "config/asset_manifest.json",
-}
 
 
 def discard_pack_owned_outputs(payload: Any, pack_paths: frozenset[str]) -> tuple[Any, list[str]]:
@@ -986,7 +1039,7 @@ def discard_pack_owned_outputs(payload: Any, pack_paths: frozenset[str]) -> tupl
                 continue
             kept_pages.append(page)
         result["pages"] = kept_pages
-    for key, path in _APP_SCHEMA_JSON_OUTPUTS.items():
+    for key, path in APP_SCHEMA_JSON_OUTPUTS.items():
         if path in pack_paths and result.get(key) is not None:
             result[key] = None
             dropped.add(path)

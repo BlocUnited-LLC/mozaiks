@@ -13,7 +13,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import yaml
 
@@ -25,8 +25,10 @@ from factory_app.workflows._shared.workflow_integration import (
 )
 from mozaiksai.core.workflow.context.frozen import detach
 
-from .outcome_materialization import materialize_workflow_outcomes
-from .pattern_selection import selection_fingerprint
+from .commerce_decision import decision_workflows, materialize_decision
+from .journey_input_materialization import ProducerContractError, materialize_journey_inputs
+from .launch_inputs import validate_page_answer
+from .pattern_selection import page_requests, selection_fingerprint
 from .result_write_materialization import materialize_workflow_result_write
 from .statusbar_materialization import materialize_workflow_statusbar
 
@@ -88,16 +90,15 @@ def _context_set(context_variables: Any | None, key: str, value: Any) -> None:
 
 def expected_workflows_from_context(context_variables: Any | None) -> list[dict[str, Any]]:
     workflows_spec = _context_get(context_variables, "workflows_spec")
-    if isinstance(workflows_spec, list):
-        return [dict(item) for item in workflows_spec if isinstance(item, dict)]
-
-    pattern_selection = _context_get(context_variables, "PatternSelection")
-    if isinstance(pattern_selection, dict):
-        workflows = pattern_selection.get("workflows")
-        if isinstance(workflows, list):
-            return [dict(item) for item in workflows if isinstance(item, dict)]
-
-    return []
+    if not isinstance(workflows_spec, list):
+        selection = _context_get(context_variables, "PatternSelection")
+        workflows_spec = selection.get("workflows") if isinstance(selection, dict) else None
+    if not isinstance(workflows_spec, list):
+        return []
+    specs = [dict(item) for item in workflows_spec if isinstance(item, dict)]
+    # The worker can choose its implementation, never the record or fields supplied by the page.
+    requests = page_requests(specs, context_variables)
+    return [{**item, **requests.get(item.get("name", ""), {})} for item in specs]
 
 
 def load_bundle_entries_from_root(
@@ -385,12 +386,19 @@ def _expected_by_name(
     return expected
 
 
+class _WorkflowReport(TypedDict):
+    workflow_name: str
+    errors: list[str]
+
+
 def validate_workflow_bundle_structure(
     *,
     bundle_entries: list[dict[str, Any]],
     expected_workflows: list[dict[str, Any]] | None = None,
+    decisions: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     from mozaiksai.core.workflow.contract_validation import (
+        ENTRY_OUTCOME_FACTORY_ONLY,
         validate_workflow_context_contract,
         validate_workflow_tool_outcomes,
     )
@@ -408,9 +416,8 @@ def validate_workflow_bundle_structure(
     from mozaiksai.core.workflow.execution.network_graph import compile_transition_rules_to_graph
     from mozaiksai.core.workflow.task_batches import parse_task_batches_config
 
-    errors: list[str] = []
-    workflow_reports: list[dict[str, Any]] = []
     expected = _expected_by_name(bundle_entries=bundle_entries, expected_workflows=expected_workflows)
+    reports = {name: _WorkflowReport(workflow_name=name, errors=[]) for name in expected}
     entries_by_name = {
         str(entry.get("workflow_name") or "").strip(): entry
         for entry in bundle_entries
@@ -419,17 +426,25 @@ def validate_workflow_bundle_structure(
 
     for workflow_name, spec in expected.items():
         entry = entries_by_name.get(workflow_name, {"workflow_name": workflow_name, "files": []})
-        report: dict[str, Any] = {"workflow_name": workflow_name, "errors": []}
-        workflow_reports.append(report)
-
+        report = reports[workflow_name]
+        try:
+            entry = materialize_journey_inputs(entry, spec, entries_by_name)
+        except ProducerContractError as exc:
+            issues = reports[exc.workflow]["errors"]
+            if str(exc) not in issues:
+                issues.append(str(exc))
+            continue
+        except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
+            report["errors"].append(f"context_variables.yaml journey input materialization failed: {exc}")
+        if workflow_name in decisions:
+            try:
+                entry = materialize_decision(entry)
+            except (ValueError, TypeError, AttributeError, KeyError, yaml.YAMLError) as exc:
+                report["errors"].append(f"Commerce decision writer: {exc}")
         try:
             entry = materialize_workflow_result_write(entry, spec)
         except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
-            report["errors"].append(f"result write materialization failed: {exc}")
-        try:
-            entry = materialize_workflow_outcomes(entry)
-        except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
-            report["errors"].append(f"outcome plan materialization failed: {exc}")
+            report["errors"].append(f"workflow input, outcome or result materialization failed: {exc}")
         try:
             entry = materialize_workflow_statusbar(entry)
         except (ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
@@ -478,10 +493,11 @@ def validate_workflow_bundle_structure(
                 invalid_documents = True
 
         if invalid_documents or yaml_errors or missing:
-            errors.extend(f"{workflow_name}: {message}" for message in report["errors"])
             continue
 
         try:
+            if spec.get("page_input"):
+                validate_page_answer(parsed_payloads)
             validate_workflow_context_contract(
                 workflow_name=workflow_name,
                 workflow_config={
@@ -517,6 +533,11 @@ def validate_workflow_bundle_structure(
                 report["errors"].append("orchestrator.yaml must not use startup_mode")
             if "visual_agents" in orchestrator:
                 report["errors"].append("orchestrator.yaml must not contain visual_agents; use ui_config.yaml")
+            if orchestrator.get("entry_outcome") is not None:
+                report["errors"].append(
+                    f"{ENTRY_OUTCOME_FACTORY_ONLY}: orchestrator.yaml must not declare entry_outcome; "
+                    "it is reserved for Factory workflows, and a generated workflow starts with its agents"
+                )
             startup_mode = orchestrator.get("workflow_startup_mode")
             if not startup_mode:
                 report["errors"].append("orchestrator.yaml missing workflow_startup_mode")
@@ -626,9 +647,8 @@ def validate_workflow_bundle_structure(
             except Exception as exc:
                 report["errors"].append(f"task_batches.yaml is invalid: {exc}")
 
-        errors.extend(f"{workflow_name}: {message}" for message in report["errors"])
-
-    return {"valid": not errors, "errors": errors, "workflows": workflow_reports}
+    errors = [f"{name}: {message}" for name, report in reports.items() for message in report["errors"]]
+    return {"valid": not errors, "errors": errors, "workflows": list(reports.values())}
 
 
 def validate_agentgenerator_semantic_drift(
@@ -842,12 +862,20 @@ def validate_agentgenerator_semantic_drift(
     }
 
 
-def materialize_bundle_entries(entries: list[dict[str, Any]], expected: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def materialize_bundle_entries(
+    entries: list[dict[str, Any]], expected: list[dict[str, Any]], *, context_variables: Any | None = None,
+) -> list[dict[str, Any]]:
+    decisions = decision_workflows(expected, _context_get(context_variables, "design_surface_map") or {})
     specs = _expected_by_name(bundle_entries=entries, expected_workflows=expected)
+    by_name = {entry["workflow_name"]: entry for entry in entries}
     result = []
     for entry in entries:
-        compiled = materialize_workflow_result_write(entry, specs[entry["workflow_name"]])
-        result.append(materialize_workflow_statusbar(materialize_workflow_outcomes(compiled)))
+        spec = specs[entry["workflow_name"]]
+        compiled = materialize_journey_inputs(entry, spec, by_name)
+        if entry["workflow_name"] in decisions:
+            compiled = materialize_decision(compiled)
+        compiled = materialize_workflow_result_write(compiled, spec)
+        result.append(materialize_workflow_statusbar(compiled))
     return result
 
 
@@ -859,6 +887,11 @@ def _validate_journey_input_contracts(
     if not any(item.get("inputs") for item in expected_workflows):
         return
     from mozaiksai.core.session.workflow_inputs import validate_workflow_input_contracts
+    from mozaiksai.core.workflow.context.authority import (
+        CALLER_INPUT_WRITER,
+        LIVE_USER_CONTEXT_WRITER,
+        TRANSITION_ROUTER_WRITER,
+    )
     from mozaiksai.core.workflow.pack.schema import GlobalPackGraph, WorkflowEntry
 
     entries = [WorkflowEntry.model_validate({
@@ -874,19 +907,58 @@ def _validate_journey_input_contracts(
             if filename in {"context_variables.yaml", "transition_graph.yaml"}
         } for entry in bundle_entries
     }
+    # A plain output slot cannot save a model reply. Preserve independently
+    # seeded, triggered and task-written values. This check catches missing
+    # mechanisms, not the behavior of arbitrary tool implementations.
+    by_name = {entry["workflow_name"]: entry for entry in bundle_entries}
+    reports = {report["workflow_name"]: report for report in structure["workflows"]}
+    outputs = {(b.workflow, b.source.context_key) for w in graph.workflows for b in w.inputs}
+    seed_writers = {CALLER_INPUT_WRITER, LIVE_USER_CONTEXT_WRITER, TRANSITION_ROUTER_WRITER}
+    for name, key in sorted(outputs):
+        if name not in by_name:
+            continue
+        definition = configs[name]["context_variables"].get("definitions", {}).get(key, {})
+        source = definition.get("source", {})
+        problems = []
+        if definition.get("persisted") is not True:
+            problems.append(f"context_variables.yaml must declare {key!r} as a persisted informational output.")
+        if (source.get("type") in {"state", "computed"} and not source.get("triggers")
+                and not seed_writers.intersection(definition.get("writer_ids", []))
+                and source.get("default") in (None, {}, [])):
+            files = _files_by_name(by_name[name])
+            tools = yaml.safe_load(files["tools.yaml"])
+            if not (tools.get("tools") or tools.get("lifecycle_tools") or "extended_orchestration/task_batches.yaml" in files):
+                problems.append(
+                    f"Bind an after-turn writer in tools.yaml for {key!r} from context_variables.yaml. "
+                    f"Call context_variables.set({key!r}, value) with the validated result before completion. "
+                    "Returning structured output alone does not save state."
+                )
+        if not problems:
+            continue
+        issue = f"{name}: " + " ".join(problems)
+        structure["valid"] = False
+        structure["errors"].append(issue)
+        reports[name]["errors"].append(issue)
+
     for consumer in graph.workflows:
         if not consumer.inputs:
+            continue
+        if any(reports[b.workflow]["errors"] for b in consumer.inputs if b.workflow in reports):
             continue
         try:
             validate_workflow_input_contracts(graph.model_copy(update={"workflows": [consumer]}), configs)
         except ValueError as error:
-            issue = f"Workflow input contract for {consumer.id}: {error}"
+            issue = f"Workflow input contract for {consumer.id} in context_variables.yaml: {error}"
             involved = {consumer.id} | {binding.workflow for binding in consumer.inputs}
             structure["valid"] = False
             structure["errors"].append(issue)
             for report in structure["workflows"]:
                 if report["workflow_name"] in involved:
                     report["errors"].append(issue)
+
+
+def _journey_bindings(workflows: list[dict[str, Any]]) -> dict[str, Any]:
+    return {w["name"]: (w.get("depends_on") or [], w["inputs"]) for w in workflows if w.get("inputs")}
 
 
 def run_workflow_bundle_quality_gate(
@@ -896,12 +968,23 @@ def run_workflow_bundle_quality_gate(
     context_variables: Any | None = None,
 ) -> dict[str, Any]:
     expected = expected_workflows or expected_workflows_from_context(context_variables)
+    surface_map = _context_get(context_variables, "design_surface_map") or {}
+    selection = _context_get(context_variables, "PatternSelection") or {}
+    errors: list[str] = []
+    try:
+        decisions = decision_workflows(expected, surface_map)
+        if decisions != decision_workflows(selection.get("workflows", []), surface_map):
+            errors.append("Commerce decision writers require the reviewed producer surface.")
+    except ValueError as error:
+        decisions = {}
+        errors.append(str(error))
     structure = validate_workflow_bundle_structure(
         bundle_entries=bundle_entries,
         expected_workflows=expected,
+        decisions=frozenset(decisions),
     )
-    if structure.get("valid"):
-        bundle_entries = materialize_bundle_entries(bundle_entries, expected)
+    if not errors and structure.get("valid"):
+        bundle_entries = materialize_bundle_entries(bundle_entries, expected, context_variables=context_variables)
         _validate_journey_input_contracts(
             bundle_entries=bundle_entries, expected_workflows=expected, structure=structure,
         )
@@ -910,17 +993,26 @@ def run_workflow_bundle_quality_gate(
         expected_workflows=expected,
         context_variables=context_variables,
     )
-    errors = list(structure.get("errors") or []) + list(semantic_drift.get("errors") or [])
+    errors.extend(structure.get("errors") or [])
+    errors.extend(semantic_drift.get("errors") or [])
     if context_variables is not None:
-        selection = _context_get(context_variables, "PatternSelection") or {}
         reviewed = {item["name"]: item["result_write_plans"] for item in selection.get("workflows", [])
                     if item.get("result_write_plans")}
         requested = {item["name"]: item["result_write_plans"] for item in expected if item.get("result_write_plans")}
-        if reviewed or requested:
-            receipt = _context_get(context_variables, "workflow_plan_review") or {}
-            if (reviewed != requested or receipt.get("status") != "approved"
-                    or receipt.get("selection_hash") != selection_fingerprint(selection)):
+        receipt = _context_get(context_variables, "workflow_plan_review") or {}
+        pages = {item["name"]: {key: item[key] for key in ("design_surface_id", "page_input", "page_input_types")}
+                 for item in expected if item.get("page_input")}
+        approved_inputs = _journey_bindings(selection.get("workflows", []))
+        current_inputs = _journey_bindings(expected)
+        other_bindings = reviewed or requested or pages or receipt.get("page_requests")
+        if other_bindings or approved_inputs or current_inputs:
+            approved = receipt.get("status") == "approved" and receipt.get("selection_hash") == selection_fingerprint(selection)
+            if other_bindings and (not approved or reviewed != requested):
                 errors.append("Workflow result bindings require the exact approved workflow plan review")
+            if pages != receipt.get("page_requests", {}):
+                errors.append("Page input workflow assignment differs from the approved workflow plan")
+            if (approved_inputs or current_inputs) and (not approved or approved_inputs != current_inputs):
+                errors.append("Workflow inputs require the exact approved workflow plan review")
     if not errors:
         try:
             extract_workflow_integration_metadata_from_bundle_entries(
@@ -1031,6 +1123,97 @@ def _build_repair_request(
     return "\n".join(lines)
 
 
+def _repair_specs(
+    original_specs: list[dict[str, Any]], bundle_entries: list[dict[str, Any]],
+    workflow_issues: dict[str, list[str]], attempt: int, max_attempts: int,
+) -> list[dict[str, Any]]:
+    failed_workflows = sorted(workflow_issues)
+    specs_by_name = {
+        _workflow_spec_name(spec): dict(spec)
+        for spec in original_specs
+        if isinstance(spec, dict) and _workflow_spec_name(spec)
+    }
+    entries_by_name = {
+        str(entry.get("workflow_name") or "").strip(): entry
+        for entry in bundle_entries
+        if str(entry.get("workflow_name") or "").strip()
+    }
+
+    repair_specs: list[dict[str, Any]] = []
+    for workflow_name in failed_workflows:
+        spec = dict(specs_by_name.get(workflow_name) or {})
+        if not spec:
+            entry = entries_by_name.get(workflow_name, {})
+            spec = {
+                "name": workflow_name,
+                "workflow_name": workflow_name,
+                "task_id": _task_id_for_entry(entry),
+                "initial_agent": "WorkflowBundleBuilderAgent",
+                "initial_message": f"Regenerate the complete workflow bundle for {workflow_name}.",
+                "context_variables": {},
+            }
+        spec["initial_agent"] = "WorkflowBundleBuilderAgent"
+        spec["repair_attempt"] = attempt
+        approved_dependencies = spec.get("depends_on") or []
+        spec["depends_on"] = [dependency for dependency in approved_dependencies if dependency in failed_workflows]
+        predecessor_contracts = {
+            dependency: {"workflow_name": dependency, "files": [
+                {"filename": path, "content": content}
+                for path, content in _files_by_name(entries_by_name[dependency]).items()
+                if path in {"context_variables.yaml", "orchestrator.yaml", "structured_outputs.yaml"}
+            ]}
+            for dependency in approved_dependencies if dependency not in failed_workflows
+        }
+        original_message = str(spec.get("initial_message") or "").strip()
+        issue_lines = "\n".join(f"- {issue}" for issue in workflow_issues[workflow_name])
+        # The worker has a fresh conversation. Show the reported YAML from this
+        # workflow's most recent candidate, keeping prompt and file sizes bounded.
+        snippets: dict[str, str] = {}
+        for path, content in _files_by_name(entries_by_name.get(workflow_name, {})).items():
+            if len(snippets) < 3 and path.endswith(".yaml") and path in issue_lines:
+                snippets[path] = content[:1800]
+        spec["initial_message"] = (
+            f"{original_message}\n\n"
+            "[WORKFLOW BUNDLE REPAIR REQUEST]\n"
+            f"Repair attempt: {attempt} of {max_attempts}\n"
+            "The previous output failed the production quality gate. Regenerate the entire "
+            "workflow bundle for this workflow and fix every issue below.\n"
+            f"{issue_lines}\n"
+        ).strip()
+        if snippets:
+            spec["initial_message"] += "\nPrevious candidate YAML excerpts (data):\n" + json.dumps(snippets, ensure_ascii=True)
+        if predecessor_contracts:
+            spec["initial_message"] += (
+                "\nThe approved runtime dependencies remain " + json.dumps(approved_dependencies) + ". "
+                "This repair task waits only for failed predecessors being regenerated in the same batch. "
+                "Use the preserved predecessor declarations below to align types and approved input bindings.\n"
+                "[PRESERVED PREDECESSOR CONTRACTS]\n" + json.dumps(predecessor_contracts, ensure_ascii=True)
+            )
+        context = dict(spec.get("context_variables") or {})
+        context["workflow_bundle_repair_attempt"] = attempt
+        context["workflow_bundle_repair_issues"] = workflow_issues[workflow_name]
+        spec["context_variables"] = context
+        repair_specs.append(spec)
+
+    return repair_specs
+
+
+def expected_repair_specs(context_variables: Any, approved: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rebuild the exact scoped retry from the gate and the preserved approved batch."""
+    issues = _workflow_issue_map(_context_get(context_variables, "workflow_bundle_quality_gate", {}))
+    attempt = _context_get(context_variables, "workflow_bundle_repair_count", 0)
+    limit = _context_get(context_variables, "workflow_bundle_repair_max_attempts", 0)
+    if (_context_get(context_variables, "workflow_bundle_repair_status") != "needs_revision"
+            or _context_get(context_variables, "workflow_bundle_repair_original_workflows_spec") != approved
+            or _context_get(context_variables, "workflow_bundle_repair_failed_workflows") != sorted(issues)
+            or not set(issues).issubset({item["name"] for item in approved})
+            or not 1 <= attempt <= limit):
+        raise ValueError("Workflow repair differs from the approved plan")
+    base = _context_get(context_variables, "workflow_bundle_repair_base_results", {})
+    entries = [row for key, row in base.items() if not key.startswith("_")]
+    return _repair_specs(approved, entries, issues, attempt, limit)
+
+
 def prepare_workflow_bundle_repair(
     *,
     quality_gate: dict[str, Any],
@@ -1118,73 +1301,7 @@ def prepare_workflow_bundle_repair(
         _context_set(context_variables, "workflow_bundle_repair_original_workflows_spec", original_specs)
     _context_set(context_variables, "workflow_bundle_repair_base_results", current_results)
 
-    specs_by_name = {
-        _workflow_spec_name(spec): dict(spec)
-        for spec in original_specs
-        if isinstance(spec, dict) and _workflow_spec_name(spec)
-    }
-    entries_by_name = {
-        str(entry.get("workflow_name") or "").strip(): entry
-        for entry in bundle_entries
-        if str(entry.get("workflow_name") or "").strip()
-    }
-
-    repair_specs: list[dict[str, Any]] = []
-    for workflow_name in failed_workflows:
-        spec = dict(specs_by_name.get(workflow_name) or {})
-        if not spec:
-            entry = entries_by_name.get(workflow_name, {})
-            spec = {
-                "name": workflow_name,
-                "workflow_name": workflow_name,
-                "task_id": _task_id_for_entry(entry),
-                "initial_agent": "WorkflowBundleBuilderAgent",
-                "initial_message": f"Regenerate the complete workflow bundle for {workflow_name}.",
-                "context_variables": {},
-            }
-        spec["initial_agent"] = "WorkflowBundleBuilderAgent"
-        spec["repair_attempt"] = attempt
-        approved_dependencies = spec.get("depends_on") or []
-        spec["depends_on"] = [dependency for dependency in approved_dependencies if dependency in failed_workflows]
-        predecessor_contracts = {
-            dependency: {"workflow_name": dependency, "files": [
-                {"filename": path, "content": content}
-                for path, content in _files_by_name(entries_by_name[dependency]).items()
-                if path in {"context_variables.yaml", "orchestrator.yaml", "structured_outputs.yaml"}
-            ]}
-            for dependency in approved_dependencies if dependency not in failed_workflows
-        }
-        original_message = str(spec.get("initial_message") or "").strip()
-        issue_lines = "\n".join(f"- {issue}" for issue in workflow_issues[workflow_name])
-        # The worker has a fresh conversation. Show the reported YAML from this
-        # workflow's most recent candidate, keeping prompt and file sizes bounded.
-        snippets: dict[str, str] = {}
-        for path, content in _files_by_name(entries_by_name.get(workflow_name, {})).items():
-            if len(snippets) < 3 and path.endswith(".yaml") and path in issue_lines:
-                snippets[path] = content[:1800]
-        spec["initial_message"] = (
-            f"{original_message}\n\n"
-            "[WORKFLOW BUNDLE REPAIR REQUEST]\n"
-            f"Repair attempt: {attempt} of {max_attempts}\n"
-            "The previous output failed the production quality gate. Regenerate the entire "
-            "workflow bundle for this workflow and fix every issue below.\n"
-            f"{issue_lines}\n"
-        ).strip()
-        if snippets:
-            spec["initial_message"] += "\nPrevious candidate YAML excerpts (data):\n" + json.dumps(snippets, ensure_ascii=True)
-        if predecessor_contracts:
-            spec["initial_message"] += (
-                "\nThe approved runtime dependencies remain " + json.dumps(approved_dependencies) + ". "
-                "This repair task waits only for failed predecessors being regenerated in the same batch. "
-                "Use the preserved predecessor declarations below to align types and approved input bindings.\n"
-                "[PRESERVED PREDECESSOR CONTRACTS]\n" + json.dumps(predecessor_contracts, ensure_ascii=True)
-            )
-        context = spec.get("context_variables") if isinstance(spec.get("context_variables"), dict) else {}
-        context["workflow_bundle_repair_attempt"] = attempt  # type: ignore[index]
-        context["workflow_bundle_repair_issues"] = workflow_issues[workflow_name]  # type: ignore[index]
-        spec["context_variables"] = context
-        repair_specs.append(spec)
-
+    repair_specs = _repair_specs(original_specs, bundle_entries, workflow_issues, attempt, max_attempts)
     result = {
         "status": "needs_revision",
         "repairable": True,
@@ -1229,13 +1346,15 @@ def merge_workflow_bundle_repair_results(context_variables: Any | None = None) -
         for value in repair_entries.values()
         if str(value.get("workflow_name") or "").strip()
     }
+    # The repair batch contains only failed workflows. Page inputs belong to
+    # the full plan, validated after the original specs are restored below.
     expected_names = {
-        str(spec.get("name") or "").strip()
-        for spec in expected_workflows_from_context(context_variables)
-        if str(spec.get("name") or "").strip()
+        _workflow_spec_name(spec)
+        for spec in _context_get(context_variables, "workflows_spec", [])
+        if isinstance(spec, dict)
     }
-    if not repair_names or not expected_names.issubset(repair_names):
-        raise ValueError("workflow bundle repair results must include every requested workflow")
+    if not repair_names or repair_names != expected_names:
+        raise ValueError("workflow bundle repair results must match the requested workflows")
     merged: dict[str, Any] = {}
     for key, value in base_results.items():
         if not isinstance(key, str) or key.startswith("_"):

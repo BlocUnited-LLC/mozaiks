@@ -50,6 +50,16 @@ def state(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_standalone_customer_plans_chat_leaves_build_lifecycle_untouched(state):
+    state.session.update(journey_key=None, customer_plans_edit={"build_id": "accepted"})
+    for hook in (hooks.emit_build_started, hooks.emit_build_completed, hooks.emit_build_failed):
+        assert await hook(**CALL, workflow_name="SubscriptionContractDesigner") is None
+    state.registry.update_build_status.assert_not_awaited()
+    state.events.assert_not_awaited()
+    assert state.telemetry == []
+
+
+@pytest.mark.asyncio
 async def test_started_uses_persisted_binding_and_preserves_host_identity(state):
     await hooks.emit_build_started(**CALL, workflow_name="ValueEngine", build_id="forged", build_registry_id="forged")
     payload = state.events.call_args.kwargs["payload"]

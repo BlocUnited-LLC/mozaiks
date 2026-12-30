@@ -67,6 +67,14 @@ definitions:
     persisted: true
     description: The owner requested a revised proposal. Require a fresh review until the approved replacement is saved.
     source: {type: state, default: false}
+  design_docs_default_repairs:
+    type: array
+    authority_class: closed_writer_quality_state
+    writer_ids: [deterministic_tool]
+    persisted: true
+    model_visible: false
+    description: Missing server defaults and their original client exclusions for this proposal, retained across structural retries until owner review.
+    source: {type: state, default: []}
   design_docs_owner_feedback:
     type: string
     authority_class: derived_information
@@ -111,7 +119,7 @@ definitions:
     description: >
       Why the last save was refused, written by the save tool so the retry turn
       can read it and the user can inspect it if the run fails. Set whenever the
-      outcome is `revise`, `review_changes`, or `blocked`. Never save
+      outcome is `revise`, `reselect`, `review_changes`, or `blocked`. Never save
       authority: a rejection reaching the agent does not make the agent's next
       bundle valid.
     source: {type: state, default: ""}
@@ -493,6 +501,7 @@ agents:
     - pack_selection
     - pack_selection_feedback
     - design_docs_save_feedback
+    - design_docs_owner_feedback
     - concept_overview
     - concept_blueprint
     - monetization_enabled

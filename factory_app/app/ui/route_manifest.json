@@ -243,6 +243,37 @@
       }
     },
     {
+      "id": "value-peer-review",
+      "path": "/peer-review",
+      "component": "ValuePeerReviewPage",
+      "label": "Peer question",
+      "meta": {
+        "surfaces": ["studio"],
+        "title": "Peer question",
+        "requiresAuth": true,
+        "navigation": { "include": false }
+      }
+    },
+    {
+      "id": "value-engine",
+      "path": "/apps/:appId/value-engine",
+      "component": "DashboardPortalPage",
+      "label": "Value Engine",
+      "order": 24,
+      "meta": {
+        "surfaces": ["studio"],
+        "title": "Value Engine",
+        "appShell": true,
+        "ai_context": "The owner can read the selected app's saved concept, intended user and review status, and reopen the concept through Project.",
+        "navigation": {
+          "id": "value-engine",
+          "group": "app-studio",
+          "scope": "local",
+          "icon": "lightbulb"
+        }
+      }
+    },
+    {
       "path": "/apps/:appId/usage",
       "component": "AppUsagePage",
       "label": "Token Usage",

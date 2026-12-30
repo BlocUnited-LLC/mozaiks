@@ -24,10 +24,11 @@ def test_keycloak_health_matches_enabled_management_interface(name):
     assert all("9000" not in str(port) for port in service.get("ports", []))
 
 
-def test_production_compose_publishes_its_database_on_loopback_only():
+@pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.prod.yml"])
+def test_compose_publishes_its_database_on_loopback_only(name):
     # The bundled MongoDB starts without credentials, so a port published on
     # every interface would hand the whole database to the network.
-    compose = REPO_ROOT / "infra" / "compose" / "docker-compose.prod.yml"
+    compose = REPO_ROOT / "infra" / "compose" / name
     mongo = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]["mongo"]
 
     def host_ip(port):

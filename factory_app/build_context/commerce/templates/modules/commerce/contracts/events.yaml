@@ -92,6 +92,7 @@ events:
         status: { type: string }
         payment_provider: { type: string }
         provider_reference: { type: string }
+        buyer_id: { type: string }
 
   - type: domain.commerce.checkout.failed
     version: 1

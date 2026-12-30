@@ -337,9 +337,10 @@ def test_appgenerator_context_exposes_app_task_batch_state() -> None:
     assert "integration_needs" in definitions
     assert "integration_readiness_status" in definitions
     assert definitions["app_task_batch_items"]["source"]["type"] == "computed"
-    assert "app_task_batch_items" in agents["AssemblyAgent"]["variables"]
-    assert "code_files" in agents["AssemblyAgent"]["variables"]
-    assert "deleted_files" in agents["AssemblyAgent"]["variables"]
+    # The auto tools consume files and task results directly from workflow state.
+    # Neither acknowledgement needs to send that state back to the provider.
+    assert set(agents["AssemblyAgent"]["variables"]) == {"app_assembly_status", "app_assembly_error"}
+    assert agents["AppValidationAgent"]["variables"] == ["app_validation_strategy"]
     assert "app_task_batch_results_summary" in agents["IntegrationReadinessAgent"]["variables"]
     assert "integration_needs" in agents["IntegrationReadinessAgent"]["variables"]
 

@@ -33,6 +33,12 @@ VERSIONS = {
     "structured_outputs.yaml": ("mozaiks.structured_outputs.v1", parse_structured_outputs_config),
 }
 
+# New contracts are covered by the current census without changing the historical capture.
+CURRENT_DOCUMENTS = sorted(
+    [row["path"] for row in BASELINE["documents"]]
+    + [f"factory_app/workflows/StudioAdvisor/{name}" for name in VERSIONS]
+)
+
 
 def test_exact_base_capture_and_governed_document_census():
     assert BASELINE["base_commit"] == "5ff00cb1c040d694632e2ec530678c4e9571dc0d"
@@ -47,14 +53,14 @@ def test_exact_base_capture_and_governed_document_census():
         for filename in VERSIONS
         for path in directory.rglob(filename)
     )
-    assert actual == [row["path"] for row in BASELINE["documents"]]
-    assert len(actual) == 34
-    assert sum(Path(path).name == "orchestrator.yaml" for path in actual) == 17
+    assert actual == CURRENT_DOCUMENTS
+    assert len(actual) == 36
+    assert sum(Path(path).name == "orchestrator.yaml" for path in actual) == 18
 
 
-@pytest.mark.parametrize("before", BASELINE["documents"], ids=lambda row: row["path"])
-def test_current_documents_require_explicit_versions_and_parse_repeatably(before):
-    path = ROOT / before["path"]
+@pytest.mark.parametrize("relative_path", CURRENT_DOCUMENTS)
+def test_current_documents_require_explicit_versions_and_parse_repeatably(relative_path):
+    path = ROOT / relative_path
     version, parser = VERSIONS[path.name]
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
     parsed = parser(copy.deepcopy(document))

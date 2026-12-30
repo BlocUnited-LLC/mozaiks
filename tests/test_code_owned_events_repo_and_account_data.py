@@ -304,6 +304,177 @@ def test_a_referenced_repository_function_calling_motor_methods_is_rejected():
         _files(model_files={REPO: repo, SERVICE: service})
 
 
+_REVISE_SERVICE = """from . import repo
+from datetime import datetime, UTC
+async def revise(ctx, **values):
+    stamp = datetime.now(UTC)
+    return await repo.revise(ctx, stamp=stamp, **values)
+"""
+_REVISE_REPO = """from datetime import datetime, UTC
+
+async def revise(ctx, task_id, expected, stamp: datetime):
+    rows = ctx.persistence.collection('task_management', 'tasks')
+    condition = {'task_id': task_id, 'updated_at': expected}
+    changes = {}
+    changes['updated_at'] = stamp
+    result = await rows.update_one(condition, {'$set': changes})
+    if not result.matched_count:
+        return None
+    record = await rows.find_one({'task_id': task_id})
+    if record is None or record.get('updated_at') != stamp:
+        return None
+    return record
+"""
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_rejects_lossy_datetime_readback_at_repo_owner(local):
+    repo = _REVISE_REPO
+    if local:
+        repo = repo.replace("stamp: datetime", "other").replace(
+            "changes = {}\n    changes['updated_at'] = stamp", "stamp = datetime.now(UTC)"
+        ).replace("'$set': changes", "'$set': {'updated_at': stamp}").replace(
+            "record.get('updated_at') != stamp", "stamp == record['updated_at']"
+        )
+    with pytest.raises(ValueError) as error:
+        _files(model_files={REPO: repo, SERVICE: _REVISE_SERVICE})
+    diagnostic = str(error.value)
+    assert diagnostic.startswith(f"{REPO}:{11 if local else 12}: revise ")
+    assert "BSON stores milliseconds" in diagnostic
+    assert "expected version" in diagnostic and "result.matched_count" in diagnostic
+
+
+_KEYWORD_WRITE = _REVISE_REPO.replace("update_one(condition, ", "update_one(query=condition, update=")
+
+
+@pytest.mark.parametrize("repo", [
+    _KEYWORD_WRITE,
+    _REVISE_REPO.replace("find_one(", "find_one(query="),
+    _KEYWORD_WRITE.replace("find_one(", "find_one(query="),
+])
+def test_readback_guard_recognizes_keyword_queries(repo):
+    with pytest.raises(ValueError, match="BSON stores milliseconds"):
+        _files(model_files={REPO: repo, SERVICE: _REVISE_SERVICE})
+
+
+@pytest.mark.parametrize("repo", [
+    _REVISE_REPO.replace("find_one({'task_id': task_id})", "find_one({'task_id': other_id})"),
+    _KEYWORD_WRITE.replace("find_one({'task_id': task_id})", "find_one(query={'task_id': other_id})"),
+    _REVISE_REPO.replace(" or record.get('updated_at') != stamp", ""),
+    _REVISE_REPO.replace("stamp: datetime", "stamp: str"),
+    _REVISE_REPO.replace("stamp: datetime", "stamp: int").replace("changes = {}", "stamp = clock.now()\n    changes = {}"),
+    _REVISE_REPO.replace("changes = {}", "stamp = stamp.replace(microsecond=0)\n    changes = {}"),
+    _REVISE_REPO.replace("record.get('updated_at')", "record.get('expires_at')"),
+    _REVISE_REPO.replace("!= stamp", "!= expected"),
+    _REVISE_REPO.replace("await rows.find_one", "await ctx.persistence.collection('task_management', 'archive').find_one"),
+])
+def test_readback_guard_preserves_other_conditions_and_timestamp_cas(repo):
+    files = _files(model_files={REPO: repo, SERVICE: _REVISE_SERVICE})
+    assert "condition = {'task_id': task_id, 'updated_at': expected}" in files[REPO]
+    assert "result.matched_count" in files[REPO]
+
+
+@pytest.mark.parametrize("source", ["next_record_timestamp(stored['updated_at'])", "stored['updated_at']"])
+def test_timestamp_guard_allows_prepared_versions_from_the_service(source):
+    service = _REVISE_SERVICE.replace("datetime.now(UTC)", source)
+    files = _files(model_files={REPO: _REVISE_REPO, SERVICE: service})
+    assert "record.get('updated_at') != stamp" in files[REPO]
+
+
+def test_preparing_an_existing_clock_variable_clears_the_raw_value():
+    service = _REVISE_SERVICE.replace(
+        "    return await", "    stamp: datetime = stamp.replace(microsecond=0)\n    return await",
+    )
+    files = _files(model_files={REPO: _REVISE_REPO, SERVICE: service})
+    assert "record.get('updated_at') != stamp" in files[REPO]
+
+
+def test_timestamp_check_reports_only_owned_repositories_during_refinement():
+    from mozaiksai.core.workflow.generator_support.module_revision import (
+        validate_scoped_service_repositories,
+    )
+
+    files = {REPO: _REVISE_REPO, SERVICE: _REVISE_SERVICE}
+    validate_scoped_service_repositories(files, frozenset({SERVICE}))
+    with pytest.raises(ValueError, match="BSON stores milliseconds"):
+        validate_scoped_service_repositories(files, frozenset({REPO}))
+    assert files[REPO] == _REVISE_REPO
+
+
+_HANDLER = """class Actions:
+    async def reserve(self, ctx):
+        from . import service
+        return await service.reserve(ctx)
+"""
+_SERVICE = """async def reserve(ctx):
+    from . import repo
+    if not ctx.user_id:
+        raise ValueError("invalid user")
+    result = await repo.reserve_one(ctx)
+    return result
+"""
+_RAISES = """async def reserve_one(ctx):
+    rows = ctx.persistence.collection('task_management', 'tasks')
+    raise RuntimeError("Cannot reserve")
+"""
+
+
+@pytest.mark.parametrize("repo", [
+    _RAISES,
+    _RAISES.replace('raise RuntimeError("Cannot reserve")',
+                    'if rows is None:\n        raise ValueError()\n    else:\n        raise RuntimeError()'),
+])
+@pytest.mark.parametrize("service", [
+    _SERVICE,
+    _SERVICE.replace("from . import repo", "from .repo import reserve_one as put").replace("repo.reserve_one", "put"),
+])
+def test_required_repo_failure_reports_the_action_owner(repo, service):
+    with pytest.raises(ValueError) as error:
+        _files(model_files={REPO: repo, SERVICE: service, f"{BACKEND}/base_handler.py": _HANDLER,
+                            f"{BACKEND}/handler.py": "from .base_handler import Actions\nclass TaskManagementHandler(Actions): pass\n"})
+    message = str(error.value)
+    assert message.startswith(f"{REPO}:3: reserve_one")
+    assert f"{SERVICE}:5" in message and "always raises" in message
+    assert "conditional" in message and "ctx.persistence.collection" in message
+
+
+@pytest.mark.parametrize(("service", "repo"), [
+    (_SERVICE.replace("raise ValueError(\"invalid user\")", "await repo.reserve_one(ctx)").replace(
+        "result = await repo.reserve_one(ctx)", "result = 1"), _RAISES),
+    (_SERVICE.replace('raise ValueError("invalid user")', "return 1"), _RAISES),
+    (_SERVICE.replace("result = await repo.reserve_one(ctx)", "try:\n        result = await repo.reserve_one(ctx)\n    except RuntimeError:\n        return 1"), _RAISES),
+    (_SERVICE.replace("def reserve(", "def other("), _RAISES),
+    (_SERVICE.replace("from . import repo", "from modules.other.backend import repo"), _RAISES),
+    (_SERVICE.replace("result = await", "repo = another_backend(ctx)\n    result = await"), _RAISES),
+    (_SERVICE, _RAISES.replace("    raise RuntimeError", "    if rows:\n        return rows\n    raise RuntimeError")),
+    (_SERVICE, _RAISES.replace("    raise RuntimeError", "    if rows is None:\n        raise RuntimeError")),
+    (_SERVICE, _RAISES.replace("    raise RuntimeError", "    if not rows:\n        await reject()\n    return rows\n\nasync def reject():\n    raise RuntimeError")),
+])
+def test_required_repo_failure_ignores_conditional_helpers_and_other_actions(service, repo):
+    business = {SERVICE: service, f"{BACKEND}/base_handler.py": _HANDLER}
+    assert prune_repository(REPO, repo, module_id=MODULE, business_sources=business, code_owned=set(), prune_unused=False) == repo
+
+
+@pytest.mark.parametrize("method", ["reserve", "_reject"])
+def test_unused_base_method_is_not_a_required_call(method):
+    business = {
+        SERVICE: _SERVICE,
+        f"{BACKEND}/base_handler.py": _HANDLER.replace("def reserve", f"def {method}"),
+        f"{BACKEND}/handler.py": (
+            "from .base_handler import Actions\nclass Handler(Actions):\n"
+            "    async def reserve(self, ctx):\n        return {'ok': True}\n"
+        ),
+    }
+    assert prune_repository(REPO, _RAISES, module_id=MODULE, business_sources=business, code_owned=set()) == _RAISES
+
+
+def test_required_repo_failure_ignores_non_owned_definitions():
+    business = {SERVICE: _SERVICE, f"{BACKEND}/base_handler.py": _HANDLER}
+    assert prune_repository(REPO, _RAISES, module_id=MODULE, business_sources=business, code_owned={"reserve_one"}) == _RAISES
+    foreign = {name.replace(MODULE, "other"): source for name, source in business.items()}
+    assert prune_repository(REPO, _RAISES, module_id=MODULE, business_sources=foreign, code_owned=set()) == _RAISES
+
+
 def test_custom_repository_functions_business_logic_uses_survive_with_their_helpers():
     repo = (
         "import re\n\nimport json\n\n\n"

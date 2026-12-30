@@ -1217,7 +1217,10 @@ models:
         type: list
         items: WorkflowInputBinding
         default: []
-        description: At most 16 declared exact earlier producer inputs; these bindings are copied unchanged to the runtime registry.
+        description: >
+          At most 16 exact earlier producer inputs. Factory copies each binding to
+          the registry and derives a named consumer view from its producer type.
+          Use a distinct informational context name for each input.
       result_write_plans:
         type: list
         items: WorkflowResultWritePlan
@@ -1492,12 +1495,6 @@ models:
         - none
         description: 'Interaction surface: inline (chat), artifact (panel), none
           (backend).'
-  PackGraphStartupMode:
-    type: literal
-    values:
-    - UserDriven
-    - AgentDriven
-    - BackendOnly
   PackGraphInteractionMode:
     type: literal
     values:
@@ -1520,11 +1517,6 @@ models:
   PackGraphWorkflow:
     type: model
     fields:
-      inputs:
-        type: list
-        items: WorkflowInputBinding
-        default: []
-        description: Exact approved workflows_spec inputs; consumers project these from the router-owned workflow_inputs root.
       id:
         type: str
         description: Workflow id (must match workflow folder name)
@@ -1534,18 +1526,6 @@ models:
         - str
         - 'null'
         description: Human-readable description
-      startup_mode:
-        type: union
-        variants:
-        - PackGraphStartupMode
-        - 'null'
-        description: >
-          How this workflow is started. UserDriven = user session initiates it and
-          it may appear in workflow_sequences and entrypoints. AgentDriven = triggered
-          by an upstream workflow sequence or route, not a direct user action. BackendOnly =
-          triggered exclusively by domain events; MUST NOT appear in workflow_sequences
-          or entrypoints. Read from the workflow bundle's orchestrator.yaml workflow_startup_mode
-          field. Leave null only when startup mode is genuinely ambiguous.
       interaction_mode:
         type: union
         variants:
@@ -1568,7 +1548,8 @@ models:
         description: >
           Controls whether an empty workflow chat starts immediately. Use auto_start
           for user-reachable workflow sessions and sequence handoffs, including
-          UserDriven workflows reached after a transition. Use wait_for_user only
+          UserDriven workflows reached after a transition or launched with
+          selected record fields by a page action. Use wait_for_user only
           for an intentionally blank chat. Use none only for BackendOnly workflows.
       handoff_style:
         type: union
@@ -1834,14 +1815,6 @@ models:
   WorkflowGraph:
     type: model
     fields:
-      pack_name:
-        type: str
-        description: Pack name
-      version:
-        type: literal
-        values:
-        - 3
-        description: Pack graph schema version
       description:
         type: union
         variants:
@@ -1876,7 +1849,7 @@ models:
         description: Pack graph config (v3 workflows + dependencies + optional workflow sequences) for extended_orchestration/extension_registry.json
   PackMetadataOutput:
     type: model
-    description: Output for pack workflow graph metadata
+    description: Routing and launch choices for the approved workflows. The compiler supplies registry identity, version, startup modes and input bindings.
     fields:
       PackMetadata:
         type: PackMetadata
@@ -2096,31 +2069,13 @@ models:
           do not emit a workflow-local copy of the framework chat status bar.
           Complete Python tool implementations go under tools/<name>.py; unfinished stubs block export.
           UI components go under ui/<WorkflowName>/<Component>.jsx.
-  PackBuildCoordinatorOutput:
-    type: model
-    description: Thin acknowledgment confirming the workflow count before the task batch fires.
-    fields:
-      agent_message:
-        type: str
-        description: One-sentence status message confirming parallel generation is starting (<=140 chars).
-      workflow_count:
-        type: int
-        description: Number of workflow bundles that will be generated in parallel.
-
-  WorkflowBundleMergeRequest:
-    type: model
-    description: Request the deterministic merge of repaired workflows into the complete pack.
-    fields:
-      agent_message:
-        type: str
-        description: Brief request to restore the full pack; the tool determines merge success.
 
 registry:
   InterviewAgent: WorkflowInterviewResult
   PatternAgent: PatternSelectionOutput
   ProjectOverviewAgent: MermaidSequenceDiagramOutput
-  PackBuildCoordinator: PackBuildCoordinatorOutput
-  WorkflowBundleMergeAgent: WorkflowBundleMergeRequest
+  PackBuildCoordinator: null
+  WorkflowBundleCheckAgent: null
   WorkflowBundleBuilderAgent: WorkflowBundleBuilderOutput
   PackMetadataAgent: PackMetadataOutput
   DownloadAgent: DownloadRequestOutput

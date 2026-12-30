@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import yaml
 
 from mozaiksai.core.runtime.app.entitlements import ProductPlanSelection
 from mozaiksai.core.runtime.app.subscriptions_loader import SubscriptionsConfig
@@ -275,3 +276,38 @@ async def test_legacy_profile_token_fallback_is_private(monkeypatch, tmp_path):
     result = await platform.get_profile_tabs(principal=principal)
     assert result["tabs"][0]["data"]["wallets"][0]["balance"] == 42
     assert summary.await_args.kwargs["user_id"] == "wallet-user"
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("endpoint", ["tabs", "pages"])
+async def test_retired_token_tab_never_hydrates_for_another_viewer(monkeypatch, tmp_path, version, endpoint):
+    from mozaiksai.core.auth.dependencies import UserPrincipal
+    from mozaiksai.core.runtime.composition.module_executor import ModuleResult
+    from mozaiksai.hosts import platform
+
+    (tmp_path / "app.json").write_text('{"appName": "Test"}', encoding="utf-8")
+    contracts = tmp_path / "modules" / "billing_portal" / "contracts"
+    contracts.mkdir(parents=True)
+    tabs = [
+        {"id": "tokens", "label": "Tokens", "component": "TokenStatusTab", "action": "get_token_status"},
+        {"id": "bio", "label": "Bio", "component": "BioTab", "action": "get_bio"},
+    ]
+    manifest = {"schema_version": f"mozaiks.profile.{version}", "tabs": tabs}
+    if version == "v2":
+        manifest["pages"] = [dict(tab, route=tab["id"]) for tab in tabs]
+    (contracts / "profile.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    monkeypatch.setenv("PLATFORM_PATH", str(tmp_path))
+    execute = AsyncMock(return_value=ModuleResult(success=True, data={"ok": True}))
+    registry = SimpleNamespace(module_executor=SimpleNamespace(execute=execute))
+    monkeypatch.setattr(platform, "executor_registry", registry)
+    principal = UserPrincipal(
+        user_id="viewer", email=None, name=None, app_id="example-app", roles=[], scopes=[], raw_claims={},
+    )
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(executor_registry=registry)))
+    if endpoint == "tabs":
+        result = await platform.get_profile_tabs(user_id="another-user", principal=principal)
+    else:
+        result = await platform.get_profile_pages(request=request, user_id="another-user", principal=principal)
+    assert [call.args[0].action for call in execute.await_args_list] == ["get_bio"]
+    assert all(item.get("component") != "TokenStatusTab" for item in result[endpoint])
+    assert any(item["id"] == "bio" for item in result[endpoint])

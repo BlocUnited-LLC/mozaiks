@@ -256,6 +256,7 @@ class MozaiksPayClient:
         self,
         *,
         plan_id: str,
+        revision: int | None = None,
         success_url: str,
         cancel_url: str,
         customer_email: str | None = None,
@@ -271,6 +272,7 @@ class MozaiksPayClient:
             raise MozaiksPayConfigurationError("MozaiksPay provider API base is required.")
         payload = {
             "plan_id": plan_id,
+            **({"revision": revision} if revision is not None else {}),
             "success_url": success_url,
             "cancel_url": cancel_url,
             "customer_email": _clean(customer_email),
@@ -282,6 +284,7 @@ class MozaiksPayClient:
             json=payload,
             settings=settings,
             provider_auth=True,
+            retries=0,
         )
 
     async def create_token_top_up_session(
@@ -322,7 +325,57 @@ class MozaiksPayClient:
             provider_auth=True,
         )
 
+    async def subscription_review(
+        self, *, user_id: str, tenant_id: str | None, workspace_id: str | None,
+        review_id: str | None, decision: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        settings = await self._settings()
+        self._require_provider_credentials(settings)
+        if not settings.api_base or not settings.api_base.startswith("https://"):
+            raise MozaiksPayConfigurationError("Subscription review requires an HTTPS provider.")
+        payload: dict[str, Any] = _scope_params(user_id=user_id, tenant_id=tenant_id, workspace_id=workspace_id)
+        endpoint = "review"
+        if review_id:
+            payload["review_id"] = review_id
+        if decision is not None:
+            endpoint = "decision"
+            payload.update(action=decision["action"], version=decision["version"])
+            if decision["action"] == "switch":
+                payload["plan_id"] = decision["plan_id"]
+        from mozaiksai.core.billing.subscriber_authority import deployment_subscriber_proof
+
+        try:
+            proof = deployment_subscriber_proof(app_id=self._app_id or "", operation=endpoint, payload=payload)
+        except ValueError:
+            raise MozaiksPayConfigurationError("Subscription review requires a managed deployment.") from None
+        return await self._request(
+            "POST", f"{settings.api_base.rstrip('/')}{_PROVIDER_API_PREFIX}/subscription/{endpoint}",
+            json=payload, settings=settings, provider_auth=True, retries=0 if decision else _MAX_RETRIES,
+            subscriber_proof=proof,
+        )
+
+    async def subscription_catalog(self) -> dict[str, Any] | None:
+        """An absent connector uses local terms. Never downgrade on an error."""
+        settings = await self._resolve_settings()
+        if not any((settings.api_base, settings.api_key, settings.client_id, settings.client_secret)):
+            return None
+        self._require_provider_credentials(settings)
+        if not settings.api_base or not settings.api_base.startswith("https://"):
+            raise MozaiksPayConfigurationError("The managed catalog requires an HTTPS provider.")
+        return await self._request(
+            "POST", f"{settings.api_base.rstrip('/')}{_PROVIDER_API_PREFIX}/subscription/catalog",
+            json={}, settings=settings, provider_auth=True,
+        )
+
     async def _settings(self) -> MozaiksPayConnectorSettings:
+        settings = await self._resolve_settings()
+        if not settings.api_base:
+            raise MozaiksPayConfigurationError(
+                "MozaiksPay is not configured. Add the mozaikspay connector or set MOZAIKSPAY_API_BASE."
+            )
+        return settings
+
+    async def _resolve_settings(self) -> MozaiksPayConnectorSettings:
         if self._settings_cache is not None:
             return self._settings_cache
 
@@ -338,10 +391,6 @@ class MozaiksPayClient:
             runtime_base=self._runtime_base or selected.runtime_base,
             source="explicit" if self._api_base or self._api_key or self._client_id or self._client_secret else selected.source,
         )
-        if not settings.api_base:
-            raise MozaiksPayConfigurationError(
-                "MozaiksPay is not configured. Add the mozaikspay connector or set MOZAIKSPAY_API_BASE."
-            )
         self._settings_cache = settings
         return settings
 
@@ -364,12 +413,16 @@ class MozaiksPayClient:
         params: dict[str, str] | None = None,
         settings: MozaiksPayConnectorSettings,
         provider_auth: bool,
+        retries: int = _MAX_RETRIES,
+        subscriber_proof: str | None = None,
     ) -> dict[str, Any]:
         headers: dict[str, str] = {
             "Content-Type": "application/json",
             "X-MozaiksPay-Contract-Version": _CONTRACT_VERSION,
         }
         provider_credential = settings.api_key or settings.client_secret
+        if subscriber_proof:
+            headers["X-Mozaiks-Subscriber-Proof"] = subscriber_proof
         if provider_auth and provider_credential:
             if not settings.api_key and settings.client_id:
                 headers["X-MozaiksPay-Client-Id"] = settings.client_id
@@ -379,7 +432,7 @@ class MozaiksPayClient:
 
         response: httpx.Response | None = None
         last_error: Exception | None = None
-        for attempt in range(_MAX_RETRIES + 1):
+        for attempt in range(retries + 1):
             try:
                 async with httpx.AsyncClient(timeout=self._timeout) as client:
                     response = await client.request(method, url, json=json, params=params, headers=headers)
@@ -387,7 +440,7 @@ class MozaiksPayClient:
                     break
             except (httpx.TimeoutException, httpx.RequestError) as exc:
                 last_error = exc
-                if attempt >= _MAX_RETRIES:
+                if attempt >= retries:
                     detail = "Request timed out" if isinstance(exc, httpx.TimeoutException) else "Network error"
                     raise MozaiksPayHTTPError(0, f"{detail}: {exc}") from exc
                 continue

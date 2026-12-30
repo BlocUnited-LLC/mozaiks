@@ -24,6 +24,7 @@ from .app_data import (
     known_data_aliases,
     load_app_data_contract,
 )
+from .collection_writes import next_record_timestamp
 from .errors import is_unique_constraint_violation
 from .indexes import (
     DatabaseIndexApplyError,
@@ -101,6 +102,7 @@ __all__ = [
     "load_data_contract",
     "load_data_migrations",
     "migration_hash",
+    "next_record_timestamp",
     "run_data_index_application",
     "run_app_data_transaction",
     "get_database_startup_policy",

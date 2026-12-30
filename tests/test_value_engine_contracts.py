@@ -30,7 +30,8 @@ def test_value_engine_interview_agent_infers_recognizable_concept_shorthand() ->
     assert 'Do NOT ask "what niche or user group?"' in agents_text
     assert "For recognizable shorthand, you MUST include concrete pain points and app directions" in agents_text
     assert "Present one flexible working direction plus 1-2 lighter suggestion angles" in agents_text
-    assert "infer the likely niche" in orchestrator["initial_message"]
+    assert "initial_message" not in orchestrator
+    assert orchestrator["initial_agent"] == "ValueOpeningAgent"
 
 
 def test_value_engine_interview_agent_keeps_domain_signal_instead_of_generic_fallback() -> None:
@@ -88,6 +89,11 @@ def test_value_engine_affirmation_does_not_authorise_an_invented_direction() -> 
     assert "Return outcome: ready only if a concrete app direction actually exists" in agents_text
     assert "an affirmation is not an answer" in agents_text
     assert "Agreement is never permission to pick the product for them." in agents_text
+    interview = next(agent for agent in yaml.safe_load(agents_text)["agents"] if agent["name"] == "ValueInterviewAgent")
+    rules = next(section["content"] for section in interview["prompt_sections"] if section["id"] == "hard_rules")
+    assert "owner's brief or saved_idea" in rules
+    assert "affirmation or delegation still needs_input" in rules
+    assert "return outcome: ready" not in rules
 
 
 def test_value_engine_interview_agent_must_recommend_when_user_delegates_choice() -> None:

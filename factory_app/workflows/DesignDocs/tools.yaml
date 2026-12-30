@@ -26,10 +26,10 @@ tools:
     context_key: design_docs_save_outcome
     attempts_key: design_docs_save_attempts
     result_field: outcome
-    values: [saved, revise, review_changes, blocked]
+    values: [saved, revise, reselect, review_changes, blocked]
     error_value: blocked
     max_attempts: 3
-    retry_on: [revise, review_changes]
+    retry_on: [revise, reselect, review_changes]
     retry_without_attempt: [review_changes]
   ui:
     component: ApprovalCard

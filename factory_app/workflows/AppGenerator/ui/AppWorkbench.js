@@ -53,7 +53,24 @@ const AppWorkbench = ({
   const [refinementResult, setRefinementResult] = useState(null);
   const [pendingHarness, setPendingHarness] = useState(null);
   const [refinementError, setRefinementError] = useState(null);
-  const [artifactReview, setArtifactReview] = useState(payload?.review || null);
+  const buildRegistryId = payload?.build_registry_id;
+  const baselineVersionId = payload?.artifact_version_id || payload?.artifactVersionId || null;
+  const selectionIdentity = JSON.stringify([buildRegistryId, baselineVersionId]);
+  const selectionRef = useRef(null);
+  if (selectionRef.current?.identity !== selectionIdentity) {
+    selectionRef.current = { identity: selectionIdentity, versionId: baselineVersionId };
+  }
+
+  // The preview may stay on the baseline while a saved draft is under review.
+  // Bind each read (including a reload) to this selection, even on an A → B → A switch.
+  const [draftRequest, setDraftRequest] = useState(null);
+  const reviewRequest = draftRequest?.selection === selectionRef.current ? draftRequest : selectionRef.current;
+  const reviewArtifactVersionId = reviewRequest.versionId;
+  const requestReview = versionId => setDraftRequest({ selection: selectionRef.current, versionId });
+  const [reviewResponse, setReviewResponse] = useState(null);
+  const currentResponse = reviewResponse?.request === reviewRequest ? reviewResponse : null;
+  const artifactReview = currentResponse?.review;
+  const reviewLoadError = currentResponse?.error;
   const [artifactReviewBusy, setArtifactReviewBusy] = useState(false);
   const [artifactReviewError, setArtifactReviewError] = useState(null);
   const [artifactReviewNotice, setArtifactReviewNotice] = useState(null);
@@ -64,12 +81,7 @@ const AppWorkbench = ({
   const artifactValidationFallbacks = Array.isArray(artifactValidationResult?.fallback_checks)
     ? artifactValidationResult.fallback_checks
     : [];
-  const [activeArtifactVersionId, setActiveArtifactVersionId] = useState(
-    payload?.artifact_version_id || payload?.artifactVersionId || null
-  );
-  const [reviewArtifactVersionId, setReviewArtifactVersionId] = useState(
-    payload?.artifact_version_id || payload?.artifactVersionId || null
-  );
+  const [activeArtifactVersionId, setActiveArtifactVersionId] = useState(baselineVersionId);
   const artifactReviewRef = useRef(null);
   const reviewNotes = Array.isArray(artifactReview?.risk_notes)
     ? artifactReview.risk_notes.filter(note => note && note !== artifactReview.validation_blocker)
@@ -106,15 +118,11 @@ const AppWorkbench = ({
 
   // Preview ownership follows the persisted artifact version and build target.
   const artifactVersionId = activeArtifactVersionId;
-  const buildRegistryId = payload?.build_registry_id;
   const artifactQuery = `?build_registry_id=${encodeURIComponent(buildRegistryId || '')}`;
   const reviewIdentity = `${buildRegistryId || ''}/${reviewArtifactVersionId || ''}`;
   const { startWorkflow, starting: refinementStarting, error: workflowStartError, modelPicker, needsModel } = useStudioWorkflowStart(reviewIdentity);
   const reviewIdentityRef = useRef(reviewIdentity);
   reviewIdentityRef.current = reviewIdentity;
-  const selectionIdentity = JSON.stringify([buildRegistryId, payload?.artifact_version_id || payload?.artifactVersionId]);
-  const selectionRef = useRef({ identity: selectionIdentity });
-  if (selectionRef.current.identity !== selectionIdentity) selectionRef.current = { identity: selectionIdentity };
   const refinementSelectionRef = useRef(null);
   const currentWorkflowError = refinementSelectionRef.current === selectionRef.current ? workflowStartError : null;
   const anotherVersionIsRefining = refinementStarting && refinementSelectionRef.current !== selectionRef.current;
@@ -154,18 +162,11 @@ const AppWorkbench = ({
   } = useSandbox(artifactVersionId, buildRegistryId);
 
   useEffect(() => {
-    setActiveArtifactVersionId(payload?.artifact_version_id || payload?.artifactVersionId || null);
-    setReviewArtifactVersionId(payload?.artifact_version_id || payload?.artifactVersionId || null);
+    setActiveArtifactVersionId(baselineVersionId);
     setRefinementResult(null);
     setPendingHarness(null);
     setRefinementError(null);
-  }, [payload?.artifact_version_id, payload?.artifactVersionId]);
-
-  useEffect(() => {
-    if (reviewArtifactVersionId === (payload?.artifact_version_id || payload?.artifactVersionId || null)) {
-      setArtifactReview(payload?.review || null);
-    }
-  }, [payload?.review, payload?.artifact_version_id, payload?.artifactVersionId, reviewArtifactVersionId]);
+  }, [baselineVersionId, buildRegistryId]);
 
   const headerText = useMemo(() => payload?.title || 'App Workbench', [payload]);
 
@@ -204,29 +205,27 @@ const AppWorkbench = ({
   useEffect(() => {
     let cancelled = false;
     setArtifactReviewNotice(null);
+    setArtifactReviewError(null);
+    setReviewResponse(null);
+    if (!reviewArtifactVersionId || !buildRegistryId) {
+      setArtifactReviewBusy(false);
+      return;
+    }
     async function loadReview() {
-      if (!reviewArtifactVersionId || !buildRegistryId) {
-        if (!cancelled) {
-          setArtifactReview(null);
-          setArtifactReviewError(null);
-        }
-        return;
-      }
       setArtifactReviewBusy(true);
-      setArtifactReviewError(null);
-      setArtifactReview(null);
       try {
         const response = await studioFetch(`/api/studio/build/artifacts/${encodeURIComponent(reviewArtifactVersionId)}/review${artifactQuery}`);
         const body = await response.json().catch(() => ({ detail: response.statusText }));
         if (!response.ok) {
           throw new Error(body.detail || 'Artifact review could not be loaded.');
         }
-        if (!cancelled) {
-          setArtifactReview(body.review || null);
+        if (body?.review?.artifact_version_id !== reviewArtifactVersionId) {
+          throw new Error('The requested artifact review was not returned.');
         }
+        if (!cancelled) setReviewResponse({ request: reviewRequest, review: body.review });
       } catch (error) {
         if (!cancelled) {
-          setArtifactReviewError(error instanceof Error ? error.message : 'Artifact review could not be loaded.');
+          setReviewResponse({ request: reviewRequest, error: error instanceof Error ? error.message : 'Artifact review could not be loaded.' });
         }
       } finally {
         if (!cancelled) {
@@ -236,7 +235,7 @@ const AppWorkbench = ({
     }
     loadReview();
     return () => { cancelled = true; };
-  }, [reviewArtifactVersionId, artifactQuery, buildRegistryId]);
+  }, [reviewRequest, reviewArtifactVersionId, artifactQuery, buildRegistryId]);
 
   const buildRefinementTriggerPayload = (isThemeRefinement = false) => {
     const triggerPayload = {
@@ -291,7 +290,7 @@ const AppWorkbench = ({
     if (result) {
       setPendingHarness(null);
       const nextVersionId = result?.metadata?.build_record_id;
-      if (nextVersionId) setReviewArtifactVersionId(nextVersionId);
+      if (nextVersionId && nextVersionId !== reviewArtifactVersionId) requestReview(nextVersionId);
       if (result?.status === 'validated' && nextVersionId) {
         const appliedFiles = result.applied_files || {};
         if (typeof appliedFiles === 'object' && Object.keys(appliedFiles).length > 0) {
@@ -372,7 +371,7 @@ const AppWorkbench = ({
         setRefinementError('No saved draft is available to review.');
         return;
       }
-      setReviewArtifactVersionId(savedDraftId);
+      if (savedDraftId !== reviewArtifactVersionId) requestReview(savedDraftId);
       artifactReviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       artifactReviewRef.current?.focus({ preventScroll: true });
       return;
@@ -432,7 +431,7 @@ const AppWorkbench = ({
       const confirmation = { accept: 'accepted', reject: 'rejected', promote: 'promoted' }[action];
       if (action !== 'revalidate' && body[confirmation] !== true) throw new Error(`Artifact ${action} was not confirmed. Refresh the review before retrying.`);
       if (isCurrent()) {
-        setArtifactReview(body.review || null);
+        setReviewResponse({ request: reviewRequest, review: body.review });
         setArtifactReviewNotice(action === 'revalidate'
           ? body.validation_status === 'passed' ? 'Draft validation passed.' : 'Draft validation did not pass. Review the checks below.'
           : action === 'promote'
@@ -631,10 +630,22 @@ const AppWorkbench = ({
         <section ref={artifactReviewRef} tabIndex={-1} aria-label="Artifact review">
         {artifactReviewBusy && <p role="status" className="text-xs text-[var(--color-text-muted)]">Loading artifact review…</p>}
         {artifactReviewNotice && <p role="status" className="mb-3 text-sm text-emerald-200">{artifactReviewNotice}</p>}
-        {artifactReviewError && (
+        {(reviewLoadError || artifactReviewError) && (
           <div role="alert" className="mt-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
-            {artifactReviewError}
+            {reviewLoadError || artifactReviewError}
           </div>
+        )}
+        {reviewLoadError && (
+          <button
+            type="button"
+            className={toolbarBtn(true)}
+            onClick={() => {
+              artifactReviewRef.current?.focus({ preventScroll: true });
+              requestReview(reviewArtifactVersionId);
+            }}
+          >
+            Reload review
+          </button>
         )}
         {artifactReview && (
           <div className="rounded-2xl border border-white/10 bg-black/20 p-4">

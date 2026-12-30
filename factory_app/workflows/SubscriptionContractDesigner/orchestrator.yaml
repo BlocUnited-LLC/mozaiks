@@ -1,6 +1,7 @@
 schema_version: mozaiks.orchestrator.v1
 workflow_name: SubscriptionContractDesigner
 max_turns: 6
+failure_message_key: subscription_contract_failure_feedback
 human_in_the_loop: true
 workflow_startup_mode: AgentDriven
 orchestration_pattern: ag2_network
@@ -8,3 +9,8 @@ initial_message: >-
   ContractDesignerAgent: read the app concept, design docs, and monetization
   context. Emit one SubscriptionContractOutput.
 initial_agent: ContractDesignerAgent
+entry_outcome:
+  file: save_subscription_contract.py
+  function: subscription_entry_outcome
+  context_key: subscription_contract_entry_outcome
+  terminal_values: [not_monetized]

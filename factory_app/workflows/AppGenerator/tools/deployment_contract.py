@@ -1198,6 +1198,10 @@ def _auth_runtime_env(spec: dict[str, Any]) -> dict[str, str]:
     return {str(key): str(value) for key, value in runtime_env.items()}
 
 
+_DOCKERFILE_REQUIREMENTS_COPY = "COPY requirements.txt ./"
+_DOCKERFILE_VENDOR_COPY = "COPY vendor/ ./vendor/"
+
+
 def _render_dockerfile(spec: dict[str, Any]) -> str:
     runtime = spec.get("runtime") if isinstance(spec.get("runtime"), dict) else {}
     port = int(runtime.get("container_port") or DEFAULT_RUNTIME_PORT)  # type: ignore[union-attr]
@@ -1208,7 +1212,7 @@ def _render_dockerfile(spec: dict[str, Any]) -> str:
         [
             "FROM python:3.13-slim",
             "WORKDIR /app",
-            "COPY requirements.txt ./",
+            _DOCKERFILE_REQUIREMENTS_COPY,
             "RUN pip install --no-cache-dir -r requirements.txt",
             # Serve as an unprivileged user that owns the app directory: the host
             # writes its .env, agent guidance and logs there on start. The log
@@ -1235,6 +1239,20 @@ def _render_dockerfile(spec: dict[str, Any]) -> str:
             "",
         ]
     )
+
+
+def vendored_runtime_dockerfile(text: str) -> str:
+    """Return the rendered Dockerfile that also copies a vendored runtime wheel.
+
+    requirements.txt installs ``./vendor/<wheel>`` before the bundle is copied,
+    so the wheel directory must reach the image first. Only the canonical
+    rendered shape is accepted: one requirements copy line, no vendor copy yet.
+    """
+    lines = text.split("\n")
+    if lines.count(_DOCKERFILE_REQUIREMENTS_COPY) != 1 or _DOCKERFILE_VENDOR_COPY in lines:
+        raise ValueError("The Dockerfile is not the canonical rendered shape; add the vendored runtime by hand")
+    index = lines.index(_DOCKERFILE_REQUIREMENTS_COPY)
+    return "\n".join([*lines[: index + 1], _DOCKERFILE_VENDOR_COPY, *lines[index + 1:]])
 
 
 # The Dockerfile copies the whole bundle (COPY . .). A developer's real .env must
@@ -1955,6 +1973,7 @@ __all__ = [
     "validate_generated_deployment_bundle",
     "validate_deployment_secrets",
     "validate_readiness_requirements",
+    "vendored_runtime_dockerfile",
 ]
 
 

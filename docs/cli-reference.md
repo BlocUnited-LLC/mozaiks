@@ -56,6 +56,8 @@ repository's own Studio bundle under `factory_app/app` instead.
 | `python -m mozaiks add <feature>` | Enable one feature in `app/app.json` |
 | `python -m mozaiks add --preset <preset>` | Switch `app/app.json` to a preset |
 | `python -m mozaiks gen {workflow,app} --prompt "..."` | Generate from a one-shot prompt |
+| `python -m mozaiks export <bundle> --output <dir>` | Copy a generated app after checking its pinned Mozaiks commit is on the main branch on GitHub |
+| `python -m mozaiks export <bundle> --output <dir> --vendor-runtime` | Ship the app with its Mozaiks runtime built into a wheel |
 | `python -m mozaiks migrations status` | Report generated-app migration health |
 | `python -m mozaiks context index --app-id <id>` | Index a local workspace for App Intelligence |
 | `python -m mozaiks sync-agent-guidance --dir <path>` | Check or repair coding-agent guidance files |
@@ -87,10 +89,12 @@ mozaiks quickstart [-h] [--dir DIRECTORY] [--preset {engine,chat,integrated,full
 | `--no-browser` | Start the services without opening a browser |
 
 The provider and model are shown by [`studio`](#studio), but builds do not
-read those workspace display values. Runtime builds use `LLM_PRIMARY_API_TYPE`
-and `LLM_PRIMARY_MODEL` with the selected provider's credential. Without an
-explicit provider, Google and `gemini-3.8-flash` are the defaults.
-Generated workspaces install `mozaiks[gemini]` and include the matching `.env.example`.
+read those workspace display values. App builds started in Studio use the
+chosen [Studio model](model-configuration.md#studio-models) (Gemini 3.8 Flash by
+default, or OpenAI) and that provider's key. `LLM_PRIMARY_API_TYPE` and
+`LLM_PRIMARY_MODEL` (Google and `gemini-3.8-flash` by default) select the model
+for the Ask assistant and other workflow chats. Generated workspaces include a
+matching `.env.example`.
 Set `GEMINI_API_KEY` to a Free Tier project key for supported calls. Check the
 project's model quota before a full build. Use a paid project only if you accept
 its charges. See [model configuration](model-configuration.md) for measured build
@@ -222,8 +226,9 @@ mozaiks onboard [-h] [--dir DIRECTORY] [--preset {engine,chat,integrated,full}]
 New workspaces default to `google` / `gemini-3.8-flash`. Existing provider/model
 selections are retained unless overridden; selecting another provider without
 `--model` uses that provider's default model. These values describe the workspace;
-the [runtime environment and refinement profiles](model-configuration.md) select
-the models used for actual requests.
+the [Studio models](model-configuration.md#studio-models), the runtime
+environment and the refinement profiles select the models used for actual
+requests.
 
 === "Windows"
 
@@ -309,11 +314,12 @@ virtual environment with `source .venv/bin/activate`, copy the env file with
 `cp .env.example .env`, and open Studio with
 `python -m mozaiks studio --dir . --open`.
 
-The generated `requirements.txt` pins `mozaiks==0.2.0`; install it normally
-with `python -m pip install -r requirements.txt`. When developing against a
-Mozaiks checkout, install that checkout into the workspace environment first
-with `python -m pip install -e <path-to-mozaiks>`; pip then treats the pin as
-already satisfied.
+The generated `requirements.txt` pins `mozaiks[gemini]` to the version that
+created it, currently `0.2.0`, which on PyPI is the older public release. To run
+the current Studio, install your Mozaiks checkout into the workspace
+environment first with `python -m pip install -e <path-to-mozaiks>`; pip then
+treats the pin as already satisfied when you run
+`python -m pip install -r requirements.txt`.
 
 The `full` preset includes the admin portal, so `init` also asks for an admin
 email (press Enter to skip). `init` refuses, with exit code `1`, to write into
@@ -471,7 +477,7 @@ the change.
 ### `gen`
 
 Generate from a single prompt in the terminal. `gen` is a developer convenience;
-reviewing, comparing, accepting and promoting generated output happens in Studio.
+reviewing, comparing, accepting and activating generated output happens in Studio.
 
 ```text
 mozaiks gen [-h] [--prompt PROMPT] [--output OUTPUT]
@@ -529,6 +535,75 @@ spends tokens, and writes no files, so use it only for a run you will continue
 somewhere else. A run that does complete prints `Generation complete!` and
 lists the files it wrote; one that fails, pauses for input, or writes nothing
 reports an error.
+
+## Export Command
+
+### `export`
+
+Export a generated app with the exact Mozaiks runtime that built it and that
+its checks ran on. A Studio build pins that commit in the app's `requirements.txt`
+(`mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/<commit>.zip`)
+and records it under `runtime` in `provenance.yaml`. The command never pushes
+or publishes anything.
+
+```text
+mozaiks export [-h] --output OUTPUT [--vendor-runtime] bundle_dir
+```
+
+| Argument | Effect |
+| --- | --- |
+| `bundle_dir` | The app root: the folder holding `app.json`, `provenance.yaml` and `requirements.txt` |
+| `--output OUTPUT` | A new or empty directory for the exported app |
+| `--vendor-runtime` | Build the recorded commit into a wheel and ship it in the app instead of downloading it from GitHub |
+
+Studio saves each build under
+`generated/apps/<app_id>/<build_id>/app/` (or under
+`MOZAIKS_GENERATED_ARTIFACTS_PATH` when set). A ZIP downloaded from Studio's
+Launch page holds the same files in one top-level folder.
+
+Without `--vendor-runtime`, the command checks that the pinned commit is on
+the `main` branch of the Mozaiks repository on GitHub, then copies the app's
+files unchanged. It leaves out what running or developing the app adds beside
+it, never part of a build: `.env` files (a `.env.example` is kept), virtual
+environments, `node_modules`, `.git` and caches, and what a served app stores
+in the folder it runs from, which can hold other people's files: `logs/`,
+chat uploads (`uploads/`), generated media (`generated_media/`) and stored
+artifact bundles (`generated_artifacts/`) at the top of the app folder, and
+any folder inside the app that `UPLOAD_STORAGE_DIR` or
+`MOZAIKS_MEDIA_STORAGE_DIR` names. It reads those two settings as
+`mozaiks serve` does, from the shell first and then from the app's `.env`,
+and takes a relative value as relative to the app folder; it refuses when one
+names the app folder itself. Only those names are left out: anything else in
+the folder is copied, so review the output before you publish it. It lists
+what it left out on standard error and under `skipped` in its JSON result. It
+refuses, naming the reason, when the app records no runtime (for example a
+build made from uncommitted Mozaiks changes; the build's `requirements.txt`
+then starts with a `# Mozaiks runtime not pinned` comment naming the code),
+when `requirements.txt` installs anything from a link, a local path, a local
+archive or another package index, or names a package that is part of Mozaiks
+itself such as `mozaiksai`, when the commit is not on `main` (a commit only on
+another branch or in a fork is refused even though GitHub serves its archive),
+or when GitHub cannot be reached or answers with an error. It reads the head
+commit of the `main` branch from GitHub and compares the pinned commit with
+it, two anonymous requests to the GitHub API.
+
+With `--vendor-runtime`, run the command from a Mozaiks Git checkout that
+contains the pinned commit. It builds a wheel from that commit (not from your
+working files), adds it as `vendor/mozaiks-*.whl`, points `requirements.txt` at
+it, adds `COPY vendor/ ./vendor/` to the generated `Dockerfile`, and records
+`runtime.source: vendored`. Extras on the runtime line, such as `[azure]`,
+stay on the wheel line. Building the wheel uses the build requirements that
+commit's `pyproject.toml` declares (for example `setuptools>=83.0.0` and
+`wheel`), which must already be installed in the same Python environment; when
+they are missing or too old, the command names them and the `pip install`
+command that installs them. Use it when the commit is not on `main`.
+
+```bash
+python -m mozaiks export generated/apps/my-app/build-1/app --output ../my-app-release
+python -m mozaiks export generated/apps/my-app/build-1/app --output ../my-app-release --vendor-runtime
+```
+
+The command prints the export result as JSON and exits with `1` when it refuses.
 
 ## Diagnostic Commands
 

@@ -29,6 +29,23 @@ The shared workflow screen opens with a conversation on the left and an equally 
 
 The normal `/chat` route provides this screen to Factory, App Zero and generated apps. A page embedding a single workflow can use the public `WorkflowChat` component from `@mozaiks/chat-ui`. When a host explicitly handles artifacts through `onArtifact`, it supplies the destination for those outputs. Workflow tools provide the contents of an artifact through the component registry.
 
+When a running journey sends `chat.context_switched` for a different chat,
+Studio updates the chat and workflow in the current URL, including the workflow
+segment of a direct link. Connection checks use the same URL update so a
+previous path cannot override the confirmed workflow. The new socket replays
+the run on connection. A late route lookup or delayed artifact restore
+for the previous chat cannot resume it over the new step. The previous
+transcript and review stay in their original chat. A same-chat acknowledgement
+keeps the open workspace intact. Explicit navigation to a saved chat still
+uses the normal resume path. A local restore respects an explicit
+`response_available: false` even when a review arrived as a passive surface.
+
+`RecordWorkflowAction` opens an embedded conversation at full width until
+the workflow emits an artifact. With an artifact present, the reader can
+toggle its canvas. A completed report opens at the beginning of the final
+answer unless the reader has already scrolled back. The transcript remains
+keyboard-scrollable and a nonempty draft stays visible.
+
 On desktop, `FluidChatLayout` sets each panel's width to 50%. Below 768px,
 the artifact uses the mobile drawer presentation instead of side-by-side columns.
 

@@ -28,6 +28,7 @@ sections:
     title: Plans and Token Packs
     config:
       api_endpoint: /api/modules/billing_portal/list_plans
+      subscriber_controls: true
       plans_key: plans
       add_ons_key: top_up_products
   - id: manage-billing

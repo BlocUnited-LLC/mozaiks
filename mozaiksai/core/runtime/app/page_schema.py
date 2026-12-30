@@ -23,6 +23,13 @@ from pydantic_core import PydanticCustomError
 
 from mozaiksai.core.runtime.app.asset_manifest import asset_manifest_index, validate_asset_id
 from mozaiksai.core.runtime.app.module_loader import LoadedModule
+from mozaiksai.core.runtime.app.pricing_copy import (
+    FAQ_MAX,
+    STRIP_MAX,
+    PricingCompare,
+    PricingEntryLine,
+    PricingFaqItem,
+)
 from mozaiksai.core.workflow.ui_primitives import get_page_ui_primitive_names
 
 PAGE_SCHEMA_VERSION = "mozaiks.app_page.v1"
@@ -466,6 +473,18 @@ class AppPricingCatalogGroup(PageContractModel):
     plan_ids: list[str] | None = None
     capability_groups: list[str] | None = None
     add_on_ids: list[str] | None = None
+    # Same rule and copy fields as subscriptions.yaml PricingCatalogGroupDef.
+    show_plans: bool | None = None
+    entry_line: PricingEntryLine | None = None
+    strip: list[str] | None = Field(default=None, max_length=STRIP_MAX)
+    faq: list[PricingFaqItem] | None = Field(default=None, max_length=FAQ_MAX)
+    compare: PricingCompare | None = None
+
+    @model_validator(mode="after")
+    def _hidden_plans_list_none(self) -> AppPricingCatalogGroup:
+        if self.show_plans is False and self.plan_ids:
+            raise PageContractRule("a pricing group with show_plans: false must not list plan_ids")
+        return self
 
 
 class AppPricingCatalogAddOn(PageContractModel):
@@ -480,6 +499,7 @@ class AppPricingCatalogAddOn(PageContractModel):
 
 
 class AppPricingCatalogConfig(DataBackedConfig):
+    subscriber_controls: bool | None = None
     title: str | None = None
     subtitle: str | None = None
     plans_key: str | None = None
@@ -496,6 +516,34 @@ class AppPricingCatalogConfig(DataBackedConfig):
     add_ons: list[AppPricingCatalogAddOn] | None = None
     plan_action: AppPageAction | None = None
     add_on_action: AppPageAction | None = None
+    entry_line: PricingEntryLine | None = None
+    strip: list[str] | None = Field(default=None, max_length=STRIP_MAX)
+    faq: list[PricingFaqItem] | None = Field(default=None, max_length=FAQ_MAX)
+    compare: PricingCompare | None = None
+
+    @model_validator(mode="after")
+    def _compare_names_declared_plans(self) -> AppPricingCatalogConfig:
+        # A compare table names only plans this section declares. A catalog read
+        # from an endpoint carries its compare copy on the subscriptions.yaml group,
+        # where the loader checks it against the declared plans.
+        tables = [table for table in (self.compare, *(group.compare for group in self.groups or ())) if table]
+        if not tables:
+            return self
+        declared = {plan.plan_id for plan in self.plans or ()}
+        for table in tables:
+            named = set(table.columns or ()) | {key for row in table.rows for key in row.values}
+            if not declared or not named <= declared:
+                raise PageContractRule(
+                    "a compare table must name only plans declared in this section's plans; "
+                    "put compare copy for endpoint plans on the subscriptions.yaml pricing group"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _subscriber_controls_require_billing_portal(self) -> AppPricingCatalogConfig:
+        if self.subscriber_controls and self.api_endpoint != "/api/modules/billing_portal/list_plans":
+            raise ValueError("Subscriber controls require billing_portal.list_plans")
+        return self
 
 
 class AppPageChildSection(PageContractModel):
@@ -1084,6 +1132,10 @@ def iter_page_module_endpoints(page: AppPageSchema) -> Iterable[tuple[str, str, 
 
 def _walk_api_endpoints(value: Any, location: str = "$") -> Iterable[tuple[str, str]]:
     if isinstance(value, Mapping):
+        config = value.get("config")
+        if value.get("primitive") == "PricingCatalog" and isinstance(config, Mapping) and config.get("subscriber_controls"):
+            for action in ("review_subscription_change", "decide_subscription_change"):
+                yield f"{location}.config.subscriber_controls", f"/api/modules/billing_portal/{action}"
         for key, item in value.items():
             if key in {"payload", "context_variables", "params"}:
                 continue  # Data sent to an action can include literal URL strings.

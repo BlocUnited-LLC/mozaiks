@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import types
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -58,6 +59,39 @@ def test_value_engine_review_component_survives_repeated_reload(factory_manager)
         assert result["status"] == "loaded"
         assert manager.get_ui_tool_record("save_value_manifest") == original
         assert manager.get_ui_tool_record(original["path"]) == original
+
+
+async def test_theme_picker_keeps_both_handlers_and_their_ui_events_after_reload(factory_manager, monkeypatch):
+    from mozaiksai.core.workflow import ui_tools
+
+    manager = factory_manager
+    monkeypatch.setattr(ui_tools, "workflow_manager", manager)
+    emit = AsyncMock(return_value="picker-event")
+    monkeypatch.setattr(ui_tools, "_emit_tool_call_core", emit)
+    monkeypatch.setattr(ui_tools, "_wait_for_tool_call_response_internal", AsyncMock(return_value={"mode": "solid"}))
+    handlers = {
+        "save_captured_theme": "ThemeConfigAssemblerAgent",
+        "review_generated_background": "ThemeBackgroundReviewAgent",
+    }
+    for after_reload in (False, True):
+        if after_reload:
+            assert manager.reload_workflow("ThemeCapture")["status"] == "loaded"
+        for name, owner in handlers.items():
+            record = manager.get_ui_tool_record(name)
+            assert record is not None
+            assert record["fn"] == name
+            assert manager.get_ui_tool_record(f"workflows.ThemeCapture.tools.save_captured_theme:{name}") is record
+            assert manager.detect_ui_tool_call(types.SimpleNamespace(tool_name=name)) == (True, record)
+
+            await ui_tools.use_ui_tool(name, {}, chat_id="picker-test", workflow_name="ThemeCapture")
+            event = emit.await_args.kwargs
+            assert event["tool_id"] == name
+            assert event["agent_name"] == owner
+            assert event["display"] == "artifact"
+            assert event["component_name"] == event["payload"]["component_type"] == "ThemeBackgroundPicker"
+            assert event["payload"]["workflow_primitive"] == "form_card"
+            assert event["payload"]["ui_realization"] == "workflow_wrapper"
+        assert manager.get_ui_tool_record("ThemeBackgroundPicker") is manager.get_ui_tool_record("save_captured_theme")
 
 
 def test_invalid_reload_does_not_retain_ui_metadata(factory_manager, monkeypatch):

@@ -122,6 +122,7 @@ def test_orchestrator_version_changes_only_document_metadata():
     assert parsed == {
         **document,
         "failure_message_key": None,
+        "entry_outcome": None,
         "triggers": [{
             **document["triggers"][0], "endpoint": None, "method": None,
             "description": None, "capability_id": None,

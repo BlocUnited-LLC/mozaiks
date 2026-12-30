@@ -139,6 +139,24 @@ export function usePageData(sections = []) {
     }
   }, [bindableSectionMap]);
 
+  // Published catalog revisions apply to an already-open pricing page.
+  useEffect(() => {
+    const pricing = bindableSections.filter(section =>
+      section.config?.api_endpoint === '/api/modules/billing_portal/list_plans');
+    if (!pricing.length) return;
+    const update = () => {
+      if (!document.hidden) pricing.forEach(section => { void fetchSection(section); });
+    };
+    const timer = setInterval(update, 30000);
+    window.addEventListener('focus', update);
+    window.addEventListener('mozaiks:subscription-updated', update);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', update);
+      window.removeEventListener('mozaiks:subscription-updated', update);
+    };
+  }, [bindableSections, fetchSection]);
+
   // Initial fetch for all bindable sections
   useEffect(() => {
     setSectionData({});

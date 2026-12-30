@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
+import {reactAlias} from './artifactPreviewFixture.js';
 import {chromium, expect} from '@playwright/test';
 import postcss from 'postcss';
 import tailwindcss from '@tailwindcss/postcss';
@@ -17,6 +18,18 @@ const available=value=>({available:true,value});
 const baseline={summary:{app:{name:'First app',description:'A real app description.',lifecycle_state:'building',
   current_build_run:{phase:'genesis',active_workflow_id:'ThemeCapture',updated_at:'2026-11-28T00:00:00Z'}}},
   usage:null,runs:null};
+const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAN0lEQVR4nO3QQREAMAgDQYokNKGpdstUBZ+Ngcvsqb4vFpebcQcIECBAgAABAgQIECBAgACBLzAE8wJrmpI3GgAAAABJRU5ErkJggg==';
+const firstBrand={dashboard_app_id:'first',preview_images:{logo:png,banner:png}};
+const brandingPath='/api/studio/apps/first/branding';
+
+async function expectSummary(surface){
+  for(const label of ['MRR','Active users','Runtime cost','Tokens','Chats']){
+    const metric=surface.getByText(label,{exact:true});
+    await expect(metric).toHaveCount(1);
+    await expect(metric).toBeVisible();
+    await expect(metric.locator('..')).toContainText(label==='MRR'?'$0.00':'Unavailable');
+  }
+}
 
 test('portfolio and overview distinguish unavailable data from zero at phone and desktop widths',async t=>{
   const bundle=await build({
@@ -29,6 +42,8 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       import AppUsage from ${JSON.stringify(path.join(pages,'AppUsagePage.jsx'))};
       window.mozaiksAuth={getAccessToken:()=> 'fixture-token'};
       function Fixture(){const [revision,setRevision]=useState(0);window.replaceFixture=value=>{window.fixture=value;setRevision(x=>x+1)};
+        const [,setReading]=useState(0);window.updateReading=value=>{window.fixture=value;setReading(x=>x+1)};
+        const [session,setSession]=useState(0);window.studioSession=session;window.replaceSession=()=>setSession(x=>x+1);
         return <BrowserRouter><Routes key={revision}><Route path="/apps/:appId/overview" element={<Overview targetAppId={window.fixture.targetAppId} buildRegistryId={window.fixture.buildRegistryId}/>}/>
         <Route path="/revenue" element={<Revenue/>}/><Route path="/integrations" element={<Integrations/>}/>
         <Route path="/apps/:appId/usage" element={<AppUsage/>}/><Route path="/usage" element={<Usage/>}/></Routes></BrowserRouter>}
@@ -39,10 +54,13 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       'react-router-dom':path.join(shell,'node_modules/react-router-dom'),'react-icons':path.join(shell,'node_modules/react-icons'),
       '@mozaiks/chat-ui/ui':path.join(root,'chat-ui/src/ui/index.js'),'@mozaiks/chat-ui/admin':path.join(root,'chat-ui/src/admin')},
     plugins:[{name:'fixture-boundaries',setup(builder){
-      builder.onResolve({filter:/^@mozaiks\/chat-ui\/workspace$|\/(useAppStudioData|useStudioAnalytics|useWorkspaceApps|useWorkspaceStudioData)\.js$/},args=>({path:args.path,namespace:'fixture'}));
+      builder.onResolve({filter:/^@mozaiks\/chat-ui$/},()=>({path:'chat',namespace:'fixture'}));
+      builder.onResolve({filter:/^@mozaiks\/chat-ui\/workspace$|\/(useAppStudioData|useStudioSessionKey|useStudioAnalytics|useWorkspaceApps|useWorkspaceStudioData)\.js$/},args=>({path:args.path,namespace:'fixture'}));
       builder.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:
-        args.path.includes('useAppStudioData')?'export const useAppStudioData=(appId,registryId,options)=>{window.studioReadView=options?.view;window.studioSelection={appId,registryId};return {data:window.fixture.data,loading:false,error:null,dataMode:"live",refresh:()=>{}}};':
-        args.path.includes('useStudioAnalytics')?'export const useAppAnalytics=appId=>{window.analyticsSelection=appId;return {data:window.fixture.analytics}};export const usePortfolioAnalytics=()=>({data:window.fixture.portfolio,loading:false,error:null,dataMode:window.fixture.dataMode||"live"});':
+        args.path==='chat'?'export const useChatUI=()=>({user:{id:"solo-owner"}}); export const WorkflowChat=()=>null;':
+        args.path.includes('useStudioSessionKey')?'export const useStudioSessionKey=()=>String(window.studioSession);':
+        args.path.includes('useAppStudioData')?'export const useAppStudioData=(appId,registryId,options)=>{window.studioReadView=options?.view;window.studioSelection={appId,registryId};return {data:window.fixture.data,loading:false,error:null,dataMode:window.fixture.dataMode||"live",refresh:()=>{window.refreshedApp=appId}}};':
+        args.path.includes('useStudioAnalytics')?'export const useAppAnalytics=appId=>{window.analyticsSelection=appId;return {data:window.fixture.analytics,refresh:()=>{window.refreshedAnalytics=appId}}};export const usePortfolioAnalytics=()=>({data:window.fixture.portfolio,loading:false,error:null,dataMode:window.fixture.dataMode||"live"});':
         args.path.includes('useWorkspaceApps')?'export const useWorkspaceApps=()=>({apps:window.fixture.apps,loading:false,error:null});':
         args.path.includes('useWorkspaceStudioData')?'export const useWorkspaceStudioData=()=>({apps:window.fixture.apps,workspaceRuns:[],workspaceUsage:window.fixture.usage,loading:false,error:null,dataMode:"live"});':
         'export const WorkspaceLayout=({children})=>children;'}));
@@ -51,9 +69,17 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
   const stylesheet=path.join(shell,'styles.css');
   const styles=await postcss([tailwindcss()]).process((await fs.readFile(stylesheet,'utf8'))+'\n@source "'+pages.replaceAll('\\','/')+'";\n@source "'+path.join(root,'chat-ui/src/ui').replaceAll('\\','/')+'";',{from:stylesheet});
   const requests=[];
+  const brandingReads=[];
+  let branding=firstBrand;
   const server=http.createServer((req,res)=>{
     const url=new URL(req.url,'http://localhost');
     if(url.pathname.startsWith('/api/')){
+      if(url.pathname.endsWith('/branding')){
+        brandingReads.push({path:url.pathname,method:req.method,authorization:req.headers.authorization});
+        res.setHeader('Content-Type','application/json');
+        res.end(JSON.stringify(branding));
+        return;
+      }
       requests.push({app:url.searchParams.get('dashboard_app_id'),authorization:req.headers.authorization});
       res.setHeader('Content-Type','application/json');
       if(url.searchParams.get('dashboard_app_id')==='second'){res.statusCode=503;res.end('{}');}
@@ -69,24 +95,161 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
   const origin='http://127.0.0.1:'+server.address().port;
   for(const width of [390,1280]) await t.test(width+'px',async()=>{
     const page=await browser.newPage({viewport:{width,height:844}});page.setDefaultTimeout(5000);
-    const fixture={data:baseline,analytics:{registry,metrics:{mrr:available(0),active_users:{available:false,value:0}}},
+    const fixture={data:{...baseline,registeredApp:{app_id:'first',build_registry_id:'build-first',chat_app_id:'studio'}},analytics:{registry,metrics:{mrr:available(0),active_users:{available:false,value:0}}},
       portfolio:{registry,apps:[{app_id:'factory-first',dashboard_app_id:'first',name:'First app',metrics:{mrr:available(0)}},
         {app_id:'factory-second',dashboard_app_id:'second',name:'Second app',metrics:{mrr:{available:false,value:0}}}]},
       apps:[{app_id:'first',name:'First app'},{app_id:'second',name:'Second app'}],usage:null};
     try{
+      branding=firstBrand;
+      const initialReads=brandingReads.length;
+      const externalImages=[];
+      await page.route('https://example.invalid/**',route=>{
+        externalImages.push(route.request().url());
+        return route.abort();
+      });
       await page.addInitScript(value=>{window.fixture=value},fixture);
       await page.goto(origin+'/apps/first/overview');
+      const header=page.locator('header[data-studio-overview]');
+      const logo=header.locator('[data-studio-logo]');
+      const banner=header.locator('img[data-studio-banner]');
+      await expect(header).toContainText('First app');
+      await expect(header).toContainText('A real app description.');
+      await expect(page.getByRole('link',{name:'Branding',exact:true})).toHaveAttribute('href','/apps/first/branding');
       await expect(page.getByRole('link',{name:'Open Project: Genesis Build · Theme Capture',exact:true})).toHaveAttribute('href','/apps/first/building');
-      await expect(page.getByText('MRR',{exact:true}).locator('..')).toContainText('$0.00');
-      await expect(page.getByText('Runtime cost',{exact:true}).locator('..')).toContainText('Unavailable');
-      await expect(page.getByText('Active users',{exact:true}).locator('..')).toContainText('Unavailable');
+      for(const image of [logo.locator('img'),banner]){
+        await expect(image).toHaveAttribute('src',png);
+        await expect.poll(()=>image.evaluate(element=>element.naturalWidth)).toBe(32);
+      }
+      assert.equal(brandingReads.length,initialReads+1);
+      const composer=page.getByRole('textbox',{name:'Ask about this app'});
+      await expect(composer).toBeEnabled();
+      await expect(header.getByRole('link',{name:/MRR/})).toHaveAttribute('href','/apps/first/revenue');
+      const highlights=header.getByRole('navigation',{name:'App highlights'});
+      await expect(highlights.getByRole('link')).toHaveCount(1);
+      await expect(highlights).toContainText('$0.00');
+      // This fixture omits the workspace header and page padding.
+      const original=page.viewportSize();
+      const laptop={width:1366,height:768};
+      const chromeHeight=96;
+      if(width>=768) await page.setViewportSize(laptop);
+      const question=page.getByRole('group',{name:'Private chat'});
+      const send=page.getByRole('button',{name:'Send message',exact:true});
+      const field=await composer.boundingBox();
+      const panel=await question.boundingBox();
+      assert.ok(panel.height<=260,'The first question must not reserve space for a transcript');
+      for(const control of [field,await send.boundingBox()]){
+        assert.ok(control.y+control.height+chromeHeight<=page.viewportSize().height,'Keep the whole composer above the fold');
+      }
+      await composer.fill('My first question');
+      assert.equal((await composer.boundingBox()).y,field.y,'Typing should not move the input');
+      await composer.fill('');
+      await page.setViewportSize(original);
+      await expect(header.locator('[data-studio-cover]')).toHaveCount(0);
+      const details=header.getByRole('button',{name:/app details/});
+      await expect(details).toHaveCount(0);
+      const longDescription='A real app description. '.repeat(6);
+      await page.evaluate(value=>window.updateReading(value),{...fixture,data:{...fixture.data,
+        summary:{app:{...baseline.summary.app,description:longDescription}}}});
+      await expect(header).toContainText(longDescription.trim());
+      if(width===390){
+        await expect(details).toHaveAttribute('aria-expanded','false');
+        const compactHeight=(await header.boundingBox()).height;
+        await details.press('Enter');
+        await expect(details).toHaveAttribute('aria-expanded','true');
+        assert.ok((await header.boundingBox()).height>compactHeight);
+        await details.press('Space');
+        await expect(details).toHaveAttribute('aria-expanded','false');
+        assert.equal((await header.boundingBox()).height,compactHeight);
+      }else await expect(details).toHaveCount(0);
+      await page.getByRole('button',{name:'What should I test first?'}).click();
+      await expect(composer).toBeFocused();
+      await expect(composer).toHaveValue('What should I test first?');
+      const measured={...fixture,analytics:{registry,metrics:{mrr:available(36),active_users:available(18)}},
+        data:{...fixture.data,usage:{totals:{total_tokens:1280,estimated_cost_usd:1.25}}}};
+      await page.evaluate(value=>window.updateReading(value),measured);
+      await expect(highlights.getByRole('link')).toHaveCount(4);
+      await expect(header.getByRole('link',{name:/Runtime cost/})).toContainText('$1.25');
+      await expect(header.getByRole('link',{name:/Tokens/})).toHaveAttribute('href','/apps/first/usage');
+      await expect(header.getByRole('link',{name:/Active users/})).toHaveAttribute('href','/apps/first/audience');
+      await page.evaluate(value=>window.updateReading(value),{...measured,analytics:{...measured.analytics,app:{app_id:'other'}},
+        data:{...measured.data,usage:{...measured.data.usage,app_id:'other'}}});
+      await expect(highlights).toHaveCount(0);
+      await page.evaluate(value=>window.updateReading(value),fixture);
+      await expect(composer).toHaveValue('What should I test first?');
+      await composer.fill('');
       await expect(page.getByText(/Next step|Readiness board|App intelligence/)).toHaveCount(0);
       await expect(page.getByRole('button',{name:'Add cover'})).toHaveCount(0);
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      if(process.env.STUDIO_PORTFOLIO_EVIDENCE_DIR){
+        await fs.mkdir(process.env.STUDIO_PORTFOLIO_EVIDENCE_DIR,{recursive:true});
+        await page.screenshot({path:path.join(process.env.STUDIO_PORTFOLIO_EVIDENCE_DIR,'overview-'+width+'.png'),fullPage:true});
+      }
+      const metrics=page.getByRole('button',{name:'Metrics',exact:true});
+      await metrics.focus();
+      await page.keyboard.press('Enter');
+      const dialog=page.getByRole('dialog',{name:'Metrics',exact:true});
+      await expect(dialog).toBeVisible();
+      await expectSummary(dialog);
+      for(const name of ['Revenue','Audience','Usage']){
+        await expect(dialog.getByRole('link',{name,exact:true})).toHaveAttribute('href','/apps/first/'+name.toLowerCase());
+      }
+      assert.ok(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth));
+      await dialog.getByRole('button',{name:'Refresh',exact:true}).focus();
+      await page.keyboard.press('Space');
+      await expect.poll(()=>page.evaluate(()=>[window.refreshedApp,window.refreshedAnalytics])).toEqual(['first','first']);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await composer.fill('Private draft');
+      await page.evaluate(()=>window.replaceSession());
+      await expect(composer).toHaveValue('');
+      if(width>=768){
+        await page.setViewportSize(laptop);
+        await composer.fill('What should I test?');
+        await send.click();
+        await expect(composer).toHaveCount(0);
+        const thread=await question.boundingBox();
+        assert.ok(thread.height>panel.height,'Sending should expand the conversation');
+        assert.ok(thread.y+thread.height+chromeHeight<=laptop.height,'Keep the conversation above the fold');
+        await page.setViewportSize(original);
+      }
+
+      // Replace the owner on the same route. Artwork must not survive the session change.
+      const afterPaint=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+      await afterPaint();
+      for(const response of [
+        {dashboard_app_id:'first'},
+        {dashboard_app_id:'first',preview_images:{logo:'https://example.invalid/logo.png',banner:'data:image/svg+xml;base64,PHN2Zy8+'}},
+        {...firstBrand,dashboard_app_id:'second'},
+        {dashboard_app_id:'first',preview_images:{logo:'data:image/png;base64,iVBORw0KGgoA'}},
+      ]){
+        branding=response;
+        const [loaded]=await Promise.all([
+          page.waitForResponse(origin+brandingPath),
+          page.evaluate(()=>window.replaceSession()),
+        ]);
+        await loaded.finished();
+        await afterPaint();
+        await expect(logo).toHaveText('FA');
+        await expect(header.locator('[data-studio-cover]')).toBeVisible();
+        await expect(header.locator('img')).toHaveCount(0);
+      }
+      assert.deepEqual(externalImages,[]);
+      branding=firstBrand;
+      const beforeBridge=brandingReads.length;
       await page.evaluate(value=>window.replaceFixture(value),{...fixture,targetAppId:'factory-target',buildRegistryId:'registry-target'});
       await expect.poll(()=>page.evaluate(()=>window.studioSelection)).toEqual({appId:'factory-target',registryId:'registry-target'});
       assert.equal(await page.evaluate(()=>window.analyticsSelection),'first');
       await expect(page.getByRole('link',{name:'Open Project: Genesis Build · Theme Capture',exact:true})).toHaveAttribute('href','/apps/first/building');
+      await expect(page.getByRole('tab',{name:'Agent Chat'})).toHaveCount(0);
+      await expectSummary(page);
+      await afterPaint();
+      assert.equal(brandingReads.length,beforeBridge);
+      await page.evaluate(value=>window.replaceFixture(value),{...fixture,dataMode:'demo'});
+      await expect(header.getByText('Demo data',{exact:true})).toBeVisible();
+      await expect(logo).toHaveText('FA');
+      await expect(page.getByRole('link',{name:'Branding',exact:true})).toHaveCount(0);
+      await afterPaint();
+      assert.equal(brandingReads.length,beforeBridge);
       const noPhase={...fixture,data:{...baseline,summary:{app:{name:'First app',lifecycle_state:'draft'}}}};
       await page.evaluate(value=>window.replaceFixture(value),noPhase);
       await expect(page.getByRole('link',{name:/Open Project:/})).toHaveCount(0);
@@ -138,13 +301,305 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
       await page.goto(origin+'/revenue');
       await page.evaluate(value=>window.replaceFixture(value),{...fixture,dataMode:'demo'});
       await expect(page.getByText('Demo data',{exact:true})).toBeVisible();
-      if(process.env.STUDIO_PORTFOLIO_EVIDENCE_DIR){
-        await fs.mkdir(process.env.STUDIO_PORTFOLIO_EVIDENCE_DIR,{recursive:true});
-        await page.goto(origin+'/apps/first/overview');
-        await page.screenshot({path:path.join(process.env.STUDIO_PORTFOLIO_EVIDENCE_DIR,'overview-'+width+'.png'),fullPage:true});
-      }
     }finally{await page.close()}
   });
   assert.ok(requests.length>=4);
   assert.ok(requests.every(req=>['first','second'].includes(req.app)&&req.authorization==='Bearer fixture-token'));
+  for(const read of brandingReads) assert.deepEqual(read,{path:brandingPath,method:'GET',authorization:'Bearer fixture-token'});
 });
+
+test('private Overview keeps chat scoped across Docs, history, and project changes', async t => {
+  const overview = path.join(pages, 'PrivateAppOverview.jsx')
+  const bundle = await build({
+    stdin: { loader: 'jsx', resolveDir: shell, contents: [
+      "import { useState } from 'react'",
+      "import { createRoot } from 'react-dom/client'",
+      "import { BrowserRouter } from 'react-router-dom'",
+      'import { PrivateAppOverview, StudioPrivateOverview } from ' + JSON.stringify(overview),
+      'window.mozaiksAuth = { getAccessToken: () => "fixture-owner" }',
+      'function View() {',
+      '  const [project, setProject] = useState("lesson-ledger")',
+      '  const [state, setState] = useState({ lifecycle: "review" })',
+      '  window.updateOwner = setState',
+      '  window.changeApp = setProject',
+      '  const saved = new URLSearchParams(location.search).get("restore")',
+      '  if (saved) return <PrivateAppOverview actorId="owner" dashboardAppId="lesson-ledger"',
+      '    advisor={{ workflow: "StudioAdvisor", appId: "studio", projectRegistryId: "build" }}',
+      '    mentions={{initialConversationId:saved === "draft" ? null : saved,',
+      '      load: () => { window.lookedUp = true }, send: () => { window.delivered = true },',
+      '      onConversationChange: change => { window.selection = change },',
+      '      messages:[{conversationId:saved === "draft" ? null : saved, id:"saved", role:"agent", agentName:"Oak",',
+      '        content:"Saved response",timestamp:"2026-01-02T10:00:00Z"}]}} />',
+      '  if (project === "embedded") return <PrivateAppOverview actorId="owner" dashboardAppId="my-app" name="My app"',
+      '    showHighlights targetAppId="target" buildRegistryId="build" {...state}',
+      '    advisor={{ workflow: "StudioAdvisor", replyAgent: "AdvisorAgent", appId: "studio", projectRegistryId: "build" }} />',
+      '  if (project === "unlinked") return <PrivateAppOverview actorId="owner" dashboardAppId={project} />',
+      '  if (project === "reply-actions") return <PrivateAppOverview actorId="owner" dashboardAppId={project}',
+      '    advisor={{ workflow: "StudioAdvisor", replyAgent: "AdvisorAgent", appId: "studio", projectRegistryId: "build" }}',
+      '    replyActions={reply => <p data-reply="">{reply}</p>} />',
+      '  return project && <StudioPrivateOverview dashboardAppId={project} name="Lesson Ledger"',
+      '    registeredApp={{app_id: project, build_registry_id: "registry-" + project, chat_app_id: "studio"}} />',
+      '}',
+      'createRoot(document.getElementById("root")).render(<BrowserRouter><View /></BrowserRouter>)',
+    ].join('\n') },
+    bundle: true, write: false, jsx: 'automatic', format: 'esm', loader: { '.js': 'jsx', '.png': 'dataurl' },
+    nodePaths: [path.join(shell, 'node_modules')],
+    alias: { ...reactAlias, '@mozaiks/chat-ui/ui': path.resolve(shell, '../chat-ui/src/ui/index.js') },
+    plugins: [{ name: 'session-boundary', setup(builder) {
+      builder.onResolve({ filter: /^@mozaiks\/chat-ui$/ }, () => ({ path: 'chat', namespace: 'fixture' }))
+      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
+        resolveDir: shell, loader: 'jsx', contents: [
+          'const setPageHasAssistant = active => { window.assistant = active }',
+          'export const useChatUI = () => ({ user: {id: "owner"}, setPageHasAssistant })',
+          'export const WorkflowChat = props => {',
+          '  window.started = props.onSessionChange; window.latest = props.onLatestMessage',
+          '  return <><output>{JSON.stringify(props)}</output><input aria-label="Next question" /></>',
+          '}',
+        ].join('\n'),
+      }))
+    } }],
+  })
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  page.setDefaultTimeout(4000)
+  const errors = [], requests = []
+  let revoked = false
+  let analyticsTarget = 'target'
+  page.on('pageerror', error => errors.push(error.message))
+  await page.route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div><script type="module" src="/app.js"></script>' })
+    if (url.pathname === '/app.js') return route.fulfill({ contentType: 'application/javascript', body: bundle.outputFiles[0].text })
+    requests.push([url.pathname + url.search, request.headers().authorization])
+    if (url.pathname === '/api/studio/analytics/apps/my-app') return route.fulfill({ json: {
+      app: { app_id: analyticsTarget }, registry, metrics: { mrr: available(36), paying_users: available(0) },
+    } })
+    if (url.pathname === '/api/studio/build/history') return route.fulfill({ json: {
+      app_id: 'lesson-ledger', artifact_versions: [
+        { id: 'brief?2', app_id: 'lesson-ledger', build_family: 'concept', version_number: 2 },
+        { id: 'internal', app_id: 'lesson-ledger', build_family: 'source_context_bundle' },
+      ],
+    } })
+    if (url.pathname === '/api/studio/apps/lesson-ledger/advisor/sessions') return route.fulfill({ json: {
+      sessions: revoked ? [] : [
+        { chat_id: 'prior', label: 'How is my app doing?', updated_at: '2026-01-02T10:00:00Z' },
+        { chat_id: 'current', label: 'My current chat', updated_at: '2026-01-03T10:00:00Z' },
+      ],
+    } })
+    return route.abort()
+  })
+  await page.goto('https://studio.test')
+  const composer = page.getByRole('textbox', { name: 'Ask about this app' })
+  const workflow = page.locator('output')
+  const chat = page.getByRole('tab', { name: 'Agent Chat' })
+  await expect(composer).toBeEditable()
+  await page.getByRole('button', { name: 'What’s next?' }).click()
+  await expect(composer).toBeFocused()
+  await expect(composer).toHaveValue('What’s next?')
+  await expect(workflow).toHaveCount(0)
+  assert.equal(await page.evaluate(() => window.assistant), true)
+  assert.deepEqual(requests, [])
+  await chat.press('ArrowRight')
+  await expect(page.getByRole('tab', { name: 'Docs' })).toBeFocused()
+  const docs = page.getByRole('list', { name: 'Recent project documents' })
+  await expect(docs.getByRole('link')).toHaveCount(1)
+  await expect(docs.getByRole('link')).toHaveAttribute('href', '/apps/lesson-ledger/building?document=brief%3F2')
+  await page.keyboard.press('Home')
+  await expect(chat).toBeFocused()
+  await expect(composer).toHaveValue('What’s next?')
+  await composer.press('Enter')
+  const first = JSON.parse(await workflow.innerText())
+  assert.equal(first.appId, 'studio')
+  assert.equal(first.userId, 'owner')
+  assert.equal(first.workflow, 'StudioAdvisor')
+  assert.equal(first.initialMessage, 'What’s next?')
+  assert.equal(first.freshSession, true)
+  assert.deepEqual(first.initialContext, { project_registry_id: 'registry-lesson-ledger' })
+  await page.evaluate(() => window.started('current'))
+  const draft = page.getByRole('textbox', { name: 'Next question' })
+  await draft.fill('Do not lose this follow-up')
+  const history = page.getByRole('button', { name: 'Chat history' })
+  await history.press('Enter')
+  const prior = page.getByRole('button', { name: /How is my app doing/ })
+  await prior.press('Escape')
+  await expect(page.getByRole('dialog', { name: 'Chat history' })).toHaveCount(0)
+  await expect(history).toBeFocused()
+  await history.press('Enter')
+  await page.getByRole('button', { name: 'My current chat' }).press('Enter')
+  await expect(page.getByRole('dialog', { name: 'Chat history' })).toHaveCount(0)
+  await expect(history).toBeFocused()
+  await expect(draft).toHaveValue('Do not lose this follow-up')
+  assert.equal(JSON.parse(await workflow.innerText()).existingChatId, undefined)
+  await history.press('Enter')
+  await expect(prior).toBeVisible()
+  revoked = true
+  await prior.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('Couldn’t load')
+  assert.equal(JSON.parse(await workflow.innerText()).existingChatId, undefined)
+  revoked = false
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await prior.press('Enter')
+  await expect(workflow).toContainText('prior')
+  await expect(page.getByRole('group', { name: 'Private chat' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(draft).toBeFocused()
+  const resumed = JSON.parse(await workflow.innerText())
+  assert.equal(resumed.existingChatId, 'prior')
+  assert.equal(resumed.initialMessage, undefined)
+  assert.equal(resumed.freshSession, false)
+  await page.getByRole('button', { name: 'New chat' }).click()
+  await expect(composer).toBeFocused()
+  await composer.fill('Private draft')
+  await page.evaluate(() => window.changeApp('other-app'))
+  await expect(composer).toHaveValue('')
+  await page.evaluate(() => window.changeApp('reply-actions'))
+  await expect(page.getByRole('button', { name: 'Chat history' })).toHaveCount(0)
+  await composer.fill('What changed?')
+  await composer.press('Enter')
+  await expect(workflow).toContainText('What changed?')
+  const reply = page.locator('[data-reply]')
+  const final = { sender: 'assistant', agentName: 'AdvisorAgent', content: 'Your answer' }
+  for (const invalid of [{ isStreaming: true }, { sender: 'user' }, { agentName: 'ProjectFactsAgent' }, { content: '' }]) {
+    await page.evaluate(message => window.latest(message), final)
+    await expect(reply).toHaveText('Your answer')
+    await page.evaluate(message => window.latest(message), { ...final, ...invalid })
+    await expect(reply).toHaveCount(0)
+  }
+  await page.evaluate(() => window.changeApp('unlinked'))
+  await expect(page.getByText(/Chat will be available/)).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.assistant)).toBe(false)
+  await page.evaluate(() => window.changeApp(null))
+  await expect.poll(() => page.evaluate(() => window.assistant)).toBe(false)
+  assert.deepEqual(requests, [
+    ['/api/studio/build/history?build_registry_id=registry-lesson-ledger&limit=100', 'Bearer fixture-owner'],
+    ...Array.from({ length: 7 }, () => ['/api/studio/apps/lesson-ledger/advisor/sessions', 'Bearer fixture-owner']),
+  ])
+  requests.length = 0
+  const owner = state => page.evaluate(value => window.updateOwner(value), { lifecycle: 'active', ...state })
+  const figures = page.getByRole('navigation', { name: 'App highlights' })
+  await page.evaluate(() => window.changeApp('embedded'))
+  await expect(page.getByRole('button', { name: 'What should I review?' })).toBeVisible()
+  await owner({ checking: true })
+  await expect(chat).toBeHidden()
+  await owner({ buildRegistryId: null })
+  await expect(chat).toBeVisible()
+  await expect(figures).toHaveCount(0)
+  assert.deepEqual(requests, [])
+  await owner({})
+  await expect(figures.getByRole('link')).toHaveCount(2)
+  await expect(figures.getByRole('link', { name: /MRR/ })).toHaveAttribute('href', '/apps/my-app/revenue')
+  await expect(figures.getByRole('link', { name: /Paying users/ })).toContainText('0')
+  await page.getByRole('button', { name: 'How do I welcome users?' }).press('Enter')
+  await expect(composer).toBeFocused()
+  await expect(composer).toHaveValue('How do I welcome users?')
+  await expect(workflow).toHaveCount(0)
+  assert.deepEqual(requests, [['/api/studio/analytics/apps/my-app?period=30d&reference=dashboard', 'Bearer fixture-owner']])
+  await owner({ checking: true })
+  await expect(figures).toHaveCount(0)
+  analyticsTarget = 'different'
+  const checked = page.waitForResponse('**/api/studio/analytics/apps/my-app?*')
+  await owner({})
+  await checked
+  await expect(composer).toHaveValue('How do I welcome users?')
+  await expect(figures).toHaveCount(0)
+
+  await page.evaluate(() => {
+    window.lookups = 0
+    window.addressed = []
+    let connected = false
+    const mentions = {
+      load: async () => {
+        window.lookups++
+        return {
+          options: [{ id: 'one', label: 'Oak', disabled: !connected, disabledReason: connected ? '' : 'Connect Oak first.' }],
+          manage: { label: 'Manage agents', onSelect: () => { connected = true } },
+        }
+      },
+      send: async ({ option, text, conversationId }) => {
+        window.addressed.push([option.id, text, conversationId])
+        if (window.addressed.length === 1) throw new Error('Delivery failed. Try again.')
+        const row = { agentName: option.label, conversationId, timestamp: new Date().toISOString() }
+        window.updateOwner({ lifecycle: 'active', mentions: { ...mentions, messages: [
+          { ...row, id: 'q', role: 'user', content: text },
+          { ...row, id: 'a', role: 'agent', content: '<b>Start small</b>' },
+          { ...row, id: 'other', role: 'agent', content: 'Different conversation', conversationId: 'different' },
+        ] } })
+      },
+    }
+    window.updateOwner({ lifecycle: 'active', mentions })
+  })
+  const trigger = page.getByRole('button', { name: 'Mention an agent' })
+  const list = page.getByRole('listbox', { name: 'Agents you can mention' })
+  await expect(trigger).toBeVisible()
+  assert.equal(await page.evaluate(() => window.lookups), 0)
+  await composer.fill('@oak What now?')
+  await composer.press('Enter')
+  await expect(page.getByText('Connect Oak first.', { exact: true })).toBeVisible()
+  await expect(composer).toHaveValue('@oak What now?')
+  await composer.fill('Private draft')
+  await trigger.click()
+  await expect(list.getByRole('option', { name: /^Oak/ })).toBeDisabled()
+  await composer.press('Enter')
+  await expect(list).toHaveCount(0)
+  await composer.press('Enter')
+  await expect(composer).toHaveValue('Private draft')
+  await expect(workflow).toHaveCount(0)
+  await trigger.click()
+  await list.getByRole('option', { name: 'Manage agents' }).click()
+  assert.deepEqual(await page.evaluate(() => window.addressed), [])
+  await composer.fill('@')
+  await expect(list.getByRole('option', { name: 'Oak', exact: true })).toBeVisible()
+  await composer.press('ArrowDown')
+  await composer.press('ArrowUp')
+  await composer.press('Enter')
+  await expect(composer).toHaveValue('@Oak ')
+  assert.deepEqual(await page.evaluate(() => window.addressed), [])
+  await composer.pressSequentially('What now?')
+  await composer.press('Enter')
+  await expect(page.getByText('Delivery failed. Try again.')).toBeVisible()
+  await expect(composer).toHaveValue('@Oak What now?')
+  await composer.press('Enter')
+  await expect(composer).toHaveValue('')
+  await expect(page.getByText('<b>Start small</b>', { exact: true })).toBeVisible()
+  await expect(page.getByText('Different conversation')).toHaveCount(0)
+  assert.deepEqual(await page.evaluate(() => window.addressed), [['one', 'What now?', null], ['one', 'What now?', null]])
+  await expect(workflow).toHaveCount(0)
+
+  requests.length = 0
+  await page.goto('https://studio.test/?restore=draft')
+  const saved = page.getByText('Saved response', { exact: true })
+  await expect(saved).toHaveCount(1)
+  await page.reload()
+  await expect(saved).toHaveCount(1)
+  await expect(page.getByText('Oak', { exact: true })).toBeVisible()
+  await expect(workflow).toHaveCount(0)
+  assert.deepEqual(await page.evaluate(() => [!!window.lookedUp, !!window.delivered]), [false, false])
+  assert.deepEqual(requests, [])
+
+  await page.goto('https://studio.test/?restore=prior')
+  await expect(workflow).toContainText('"existingChatId":"prior"')
+  await page.reload()
+  await expect(workflow).toContainText('"existingChatId":"prior"')
+  const restored = JSON.parse(await workflow.innerText())
+  assert.equal(restored.initialMessage, undefined)
+  assert.equal(restored.freshSession, false)
+  assert.equal(restored.mentions.messages[0].conversationId, 'prior')
+  await page.getByRole('button', { name: 'New chat' }).click()
+  await expect(composer).toBeEditable()
+  await expect(saved).toHaveCount(0)
+  assert.deepEqual(await page.evaluate(() => window.selection), { conversationId: null, adoptDraft: false })
+  revoked = true
+  await page.reload()
+  await expect(page.getByRole('alert')).toContainText('Couldn’t reopen')
+  await expect(workflow).toHaveCount(0)
+  await expect(saved).toHaveCount(0)
+  await expect(composer).toHaveCount(0)
+  await page.getByRole('button', { name: 'New chat' }).click()
+  await expect(composer).toBeEditable()
+  await expect(saved).toHaveCount(0)
+  assert.deepEqual(requests, Array.from({ length: 3 }, () =>
+    ['/api/studio/apps/lesson-ledger/advisor/sessions', 'Bearer fixture-owner']))
+  assert.deepEqual(errors, [])
+})

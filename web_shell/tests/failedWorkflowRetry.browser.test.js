@@ -125,7 +125,7 @@ for (const scenario of [
 
 async function metadataHarness() {
   const source = (await fs.readFile(path.join(ui, 'pages/ChatPage.js'), 'utf8')).replaceAll('\r\n', '\n');
-  const start = source.indexOf('  const hydrateServerArtifactForChat =');
+  const start = source.indexOf('  const withdrawArtifactReview =');
   const callback = source.slice(start, source.indexOf('\n\n  useEffect(', start));
   const requests = [];
   const observed = [];
@@ -135,6 +135,13 @@ async function metadataHarness() {
     currentChatIdRef: { current: 'failed-chat' },
     token: 'initial-token', resolveKnownWorkflowName: value => value,
     chatMetaHydratedRef: { current: new Set() },
+    artifactRevisionRef: { current: 0 },
+    lastArtifactEventRef: { current: null }, artifactAutoClearRef: {}, artifactCacheValidRef: {},
+    artifactRestoredOnceRef: {}, reviewContinuationRef: {}, currentArtifactMessages: [],
+    setIsSidePanelOpen() {}, setMessagesWithLogging() {}, clearStoredArtifactState() {},
+    setCurrentArtifactMessages(update) {
+      state.currentArtifactMessages = typeof update === 'function' ? update(state.currentArtifactMessages) : update;
+    },
     chatMetaHydrationInFlightRef: { current: new Map() },
     chatMetaHydrationMissedAtRef: { current: new Map() },
     observeSessionMeta: meta => observed.push(meta), isFailedWorkflowSession: status => status === 2,
@@ -164,6 +171,51 @@ test('late source-chat metadata cannot hydrate state after review succession', a
   assert.equal(state.chatMetaHydrationInFlightRef.current.size, 0);
   assert.equal(state.chatMetaHydratedRef.current.size, 0);
 });
+
+for (const event of ['ui.dismiss', 'chat.tool_call_dismiss', 'chat.tool_call_complete', 'dynamic dismiss', 'chat missing']) {
+  test(`late metadata cannot restore a withdrawn review after ${event}`, async () => {
+    const source = await fs.readFile(path.join(ui, 'pages/ChatPage.js'), 'utf8');
+    const incomingStart = source.indexOf('  const handleIncoming = useCallback(');
+    const incomingEnd = source.indexOf('    handleIncomingRef.current = handleIncoming;', incomingStart);
+    const incoming = source.slice(incomingStart + '  const handleIncoming = useCallback('.length,
+      source.lastIndexOf('}, [', incomingEnd) + 1);
+    const dynamicStart = source.indexOf("if (update.type === 'ui.dismiss')");
+    const dynamic = source.slice(dynamicStart,source.indexOf('// tool_call (InputRequestEvent',dynamicStart));
+    for (const visible of [null, 'withdrawn', 'unrelated']) {
+      const { state, requests, hydrate, meta } = await metadataHarness();
+      const restores = [];
+      Object.assign(state, {
+        dispatchSurfaceEvent:null,debugFlag:()=>false,initSpinnerShownRef:{current:false},
+        conversationModeRef:{current:'workflow'},currentWorkflowNameRef:{current:state.currentWorkflowName},
+        resolveKnownWorkflowName:value=>value,setActiveChatId(){},setCurrentWorkflowName(){},
+        setActiveWorkflowName(){},rememberWorkflowChatSession(){},setChatStatusProgress(){},
+        applySessionStatePendingHarnessDecision(){},applySessionStatePendingTransition(){},
+        cacheServerLastArtifact:artifact=>restores.push(artifact),
+      });
+      const receive = vm.runInContext(`(${incoming})`, state);
+      state.lastArtifactEventRef.current = visible;
+      if (visible) state.currentArtifactMessages = [{toolCall:{tool_call_id:visible,response_available:true}}];
+      const pending = hydrate();
+      if (event === 'chat missing') {
+        receive({type:'chat_meta',data:{chat_id:state.currentChatId,workflow_name:state.currentWorkflowName,chat_exists:false}});
+      } else if (event === 'dynamic dismiss') {
+        vm.runInContext(`(update=>{${dynamic}})`, state)({type:'ui.dismiss',tool_call_id:'withdrawn'});
+      } else {
+        receive({type:event,data:{tool_call_id:'withdrawn'}});
+      }
+      requests[0].resolve({...meta(0),last_artifact:{tool_call_id:'withdrawn',tool_name:'Review',response_available:true}});
+      assert.equal(await pending,false);
+      assert.deepEqual(restores,[]);
+      if (visible === 'unrelated' && event !== 'chat missing') {
+        assert.equal(state.artifactRevisionRef.current,0);
+        assert.equal(state.currentArtifactMessages[0].toolCall.response_available,true);
+      } else {
+        assert.equal(state.artifactRevisionRef.current,1);
+        assert.ok(!state.currentArtifactMessages[0]?.toolCall.response_available);
+      }
+    }
+  });
+}
 
 test('forced failure metadata bypasses an already hydrated artifact cache', async () => {
   const { requests, observed, hydrate, meta } = await metadataHarness();

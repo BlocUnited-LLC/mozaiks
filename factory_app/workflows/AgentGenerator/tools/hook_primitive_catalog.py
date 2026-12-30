@@ -4,6 +4,8 @@ import json
 import logging
 from typing import Any
 
+from factory_app.workflows._shared.workflow_integration import workflow_result_write_plans
+from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.declarative.contracts import (
     ImageGenerationSpec,
     WorkflowProgressConfig,
@@ -57,13 +59,29 @@ def _update_section(agent: Any, header: str, body: str) -> None:
     _apply_system_message(agent, new_message)
 
 
+def _requires_background_write(agent: Any) -> bool:
+    # The result materializer accepts only BackendOnly workflows. Descriptions,
+    # names and pattern choices alone never rule out a custom interactive UI.
+    getter = getattr(getattr(agent, "context_variables", None), "get", None)
+    if not callable(getter) or getter("current_task_batch_id") != "workflow_generation_tasks":
+        return False
+    task = detach(getter("current_task"))
+    if not isinstance(task, dict) or not task.get("result_write_plans"):
+        return False
+    try:
+        return bool(workflow_result_write_plans(task))
+    except ValueError:
+        return False
+
+
 def inject_primitive_catalog(agent: Any, messages: list[dict[str, Any]]) -> None:
     agent_name = getattr(agent, "name", "")
     if agent_name not in _TARGET_AGENTS and agent_name not in _TRANSITION_TARGET_AGENTS:
         return
 
     try:
-        if agent_name in _TARGET_AGENTS:
+        builder = agent_name == "WorkflowBundleBuilderAgent"
+        if agent_name in _TARGET_AGENTS and not (builder and _requires_background_write(agent)):
             guidance = format_generated_component_ui_primitive_guidance()
             rules = [
                 "Rules:",
@@ -82,31 +100,32 @@ def inject_primitive_catalog(agent: Any, messages: list[dict[str, Any]]) -> None
             _update_section(agent, _SURFACE_HEADER, format_ui_surface_taxonomy_guidance())
             _update_section(agent, _HEADER, body)
             _update_section(agent, _WORKFLOW_HEADER, format_workflow_ui_catalog_guidance())
-            if agent_name == "WorkflowBundleBuilderAgent":
-                _update_section(
-                    agent,
-                    _PROGRESS_HEADER,
-                    "Optional ui_config.yaml progress value, validated by the runtime. "
-                    "Use stages for observed work; labels are public. Tools report actual counts "
-                    "through emit_tool_progress_event. Do not generate shell UI or estimate percentages.\n"
-                    + json.dumps(WorkflowProgressConfig.model_json_schema(), separators=(",", ":")),
-                )
-                _update_section(
-                    agent,
-                    _MEDIA_HEADER,
-                    "Optional agents.yaml image_generation value, validated by the runtime. "
-                    "Image generation is enabled when this object is present. "
-                    "emit_ui defaults to true for the shared generated-media review card. "
-                    "Set emit_ui: false only when the workflow or app supplies its own review surface. "
-                    "Assets are still persisted and exposed through generated_media_assets and "
-                    "last_generated_media_assets; this option neither publishes media nor hides agent text.\n"
-                    + json.dumps(ImageGenerationSpec.model_json_schema(), separators=(",", ":")),
-                )
+
+        if builder:
+            _update_section(
+                agent,
+                _PROGRESS_HEADER,
+                "Optional ui_config.yaml progress value, validated by the runtime. "
+                "Use stages for observed work; labels are public. Tools report actual counts "
+                "through emit_tool_progress_event. Do not generate shell UI or estimate percentages.\n"
+                + json.dumps(WorkflowProgressConfig.model_json_schema(), separators=(",", ":")),
+            )
+            _update_section(
+                agent,
+                _MEDIA_HEADER,
+                "Optional agents.yaml image_generation value, validated by the runtime. "
+                "Image generation is enabled when this object is present. "
+                "emit_ui defaults to true for the shared generated-media review card. "
+                "Set emit_ui: false only when the workflow or app supplies its own review surface. "
+                "Assets are still persisted and exposed through generated_media_assets and "
+                "last_generated_media_assets; this option neither publishes media nor hides agent text.\n"
+                + json.dumps(ImageGenerationSpec.model_json_schema(), separators=(",", ":")),
+            )
 
         if agent_name in _TRANSITION_TARGET_AGENTS:
             _update_section(agent, _TRANSITION_HEADER, format_transition_ui_catalog_guidance())
 
-        logger.info("[%s] Injected UI primitive catalogs", agent_name)
+        logger.info("[%s] Updated UI guidance", agent_name)
     except Exception as exc:
         logger.error("[%s] Failed to inject primitive catalog: %s", agent_name, exc)
 

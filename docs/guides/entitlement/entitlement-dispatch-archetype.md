@@ -26,19 +26,19 @@ Select `entitlement_dispatch` when all of the following are true:
 2. The app is self-hosted (not deployed on mozaiks-app hosted platform).
 3. The app needs to activate or deactivate capability grants when subscription
    events arrive.
-4. The app integrates with a billing adapter that emits normalized subscription
-   domain events instead of applying a `BillingFulfillmentCommand` directly.
+4. Normalized subscription domain events reach the app from an app-owned
+   source (for example an operator grant) instead of a `BillingFulfillmentCommand`.
+   The app never contains a payment adapter of its own: MozaiksPay is the only
+   payment provider, and generated apps contain no other payment provider's
+   client, adapter, webhook, SDK or credentials.
 
 ---
 
 ## Architecture Overview
 
 ```
-Payment Provider Webhook
-        │
-        ▼
-services/adapters/payments/{provider}.py
-  (normalizes webhook to domain event)
+App-owned source of normalized subscription events
+  (never a generated payment-provider webhook or services/adapters/payments/)
         │
         ▼ domain.subscription.activated / domain.subscription.cancelled
 contracts/reactions.yaml
@@ -314,7 +314,8 @@ write path, or use a different billing provider with this module.
 - **Self-hosted only.** Do not instantiate on apps deployed on the mozaiks-app
   hosted platform.
 - **No payment provider calls.** This module receives only normalized domain
-  events. Provider webhooks are handled in `services/adapters/payments/`.
+  events. Generated apps contain no payment-provider webhooks or
+  `services/adapters/payments/`; MozaiksPay is the only payment provider.
 - **Idempotent writes.** Duplicate activation events must upsert, not insert.
 - **Snapshots override the catalog.** If you store `granted_capabilities`,
   refresh it when the plan changes; otherwise omit it and let the adapter

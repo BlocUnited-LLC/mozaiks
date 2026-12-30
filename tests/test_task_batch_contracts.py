@@ -161,6 +161,26 @@ def test_parse_task_batches_config_accepts_canonical_payload() -> None:
     assert config.batches[0].execution.concurrency == 4
 
 
+def test_worker_identity_only_applies_when_declared_and_rejects_ambiguous_inputs():
+    payload = _valid_payload()
+    raw = payload["batches"][0]
+    raw.update(id="workflow_generation_tasks", trigger_agent="PackBuildCoordinator")
+    assert parse_task_batches_config(payload).batches[0].worker.identity_fields({}) == {}
+    fields = raw["worker"]["response_identity"] = [
+        {"task_field": "document", "response_field": "document_id"},
+        {"task_field": "revision", "response_field": "revision", "optional": True},
+    ]
+    worker = parse_task_batches_config(payload).batches[0].worker
+    assert worker.identity_fields({"document": "a"}) == {"document_id": "document"}
+    assert worker.identity_fields({"document": "b", "revision": 2}) == {"document_id": "document", "revision": "revision"}
+    for task in ({}, {"document": " "}, {"document": []}, {"document": "a", "revision": True}):
+        with pytest.raises(ValueError, match="response_identity"):
+            worker.identity_fields(task)
+    fields.append({"task_field": "other", "response_field": "revision"})
+    with pytest.raises(ValueError, match="distinct response fields"):
+        parse_task_batches_config(payload)
+
+
 def test_parse_task_batches_config_accepts_minimal_conveyor_payload() -> None:
     config = parse_task_batches_config(
         {

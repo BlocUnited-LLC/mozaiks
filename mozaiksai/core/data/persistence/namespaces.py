@@ -32,6 +32,8 @@ class RuntimeCollections:
 
 class BuilderCollections:
     CONCEPTS = "BuilderConcepts"
+    CONCEPT_OBSERVATIONS = "BuilderConceptObservations"
+    CONCEPT_PEER_INVITES = "BuilderConceptPeerInvites"
     DESIGN_DOCUMENTS = "DesignDocuments"
     THEME_CAPTURES = "ThemeCaptures"
     DATA_CONTRACTS = "DataContracts"

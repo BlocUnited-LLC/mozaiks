@@ -19,7 +19,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .context_graph import ExtractedFileContext, extract_file_context
+from . import _source_syntax
+from .context_graph import ExtractedFileContext, _language_for_path, extract_file_context
 from .models import SourceRef
 from .scan_policy import (
     SourceScanResult,
@@ -33,6 +34,10 @@ _SECRET_KEY_RE = re.compile(
     r"(?i)(password|passwd|secret|token|api[_-]?key|apikey|private[_-]?key|credential)"
 )
 _ASSIGNMENT_RE = re.compile(r"(?P<prefix>[:=]\s*)(?P<quote>['\"]?)(?P<value>[^'\"\s#]+)(?P=quote)")
+_JS_SENSITIVE = re.compile(
+    _SECRET_KEY_RE.pattern + r"|authorization|\bbearer\s+|://[^\s/@:]+:[^\s/@]+@"
+)
+_JS_LITERALS = {"string", "template_string", "number", "regex"}
 _IMPORT_TARGET_EXTENSIONS = (
     "",
     ".py",
@@ -407,9 +412,93 @@ def get_related_source_files(
     ]
 
 
+def _redact_javascript(language: str, content: str) -> str:
+    """Locate value spans only. No raw source goes into graph extraction or its cache."""
+    if not _JS_SENSITIVE.search(content):
+        return content
+    source = content.encode("utf-8")
+    parser = _source_syntax._tree_sitter_parser(language)
+    if parser is None or len(source) > _source_syntax._MAX_SOURCE_BYTES:
+        return _source_syntax.WITHHELD_SOURCE
+    try:
+        root = parser.parse(source).root_node
+    except (ValueError, OverflowError, RecursionError):
+        return _source_syntax.WITHHELD_SOURCE
+    if root.has_error:
+        return _source_syntax.WITHHELD_SOURCE
+
+    sensitive_rows = {i for i, line in enumerate(content.split("\n")) if _JS_SENSITIVE.search(line)}
+    output = bytearray()
+    offset = visited = 0
+    pending = [(root, False, 0)]
+    while pending:
+        node, sensitive, depth = pending.pop()
+        visited += 1
+        if visited > _source_syntax._MAX_SYNTAX_NODES or depth > _source_syntax._MAX_SYNTAX_DEPTH:
+            return _source_syntax.WITHHELD_SOURCE
+        if node.type in _JS_LITERALS or node.type in {"comment", "jsx_text"}:
+            text = node.text.decode("utf-8")
+            embedded = _JS_SENSITIVE.search(text) and (
+                node.type == "comment" or ":" in text or "=" in text or "bearer " in text.lower()
+                or (node.parent and node.parent.child_by_field_name("value") == node)
+            )
+            # A trailing comment may be the only indication that a value is sensitive.
+            assigned = (
+                node.start_point.row in sensitive_rows and node.prev_sibling is not None
+                and node.prev_sibling.type in {"=", ":", "?"}
+            )
+            if sensitive or embedded or assigned:
+                output.extend(source[offset:node.start_byte])
+                if node.type == "comment":
+                    output.extend(b"/*[REDACTED]*/")
+                elif node.type == "jsx_text":
+                    output.extend(b"[REDACTED]")
+                else:
+                    quote = node.text[:1] if node.type in {"string", "template_string"} else b'"'
+                    output.extend(quote + b"[REDACTED]" + quote)
+                output.extend(b"\n" * (node.end_point.row - node.start_point.row))
+                offset = node.end_byte
+                continue
+
+        # The secret name and value may be separate fields or arguments on different lines.
+        if node.type in {"object", "arguments"}:
+            for item in node.named_children:
+                label = item.child_by_field_name("value") if item.type == "pair" else item
+                if label and label.type == "string" and _JS_SENSITIVE.search(label.text.decode("utf-8")):
+                    sensitive = True
+                    break
+        if node.type == "ternary_expression":
+            sensitive = sensitive or bool(_JS_SENSITIVE.search(node.child_by_field_name("condition").text.decode("utf-8")))
+
+        # The grammar distinguishes initializers, object fields and comparisons
+        # from arrows, type annotations, ternaries and colons in URLs.
+        value = node.child_by_field_name("value") or node.child_by_field_name("right")
+        if node.type in {"jsx_attribute", "call_expression"} and node.named_child_count > 1:
+            value = node.named_children[-1]
+        if node.type == "binary_expression":
+            left = node.child_by_field_name("left")
+            # A URL or credential can span multiple string literals.
+            operator = node.child_by_field_name("operator")
+            if operator and operator.type == "+":
+                sensitive = sensitive or node.start_point.row in sensitive_rows or bool(_JS_SENSITIVE.search(node.text.decode("utf-8")))
+            if left.type in _JS_LITERALS:
+                key, value = value.text, left
+            else:
+                key = left.text if value.type in _JS_LITERALS else b""
+        else:
+            key = source[node.start_byte:value.start_byte] if value else b""
+        keyed = bool(_JS_SENSITIVE.search(key.decode("utf-8")))
+        for child in reversed(node.named_children):
+            pending.append((child, sensitive or (keyed and child == value), depth + 1))
+    output.extend(source[offset:])
+    return output.decode("utf-8")
+
+
 def redact_source_text(*, path: str, content: str) -> str:
     """Redact likely inline secret values while preserving code shape for parsing."""
     safe = safe_scan_relpath(path) or str(path)
+    language = _language_for_path(safe)
+    javascript = language in {"javascript", "typescript", "tsx"}
     lines: list[str] = []
     in_private_key_block = False
     for raw_line in str(content or "").splitlines():
@@ -422,7 +511,7 @@ def redact_source_text(*, path: str, content: str) -> str:
             if "-----END" in line and "PRIVATE KEY" in line:
                 in_private_key_block = False
             continue
-        if _SECRET_KEY_RE.search(line):
+        if not javascript and _SECRET_KEY_RE.search(line):
             line = _ASSIGNMENT_RE.sub(lambda match: f"{match.group('prefix')}{match.group('quote')}[REDACTED]{match.group('quote')}", line)
         lines.append(line)
     redacted = "\n".join(lines)
@@ -430,7 +519,7 @@ def redact_source_text(*, path: str, content: str) -> str:
         redacted += "\n"
     if safe.lower().endswith((".pem", ".key", ".p12", ".pfx")):
         return "[REDACTED_SECRET_FILE]"
-    return redacted
+    return _redact_javascript(language, redacted) if javascript else redacted
 
 
 def classify_source_role(*, path: str, file_context: ExtractedFileContext | None = None) -> str:

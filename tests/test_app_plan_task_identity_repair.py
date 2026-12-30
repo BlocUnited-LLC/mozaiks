@@ -236,7 +236,7 @@ def test_task_references_in_plan_metadata_and_integration_needs_keep_their_scope
         if task["task_type"] != "business_services":
             continue
         task["integration_needs"] = [{
-            "service": "audit_service", "kind": "internal_service", "purpose": "Record module activity",
+            "service": "audit_service", "category": "other", "kind": "internal_service", "purpose": "Record module activity",
             "required_at": "runtime",
             "required_by": {"kind": kind, "id": "module_contract", "path": None},
         } for kind in ("task", "agent", "capability_pack")]

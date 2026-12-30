@@ -19,11 +19,21 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from factory_app.workflows.AppGenerator.tools.requirements_scanner import (
     _extract_top_level_imports,
+    render_requirements,
     scan_requirements,
 )
-from mozaiksai.version import __version__
+from mozaiksai.source_revision import (
+    RuntimeRevisionRefused,
+    recorded_runtime_refusal,
+    runtime_requirement,
+    unpinned_runtime_comment,
+)
+
+RUNTIME = runtime_requirement("c" * 40)
 
 
 class TestExtractTopLevelImports:
@@ -100,13 +110,13 @@ class TestScanRequirements:
             "modules/notes/backend/service.py": "import bson\nimport pymongo\n",
         }
 
-        assert scan_requirements(files) == f"mozaiks=={__version__}\npymongo\n"
+        assert scan_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\npymongo\n"
 
     def test_recorded_bundle_lists_only_framework_and_third_party_packages(self):
         fixture = Path(__file__).parent / "fixtures" / "runtime_smoke_good_bundle_fdfa818e.json"
         files = json.loads(fixture.read_text(encoding="utf-8"))["files"]
 
-        assert scan_requirements(files) == f"mozaiks=={__version__}\nhttpx\nPyYAML\n"
+        assert scan_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\nhttpx\nPyYAML\n"
 
     def test_bundle_root_directories_are_not_dependencies(self):
         files = {
@@ -125,7 +135,7 @@ class TestScanRequirements:
             "ui/pages/home.yaml": "",
         }
 
-        assert scan_requirements(files) == f"mozaiks=={__version__}\nhttpx\n"
+        assert scan_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\nhttpx\n"
 
     def test_bundle_root_python_file_is_not_a_dependency(self):
         files = {
@@ -133,4 +143,69 @@ class TestScanRequirements:
             "helpers.py": "def helper():\n    pass\n",
         }
 
-        assert scan_requirements(files) == f"mozaiks=={__version__}\nrequests\n"
+        assert scan_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\nrequests\n"
+
+    def test_refused_runtime_writes_only_third_party_packages(self):
+        files = {"modules/notes/backend/service.py": "import httpx\nimport mozaiks\n"}
+
+        assert scan_requirements(files, runtime_requirement=None) == "httpx\n"
+        assert scan_requirements({"app.json": "{}"}, runtime_requirement=None) == ""
+
+
+class TestRenderRequirements:
+    def test_existing_runtime_lines_are_replaced_and_other_lines_kept(self):
+        existing = (
+            "# runtime support\nmozaiks==0.2.0\nhttpx>=0.27\n"
+            "mozaiks @ https://example.invalid/old.zip\nPyYAML\n\n"
+        )
+        files = {"requirements.txt": existing, "main.py": "import requests\n"}
+
+        assert render_requirements(files, runtime_requirement=RUNTIME) == (
+            f"{RUNTIME}\n# runtime support\nhttpx>=0.27\nPyYAML\n"
+        )
+        assert render_requirements(files, runtime_requirement=None) == "# runtime support\nhttpx>=0.27\nPyYAML\n"
+
+    def test_lines_naming_a_mozaiks_package_are_dropped(self):
+        # The runtime line installs these; an agent line naming one would be
+        # installed from the package index over Mozaiks files.
+        files = {"requirements.txt": "mozaiksai\nhttpx\nmozaiks_cli==1.0\nlogs\nlogs-helper\n"}
+
+        assert render_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\nhttpx\nlogs-helper\n"
+
+    def test_imports_of_mozaiks_packages_are_not_dependencies(self):
+        files = {"modules/notes/backend/service.py": (
+            "import mozaiksai.core\nfrom logs.logging_config import get_logger\nimport mozaiks_cli\n"
+            "import web_shell\nimport mozaiks_chat_ui\nimport factory_app\nimport httpx\n"
+        )}
+
+        assert scan_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\nhttpx\n"
+
+    def test_missing_requirements_are_scanned(self):
+        files = {"main.py": "import requests\n"}
+
+        assert render_requirements(files, runtime_requirement=RUNTIME) == f"{RUNTIME}\nrequests\n"
+
+    def test_extras_of_replaced_runtime_lines_stay_on_the_pin(self):
+        # The documented Key Vault edit, or an agent line asking for a provider extra.
+        files = {"requirements.txt": "mozaiks[gemini]==0.2.0\nhttpx\nmozaiks[Azure] @ https://example.invalid/x.zip\n"}
+
+        assert render_requirements(files, runtime_requirement=RUNTIME) == (
+            f"{runtime_requirement('c' * 40, ['azure', 'gemini'])}\nhttpx\n"
+        )
+        # A refused build installs no runtime at all, extras included.
+        assert render_requirements(files, runtime_requirement=None) == "httpx\n"
+
+    @pytest.mark.parametrize("existing", [None, "httpx\n"])
+    def test_refused_runtime_is_recorded_as_the_first_line(self, existing):
+        refusal = RuntimeRevisionRefused("RUNTIME_REVISION_MISMATCH", "the app test image records no Mozaiks commit")
+        files = {"main.py": "import httpx\n", **({"requirements.txt": existing} if existing else {})}
+
+        rendered = render_requirements(files, runtime_requirement=None, unpinned=refusal)
+        assert rendered == f"{unpinned_runtime_comment(refusal)}\nhttpx\n"
+        assert recorded_runtime_refusal(rendered).code == "RUNTIME_REVISION_MISMATCH"
+        # A later build that pins replaces the comment instead of keeping it.
+        repinned = render_requirements({"requirements.txt": rendered}, runtime_requirement=RUNTIME)
+        assert repinned == f"{RUNTIME}\nhttpx\n"
+        # Rendering a refusal twice keeps one comment.
+        again = render_requirements({"requirements.txt": rendered}, runtime_requirement=None, unpinned=refusal)
+        assert again == rendered

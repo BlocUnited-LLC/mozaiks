@@ -25,7 +25,7 @@ starts it. To run Mozaiks itself, including Studio, see
 | **Backups** | A list of what holds state. No backup script or schedule. | Scheduled backups, off-site storage, and tested restores. |
 | **Monitoring and alerting** | Health and readiness probes, a log file (optionally JSON), log events worth alerting on, and optional OpenTelemetry traces. No Prometheus metrics. | Log collection, uptime checks, alert rules and a tracing backend. |
 | **Secret rotation** | Reads secrets when the process starts. Picks up new identity-provider signing keys without a restart. | Rotating each secret, restarting instances, and revoking old values. |
-| **Upgrades and data migrations** | A `mozaiks==<version>` pin in the generated `requirements.txt`, additive migrations recorded per app, and `mozaiks migrations status` to check them. | Changing the pin, rebuilding, rolling out, backing up first, and any destructive data change. |
+| **Upgrades and data migrations** | An exact pin in the generated `requirements.txt` to the Mozaiks commit that built and validated the app, additive migrations recorded per app, and `mozaiks migrations status` to check them. | Changing the pin, rebuilding, rolling out, backing up first, and any destructive data change. |
 
 The rest of this page gives the details and a checklist for each area.
 
@@ -221,7 +221,8 @@ secrets:
 ```
 
 Key Vault access uses `DefaultAzureCredential` and needs the `azure` extra:
-change the pin in `requirements.txt` to `mozaiks[azure]==<version>`.
+add the extra to the runtime line in `requirements.txt`, keeping the same
+commit: `mozaiks[azure] @ https://github.com/BlocUnited-LLC/mozaiks/archive/<commit>.zip`.
 
 `required: true` documents a deployment need. It does not make startup fetch
 the value; the feature that uses the secret enforces it.
@@ -535,12 +536,21 @@ has the step-by-step procedure for each secret.
 
 ## Upgrades and Data Migrations
 
-**Mozaiks version.** Unless the build wrote its own, the generated
-`requirements.txt` pins `mozaiks==<version>`, the version that generated the
-app. Keep an exact pin. Mozaiks is pre-1.0: a minor release (`0.x`) may
-include breaking changes, and patch releases (`0.x.y`) are additive only. To
-upgrade, read the Mozaiks `CHANGELOG.md`, change the pin, rebuild the image
-and deploy it like any other release. See
+**Mozaiks version.** The generated `requirements.txt` starts with the exact
+Mozaiks commit that built and validated the app:
+`mozaiks @ https://github.com/BlocUnited-LLC/mozaiks/archive/<commit>.zip`.
+`provenance.yaml` records the same commit under `runtime`. The commit, not a
+version number, identifies the runtime, so the deployed app runs the code its
+checks ran against. Installing it needs GitHub to be reachable from the image
+build. Studio refuses to hand out a bundle whose runtime it cannot pin this
+way, and says why. `mozaiks export --vendor-runtime` ships the runtime as a
+wheel inside the bundle instead; see the [CLI reference](../cli-reference.md).
+
+Keep an exact pin. Mozaiks is pre-1.0: a minor release (`0.x`) may include
+breaking changes, and patch releases (`0.x.y`) are additive only. To upgrade,
+read the Mozaiks `CHANGELOG.md`, rebuild the app in Studio from the newer
+Mozaiks (or change the commit in the pin yourself), rebuild the image and deploy
+it like any other release. See
 [Stability and Compatibility](stability-and-compatibility.md).
 
 **App data migrations.** Put additive changes in `app/data/migrations/*.json`.

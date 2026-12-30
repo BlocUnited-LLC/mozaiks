@@ -205,6 +205,7 @@ def test_plan_from_the_saved_live_design_passes_review(persistence):
         },
     })
     plan = _plan_from_saved_design(context)
+    expected_workers = {task["task_id"]: task.pop("initial_agent") for task in plan["build_tasks"]}
     models["AppBuildPlan"].model_validate(plan)
 
     validate_plan_coverage(plan, plan_context)
@@ -212,6 +213,8 @@ def test_plan_from_the_saved_live_design_passes_review(persistence):
 
     assert outcome["outcome"] == "ready", outcome
     cached = detach(plan_context.get("app_build_plan"))
+    workers = {task["task_id"]: task["initial_agent"] for task in cached["build_tasks"]}
+    assert expected_workers.items() <= workers.items()
     assert [(page["name"], page["route"]) for page in cached["pages"]] == APPROVED_PAGES
     page_bundle = next(task for task in cached["build_tasks"] if task["task_type"] == "page_bundle")
     assert sorted(page_bundle["owned_paths"]) == sorted(["app.json", "ui/pages/dashboard.yaml", "ui/pages/tasks.yaml"])

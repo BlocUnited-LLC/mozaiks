@@ -133,6 +133,7 @@ def test_commerce_module_declares_expected_actions_and_internal_checkout_callbac
         "record_checkout_result",
         "list_orders",
         "get_order",
+        "get_order_summary",
         "update_order_status",
     }
     assert actions["start_checkout"]["emits"] == ["domain.commerce.checkout.requested"]
@@ -145,6 +146,83 @@ def test_commerce_module_declares_expected_actions_and_internal_checkout_callbac
         array_field = "products" if action_id == "list_products" else "orders"
         assert "items" in output[array_field]
         assert "properties" in output[array_field]["items"]
+
+
+def test_view_order_targets_a_registered_authorized_detail_route():
+    from factory_app.workflows._shared.generated_ui_contract import (
+        audit_route_auth_action_contracts,
+    )
+    from mozaiksai.hosts.shell_config import _load_ui_route_manifest_pages
+
+    orders = _read_yaml(TEMPLATES / "ui/pages/orders.yaml")
+    table = next(s for s in orders["sections"] if s["id"] == "order-list")
+    action, = [a for a in table["config"]["actions"] if a["id"] == "open-order"]
+    target = action["href"].replace("{order_id}", ":orderId")
+    assert target == "/orders/:orderId"
+    details = [route for route in _load_ui_route_manifest_pages(TEMPLATES) if route["path"] == target]
+    assert len(details) == 1
+    route = details[0]
+    assert route["component"] == "CommerceOrderDetail"
+    assert route["meta"]["requiresAuth"] is True
+    assert route["meta"]["routeAuth"] == {
+        "module": "commerce", "action": "get_order_summary",
+        "params": {"order_id": "$route.orderId"},
+    }
+    action = next(a for a in _read_yaml(TEMPLATES / "modules/commerce/module.yaml")["actions"]
+                  if a["id"] == route["meta"]["routeAuth"]["action"])
+    assert action["api_surface"] == "public_readonly"
+    assert action["permissions"] == ["commerce.orders.read"]
+    assert not audit_route_auth_action_contracts([
+        {"filename": path, "content": _read_text(TEMPLATES / path)}
+        for path in ("ui/route_manifest.json", "modules/commerce/module.yaml")
+    ])
+
+
+def test_commerce_checkout_is_mozaikspay_only() -> None:
+    module = _read_yaml(TEMPLATES / "modules" / "commerce" / "module.yaml")
+    actions = {action["id"]: action for action in module["actions"]}
+    start_inputs = actions["start_checkout"]["input_schema"]["properties"]
+    assert "payment_provider" not in start_inputs
+    result_inputs = actions["record_checkout_result"]["input_schema"]["properties"]
+    assert result_inputs["provider"]["enum"] == ["mozaikspay"]
+
+    cart = _read_yaml(TEMPLATES / "ui" / "pages" / "cart.yaml")
+    payloads = [
+        value
+        for value in _walk_dicts(cart)
+        if value.get("href") == "/api/modules/commerce/start_checkout"
+    ]
+    assert payloads, "cart page must submit start_checkout"
+    for action in payloads:
+        assert "payment_provider" not in (action.get("payload") or {})
+
+    rules = {rule["id"]: rule["rule"] for rule in _read_yaml(COMMERCE / "contract.yaml")["runtime_boundaries"]}
+    assert "MozaiksPay" in rules["payment_provider_boundary"]
+    assert "services/adapters/payments" not in rules["payment_provider_boundary"]
+
+
+def test_designdocs_names_mozaikspay_only_for_paid_flows_and_leaves_free_apps_alone() -> None:
+    agents = _read_text(WORKSPACE / "factory_app" / "workflows" / "DesignDocs" / "agents.yaml")
+    paid_start = agents.index("For a greenfield initial build with monetization_enabled: true:")
+    free_start = agents.index("When monetization_enabled is false", paid_start)
+    paid_section = agents[paid_start:free_start]
+    rule = "is\n        paid through MozaiksPay, the only payment provider Mozaiks apps use."
+    assert rule in paid_section
+    assert "Do not propose, name or design another payment provider" in paid_section
+    # The rule is scoped to apps that take money; free apps get no payment guidance.
+    assert agents.count("paid through MozaiksPay, the only payment provider") == 1
+    for escape_hatch in ("another supported integration", "self-managed assignment"):
+        assert escape_hatch not in agents
+
+
+def _walk_dicts(value: Any):
+    if isinstance(value, dict):
+        yield value
+        for item in value.values():
+            yield from _walk_dicts(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _walk_dicts(item)
 
 
 def test_commerce_module_capabilities_target_existing_actions() -> None:

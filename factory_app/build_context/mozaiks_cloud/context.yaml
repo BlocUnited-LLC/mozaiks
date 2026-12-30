@@ -10,11 +10,12 @@ assets:
     kind: templates
 pack:
   id: mozaiks_cloud
-  version: "0.1.2"
+  version: "0.1.3"
   status: active
   capability_source: managed_capability
   required_integrations:
     - service: mozaiks_cloud
+      category: hosting
       provider: mozaiks_cloud
       display_name: Mozaiks Cloud
       kind: api_key

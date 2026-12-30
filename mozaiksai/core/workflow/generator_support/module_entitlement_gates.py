@@ -1,30 +1,19 @@
 """Compile approved action gates into generated module manifests."""
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Any
 
 import yaml
 
-from mozaiksai.core.taxonomy import SemanticCategory, validate_identifier_grammar
+from mozaiksai.core.runtime.app.subscriptions_loader import (
+    capability_id_for_feature as capability_id_for_feature,
+)
 from mozaiksai.core.workflow.context.frozen import detach
 from mozaiksai.core.workflow.generator_support.module_action_inventory import (
     unapproved_module_actions_error,
 )
-
-
-def capability_id_for_feature(feature_id: str) -> str:
-    """Name a selected pricing feature once for plans and entitlement gates."""
-    def component(value: str) -> str:
-        snake = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", value)
-        return re.sub(r"[^a-z0-9_]+", "_", snake.lower()).strip("_")
-
-    parts = [component(part) for part in feature_id.split(".")]
-    if any(not part for part in parts):
-        raise ValueError(f"Feature id {feature_id!r} cannot form a capability id.")
-    return validate_identifier_grammar(SemanticCategory.CAPABILITY, "feature." + ".".join(parts))
 
 
 def subscription_contract_payload(value: Any) -> dict[str, Any] | None:

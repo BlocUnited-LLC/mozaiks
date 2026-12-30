@@ -17,6 +17,11 @@ before(async () => {
   const stubs = {
     ChatUIContext: `import React,{createContext,useContext} from 'react';
       export const ChatContext=createContext(null); export const useChatUI=()=>useContext(ChatContext);`,
+    NavigationProvider: `const pages=[
+      {path:'/',component:'Portfolio',meta:{ai_context:'My apps'}},
+      {path:'/apps/:appId',component:'Overview',meta:{ai_context:'Project overview'}},
+    ];
+    export const useNavigation=()=>({pages,navigation:{assistant_available:true,support_module:window.initialSupportModule}});`,
     useTheme: `export default ()=>({theme:{}});`,
     brandAssets: `export const getBrandLogoSrc=()=>''; export const applyBrandImageFallback=()=>{};`,
     ChatInterface: `import React,{useState} from 'react';
@@ -35,8 +40,8 @@ before(async () => {
   const bundle = await build({
     stdin: { contents: `
       import React,{useState} from 'react'; import {createRoot} from 'react-dom/client';
-      import {BrowserRouter} from 'react-router-dom';
-      import Widget from ${JSON.stringify(path.join(ui, 'components/chat/PersistentChatWidget.jsx'))};
+      import {BrowserRouter,useLocation,useNavigate} from 'react-router-dom';
+      import Widget from ${JSON.stringify(path.join(ui, 'widget/GlobalChatWidgetWrapper.jsx'))};
       import {ChatContext} from ${JSON.stringify(path.join(ui, 'context/ChatUIContext'))};
       window.connections=[]; window.fetches=[]; window.sent=[];
       const api={
@@ -54,18 +59,23 @@ before(async () => {
         const [activeGeneralChatId,setActiveGeneralChatId]=useState(window.initialGeneralId === undefined ? 'saved' : window.initialGeneralId);
         const [askMessages,setAskMessages]=useState([]);
         const [unreadChatCount,setUnreadChatCount]=useState(0);
+        const [isInWidgetMode,setIsInWidgetMode]=useState(false);
+        const [isWidgetVisible,setIsWidgetVisible]=useState(true);
         const [isChatOverlayOpen,setIsChatOverlayOpen]=useState(false);
+        const pageHasAssistant=useLocation().pathname==='/apps/example';
+        window.go=useNavigate();
         const [mounted,setMounted]=useState(true);
         window.switchIdentity=setIdentity;window.selectConversation=setActiveGeneralChatId;
         window.unmountWidget=()=>setMounted(false);
-        window.current={activeGeneralChatId,askMessages};
+        window.current={activeGeneralChatId,askMessages,isWidgetVisible,isChatOverlayOpen};
         const noop=()=>{};
         return <ChatContext.Provider value={{
           api,config:{appId:identity.app,appName:'Sample App'},user:{id:identity.user,app_id:identity.app},
           askMessages,setAskMessages,activeGeneralChatId,setActiveGeneralChatId,
           unreadChatCount,setUnreadChatCount,setConversationMode:noop,setActiveChatId:noop,setActiveWorkflowName:noop,
-          isChatOverlayOpen,setIsChatOverlayOpen,
-        }}>{mounted&&<Widget supportModule={window.initialSupportModule}/> }</ChatContext.Provider>;
+          isInWidgetMode,setIsInWidgetMode,isWidgetVisible,setIsWidgetVisible,
+          isChatOverlayOpen,setIsChatOverlayOpen,pageHasAssistant,
+        }}>{mounted&&<Widget/>}</ChatContext.Provider>;
       }
       createRoot(document.getElementById('root')).render(<BrowserRouter><Fixture/></BrowserRouter>);
     `, resolveDir: shell, loader: 'jsx' },
@@ -73,7 +83,7 @@ before(async () => {
     alias: Object.fromEntries(['react', 'react-dom', 'react-router-dom'].map(name => [name, path.join(shell, 'node_modules', name)])),
     define: { 'process.env.NODE_ENV': '"test"' },
     plugins: [{ name: 'external-boundaries', setup(builder) {
-      builder.onResolve({ filter: /(?:ChatUIContext|useTheme|brandAssets|ChatInterface|adapters\/api)(?:\.[jt]sx?)?$/ }, args =>
+      builder.onResolve({ filter: /(?:ChatUIContext|NavigationProvider|useTheme|brandAssets|ChatInterface|adapters\/api)(?:\.[jt]sx?)?$/ }, args =>
         ({ path: path.basename(args.path).replace(/\.[jt]sx?$/, ''), namespace: 'fixture' }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, args =>
         ({ contents: stubs[args.path], loader: 'jsx', resolveDir: shell }));
@@ -103,7 +113,7 @@ const transcript = (gid = 'saved', messages = [
   { event_id: 'answer-1', sequence: 2, role: 'assistant', content: 'A saved answer' },
 ], changes = {}) => ({ app_id: 'sample-app', user_id: 'alice', chat_id: gid, found: true, messages, ...changes });
 
-async function fixture(t, width = 1280, initialGeneralId = 'saved', workflows = [], supportModule = 'workspace_support') {
+async function visit(t, width = 1280, initialGeneralId = 'saved', workflows = [], supportModule = 'workspace_support') {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -112,6 +122,10 @@ async function fixture(t, width = 1280, initialGeneralId = 'saved', workflows = 
   await page.addInitScript(sessions => { window.initialWorkflowSessions = sessions; }, workflows);
   await page.addInitScript(module => { window.initialSupportModule = module; }, supportModule);
   await page.goto(origin);
+  return page;
+}
+async function fixture(...args) {
+  const page = await visit(...args);
   await page.getByRole('button', { name: 'Open assistant', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.connections.length)).toBe(1);
   await page.evaluate(() => window.connections[0].callbacks.onOpen());
@@ -229,6 +243,49 @@ test('queued optimistic inputs survive held hydration and send only after histor
   assert.deepEqual((await submissions(page)).map(event => [event.text, event.context.general_chat_id]),
     [['same text', 'saved'], ['same text', 'saved']]);
 });
+
+test('visiting a page with its own assistant never starts an unopened Ask session', async t => {
+  const page = await visit(t);
+  const launcher = page.getByRole('button', { name: 'Open assistant', exact: true });
+  await expect(launcher).toBeVisible();
+  await page.evaluate(() => window.go('/apps/example'));
+  await expect.poll(() => page.evaluate(() => window.current.isWidgetVisible)).toBe(false);
+  await expect(launcher).toHaveCount(0);
+  await page.evaluate(() => window.go('/'));
+  await expect(launcher).toBeVisible();
+  assert.deepEqual(await page.evaluate(() => [window.connections.length, window.fetches.length, window.sent.length]), [0, 0, 0]);
+});
+
+for (const width of [390, 1280]) {
+  test(`Overview hides Ask without dropping or redirecting queued messages (${width}px)`, async t => {
+    const page = await fixture(t, width);
+    await send(page, 'Before acknowledgement');
+    await ack(page);
+    await send(page, 'While restoring history');
+    await page.evaluate(() => window.go('/apps/example'));
+    await expect.poll(() => page.evaluate(() => [window.current.isWidgetVisible, window.current.isChatOverlayOpen]))
+      .toEqual([false, false]);
+    await expect(page.locator('.widget-floating-launcher, #mozaiks-assistant-panel')).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: 'Ask input' })).toHaveCount(0);
+    assert.deepEqual(await submissions(page), []);
+    assert.deepEqual(await page.evaluate(() => window.connections.map(c => c.closed)), [false]);
+
+    await resolve(page);
+    await expect.poll(async () => (await submissions(page)).map(({ text, context }) =>
+      [text, context.general_chat_id, context.page_path, context.page_context])).toEqual([
+      ['Before acknowledgement', 'saved', '/', 'My apps'],
+      ['While restoring history', 'saved', '/', 'My apps'],
+    ]);
+    await page.evaluate(() => window.go('/'));
+    await page.getByRole('button', { name: 'Open assistant', exact: true }).click();
+    await expect(page.getByRole('log').locator('p')).toHaveText([
+      'Remember my question', 'A saved answer', 'Before acknowledgement', 'While restoring history',
+    ]);
+    assert.deepEqual(await page.evaluate(() => window.connections.map(c => c.closed)), [false]);
+    assert.equal(await page.evaluate(() => window.fetches.length), 1);
+    assert.equal((await submissions(page)).length, 2);
+  });
+}
 
 test('live messages arriving during restore survive with ID overlap deduplication only', async t => {
   const page = await fixture(t);
