@@ -89,7 +89,7 @@ those product semantics into the generic Factory/Studio defaults.
 
 ## Private workspace
 
-See [Agent Chat and Docs](private-overview.md) for the shared owner view and its access rules.
+See [Agent Chat and Project](private-overview.md) for the shared owner view and its access rules.
 
 ## Project
 

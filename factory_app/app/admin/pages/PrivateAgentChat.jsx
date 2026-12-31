@@ -100,7 +100,9 @@ function FirstQuestion({ name, lifecycle, onSend, disabled, mentions }) {
       <p className="hidden font-semibold text-primary sm:block">Mozaiks</p>
       <p className="text-base leading-relaxed">How can I help with {name || 'this app'}?</p>
     </div>
-    {withMentionRows(mentions, null)}
+    {mentions && <div role="log" aria-label="Agent messages" aria-relevant="additions">
+      {withMentionRows(mentions, null)}
+    </div>}
     {picker.panel}
     <div className="flex items-end gap-2">
       {picker.trigger}

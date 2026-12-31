@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 
 import {
   ActionButton,
@@ -12,12 +12,13 @@ import {
 import SavedBuildRecovery from './SavedBuildRecovery.jsx'
 import ProjectBuildButton from './ProjectBuildButton.jsx'
 import ProjectDocumentWorkspace from './ProjectDocumentWorkspace.jsx'
-import { fetchProjectVersions } from './projectRoomApi.js'
+import { fetchOverviewProject, fetchProjectVersions } from './projectRoomApi.js'
 import {
   buildSteps,
   documentName,
   latestDocuments,
   projectAction,
+  projectDocumentPath,
   projectStatus,
   projectStatusSentence,
   projectVersions,
@@ -36,22 +37,28 @@ function formatDay(value) {
 
 const EMPTY_RESULT = { versions: [], unknownFamilies: [], capped: false }
 
-function useProjectVersions(buildRegistryId, dataMode, demoVersions) {
+function useProjectVersions(buildRegistryId, dataMode, demoVersions, overviewTarget) {
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState({ key: null, ...EMPTY_RESULT, error: null })
-  const key = JSON.stringify([buildRegistryId, dataMode, attempt])
+  const key = JSON.stringify([buildRegistryId, dataMode, overviewTarget, attempt])
 
   useEffect(() => {
     if (dataMode === 'demo' || !buildRegistryId) return undefined
     const controller = new AbortController()
-    fetchProjectVersions(buildRegistryId, { signal: controller.signal })
-      .then(({ versions, unknownFamilies, capped }) => setState({ key, versions, unknownFamilies, capped, error: null }))
+    const { signal } = controller
+    const pending = overviewTarget
+      ? fetchOverviewProject(buildRegistryId, overviewTarget, signal)
+      : fetchProjectVersions(buildRegistryId, { signal })
+    pending
+      .then(({ versions, unknownFamilies, capped }) => {
+        if (!signal.aborted) setState({ key, versions, unknownFamilies, capped, error: null })
+      })
       .catch((err) => {
-        if (err?.name === 'AbortError') return
+        if (signal.aborted || err?.name === 'AbortError') return
         setState({ key, ...EMPTY_RESULT, error: err instanceof Error ? err.message : 'Saved documents unavailable.' })
       })
     return () => controller.abort()
-  }, [buildRegistryId, dataMode, key])
+  }, [buildRegistryId, dataMode, overviewTarget, key])
 
   const retry = () => setAttempt((value) => value + 1)
   if (dataMode === 'demo') return { loading: false, ...EMPTY_RESULT, versions: demoVersions, error: null, retry }
@@ -126,12 +133,18 @@ function StatusSection({ status, action, steps, children }) {
   )
 }
 
-function DocumentCard({ document, onOpen }) {
+// Overview links to the existing exact-version workspace, so reloading a link
+// or following it from another page still opens the same saved document.
+function DocumentOpener({ dashboardId, id, onOpen, ...props }) {
+  return dashboardId
+    ? <Link to={projectDocumentPath(dashboardId, id)} {...props} />
+    : <button type="button" onClick={() => onOpen(id)} {...props} />
+}
+
+function DocumentCard({ document, onOpen, dashboardId }) {
   const { version, status, name } = document
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(document)}
+    <DocumentOpener dashboardId={dashboardId} id={version.id} onOpen={onOpen}
       className="block w-full min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
       aria-label={`Open ${name}`}
     >
@@ -144,11 +157,11 @@ function DocumentCard({ document, onOpen }) {
           Version {version.version_number ?? '?'}{versionDate(version) ? ` · ${formatDay(versionDate(version))}` : ''}
         </p>
       </SurfaceCard>
-    </button>
+    </DocumentOpener>
   )
 }
 
-function VersionList({ versions, capped, onOpen }) {
+function VersionList({ versions, capped, onOpen, dashboardId }) {
   if (versions.length === 0) return null
   return (
     <SurfaceCard>
@@ -162,7 +175,7 @@ function VersionList({ versions, capped, onOpen }) {
             const status = versionStatus(version)
             return (
               <li key={version.id}>
-                <button type="button" onClick={() => onOpen(version.id)} className="flex w-full flex-wrap items-center justify-between gap-2 rounded-md py-2.5 text-left text-sm hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <DocumentOpener dashboardId={dashboardId} id={version.id} onOpen={onOpen} className="flex w-full flex-wrap items-center justify-between gap-2 rounded-md py-2.5 text-left text-sm hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 <span className="min-w-0 text-foreground">
                   {documentName(version.build_family)} · Version {version.version_number ?? '?'}
                 </span>
@@ -170,7 +183,7 @@ function VersionList({ versions, capped, onOpen }) {
                   <span className="text-xs text-muted-foreground">{formatDay(versionDate(version))}</span>
                   <StatusPill tone={status.tone}>{status.label}</StatusPill>
                 </span>
-                </button>
+                </DocumentOpener>
               </li>
             )
           })}
@@ -184,10 +197,11 @@ function VersionList({ versions, capped, onOpen }) {
  * The app's Project: build status with one button, the build steps, its
  * saved documents, exact versions, and their bounded workflow actions.
  */
-export default function AppProjectPanel({ appId, app, buildRegistryId, dataMode, demoVersions = [] }) {
-  const { loading, versions: rows, unknownFamilies, capped, error, retry } = useProjectVersions(buildRegistryId, dataMode, demoVersions)
+export default function AppProjectPanel({ appId, app, buildRegistryId, dataMode, demoVersions = [], overviewTarget, useBuildRoute = false, children }) {
+  const { loading, versions: rows, unknownFamilies, capped, error, retry } = useProjectVersions(buildRegistryId, dataMode, demoVersions, overviewTarget)
   const [searchParams, setSearchParams] = useSearchParams()
-  const openVersionId = searchParams.get('document')
+  const openVersionId = overviewTarget ? null : searchParams.get('document')
+  const dashboardId = overviewTarget ? appId : null
   const openVersion = (id) => setSearchParams((current) => {
     const next = new URLSearchParams(current)
     if (id) next.set('document', id)
@@ -198,7 +212,14 @@ export default function AppProjectPanel({ appId, app, buildRegistryId, dataMode,
   const documents = useMemo(() => latestDocuments(versions), [versions])
   const steps = useMemo(() => buildSteps(versions), [versions])
   const status = useMemo(() => projectStatus({ versions, app, unknownFamilies }), [versions, app, unknownFamilies])
-  const action = useMemo(() => projectAction({ status, app, appId }), [status, app, appId])
+  const action = useMemo(() => {
+    // Even an active imported app may still need host source preparation.
+    if (useBuildRoute) {
+      return { type: 'link', label: 'Open build', href: '/apps/' + encodeURIComponent(appId) + '/building' }
+    }
+    if (overviewTarget && status.kind === 'live') return null
+    return projectAction({ status, app, appId })
+  }, [status, app, appId, overviewTarget, useBuildRoute])
   const openDocument = versions.find((version) => version.id === openVersionId) || null
 
   const run = app?.current_build_run
@@ -221,7 +242,7 @@ export default function AppProjectPanel({ appId, app, buildRegistryId, dataMode,
   return (
     <div className="space-y-5">
       <StatusSection status={status} action={action} steps={steps}>
-        {dataMode === 'live' && mayHaveSavedBuild
+        {!useBuildRoute && dataMode === 'live' && mayHaveSavedBuild
           && app.chat_app_id && app.app_id && buildRegistryId && app.build_registry_id === buildRegistryId
           && run.phase === 'genesis' && run.build_id && run.active_chat_id && (
             <SavedBuildRecovery
@@ -249,13 +270,14 @@ export default function AppProjectPanel({ appId, app, buildRegistryId, dataMode,
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {documents.map((document) => (
-              <DocumentCard key={document.family} document={document} onOpen={(item) => openVersion(item.version.id)} />
+              <DocumentCard key={document.family} document={document} onOpen={openVersion} dashboardId={dashboardId} />
             ))}
           </div>
         )}
       </section>
 
-      <VersionList versions={versions} capped={capped} onOpen={openVersion} />
+      <VersionList versions={versions} capped={capped} onOpen={openVersion} dashboardId={dashboardId} />
+      {children}
 
       <StudioSlideOver
         open={Boolean(openVersionId)}

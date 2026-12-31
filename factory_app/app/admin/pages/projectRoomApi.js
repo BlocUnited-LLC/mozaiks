@@ -24,16 +24,21 @@ async function readVersions(buildRegistryId, params, signal, targetAppId = null)
   return Array.isArray(body?.artifact_versions) ? body.artifact_versions : []
 }
 
-export async function fetchOverviewDocuments(buildRegistryId, targetAppId, signal) {
+export async function fetchOverviewProject(buildRegistryId, targetAppId, signal) {
   if (!buildRegistryId || !targetAppId) throw new Error('A linked app is required.')
-  const { versions, unknownFamilies } = await fetchProjectVersions(buildRegistryId, { signal, targetAppId })
+  const project = await fetchProjectVersions(buildRegistryId, { signal, targetAppId })
+  const { versions, unknownFamilies } = project
   if (unknownFamilies.length || versions.some(row => row?.app_id !== targetAppId)) {
     throw new Error('Could not verify the selected app’s documents.')
   }
+  return { ...project, versions: versions.filter(row => row.lifecycle_status !== 'deleted' && typeof row.id === 'string' && row.id.trim()) }
+}
+
+export async function fetchOverviewDocuments(buildRegistryId, targetAppId, signal) {
+  const { versions } = await fetchOverviewProject(buildRegistryId, targetAppId, signal)
   // A new brief at v1 can be more recent than a design at v8.
   const unique = [...new Map(versions.map(row => [row.id, row])).values()]
-  return unique.filter(row => PROJECT_DOCUMENT_FAMILIES.includes(row.build_family)
-    && row.lifecycle_status !== 'deleted' && typeof row.id === 'string' && row.id.trim())
+  return unique.filter(row => PROJECT_DOCUMENT_FAMILIES.includes(row.build_family))
     .sort((left, right) => (Date.parse(right.created_at) || 0) - (Date.parse(left.created_at) || 0))
     .slice(0, 6)
 }
