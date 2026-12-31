@@ -167,13 +167,14 @@ jobs:
             tests/test_app_media_validation.py::test_media_candidate_passes_real_pinned_docker_acceptance_and_build \
             tests/test_dependency_graph_harness_cycle.py::test_graph_refinement_cycle_passes_real_pinned_docker_validation \
             tests/test_journey_preview.py::test_studio_generated_workflow_and_edit_share_one_isolated_allowance \
-            tests/test_journey_preview.py::test_stopping_preview_with_queued_model_request_never_sends_it
+            tests/test_journey_preview.py::test_stopping_preview_with_queued_model_request_never_sends_it \
+            tests/test_app_runtime_smoke.py::test_contained_smoke_names_the_served_action_exception
           python - <<'PY'
           from xml.etree import ElementTree
 
           cases = ElementTree.parse('/tmp/generated-build-proof.xml').findall('.//testcase')
-          if len(cases) != 8 or any(case.find('skipped') is not None for case in cases):
-              raise SystemExit(f'Expected eight executed generated Docker cases; found {len(cases)} cases')
+          if len(cases) != 9 or any(case.find('skipped') is not None for case in cases):
+              raise SystemExit(f'Expected nine executed generated Docker cases; found {len(cases)} cases')
           PY
 
   test:
