@@ -81,6 +81,11 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
     + '\n@source "' + pages.replaceAll('\\', '/') + '";\n@source "' + path.join(root, 'chat-ui/src/ui').replaceAll('\\', '/') + '";', { from: stylesheet });
   let payload = billing;
   let pending = null;
+  let cancellation = 'normal';
+  const sessionReads = [];
+  const sessionState = () => ({ session_id:'session-a', app_id:'studio-host', user_id:'owner', target_app_id:'target-a',
+    lifecycle_state:pending ? 'awaiting_decision' : 'active', pending_harness_decision:pending,
+    active_revision_id:'revision-one', active_change_request_id:'change-one' });
   let outcome = 'proposal';
   let returnMode = 'valid';
   let returnedPayload = billing;
@@ -123,17 +128,31 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
           res.end(JSON.stringify({ status: 'returned', chat_id: body.chat_id, dashboard_app_id: 'first-dashboard' }));return;
         }
         if (url.pathname.endsWith('/refinement/pause')) { res.end(JSON.stringify({ status: 'paused', chat_id: body.chat_id }));return; }
-        if (url.pathname.endsWith('/decisions/resolve')) { pending = null;res.end(JSON.stringify({ session_state: {} }));return; }
+        if (url.pathname.endsWith('/decisions/resolve')) {
+          if (cancellation === 'denied') { res.statusCode = 403; res.end('{}'); return; }
+          pending = null;
+          const receipt = { ...sessionState(), accepted:false };
+          if (cancellation === 'lost') { res.statusCode = 503; res.end('{}'); return; }
+          if (cancellation === 'replaced') pending = { decision_id:'replacement' };
+          if (cancellation === 'other-target') receipt.target_app_id = 'target-b';
+          if (cancellation === 'accepted') receipt.accepted = true;
+          res.end(JSON.stringify({session_state:receipt}));return;
+        }
         if (outcome === 'stale') { res.statusCode = 409;res.end(JSON.stringify({ detail: 'The selected build changed. Refresh settings before editing.' }));return; }
         if (outcome === 'staged') { res.end(JSON.stringify({ execution_mode: 'coding_worker', coding_worker: { status: 'validated', metadata: { build_record_id: 'candidate' } } }));return; }
         if (body.trigger_payload.harness_action) { pending = null;res.end(JSON.stringify({ execution_mode: 'workflow', chat_id: 'saved-edit', workflow_id: 'SubscriptionContractDesigner' }));return; }
-        pending = { decision_id: 'change-one', change_request_id: 'change-one', revision_id: 'revision-one', decision_type: 'workflow_reentry',
+        pending = { trigger_source:'refinement', decision_id: 'change-one', change_request_id: 'change-one', revision_id: 'revision-one', decision_type: 'workflow_reentry',
           message: 'Review the proposed customer-plan edit.', rationale: 'Only the selected contract and dependent artifacts refresh.',
           metadata: { settings_selection: body.settings_selection }, trigger_payload: body.trigger_payload,
           actions: [{ action_id: 'confirm_recommended_workflow', label: 'Continue edit', action_type: 'run_workflow' }] };
-        res.end(JSON.stringify({ execution_mode: 'harness_decision', harness_decision: pending }));return;
+        res.end(JSON.stringify({ execution_mode:'harness_decision',harness_decision:pending,
+          build_registry_id:selection.build_registry_id,change_request_id:pending.change_request_id,
+          revision_id:outcome === 'concurrent' ? 'other-revision' : pending.revision_id }));return;
       }
-      if (url.pathname === '/api/session/state') { res.end(JSON.stringify({ session_state: { pending_harness_decision: pending } }));return; }
+      if (url.pathname === '/api/session/state') {
+        sessionReads.push(url.search);
+        res.end(JSON.stringify({ session_state:sessionState() }));return;
+      }
       settingsReads.push(url.pathname);res.end(JSON.stringify(payload));return;
     }
     res.setHeader('Content-Type', url.pathname === '/fixture.js' ? 'text/javascript' : 'text/html');
@@ -173,7 +192,10 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       assert.equal(posts[0].body.workflow_id, undefined);
       await page.reload();
       await expect(page.getByRole('button', { name: 'Cancel edit', exact: true })).toBeVisible();
+      const readsBeforeCancel = sessionReads.length;
       await page.getByRole('button', { name: 'Cancel edit', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Edit subscription', exact: true })).toBeEnabled();
+      assert.deepEqual(sessionReads.slice(readsBeforeCancel), ['?build_registry_id=first-registry']);
       assert.deepEqual(posts.at(-1), { path: '/api/session/decisions/resolve', body: { decision_id: 'change-one', accepted: false, build_registry_id: 'first-registry' } });
       await expect(page).toHaveURL(/first-dashboard\/billing$/);
       await page.getByRole('button', { name: 'Edit subscription', exact: true }).click();
@@ -386,6 +408,45 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       assert.equal(posts.length, before);
       assert.deepEqual(errors, []);
     } catch (error) { throw new Error(error.message + "\nBrowser errors: " + JSON.stringify(errors) + "\nPage: " + (await page.locator('body').innerText())); } finally { await page.close(); }
+  });
+  for (const width of [390, 1280]) await t.test('cancel and reconcile only the selected edit at ' + width, async () => {
+    payload = billing;
+    const page = await browser.newPage({viewport:{width,height:844}});
+    const url = origin + '/apps/first-dashboard/billing';
+    const proposal = { decision_id:'change-one', revision_id:'revision-one', change_request_id:'change-one',
+      message:'Check this edit', trigger_source:'refinement', decision_type:'workflow_reentry',
+      metadata:{settings_selection:selection}, actions:[{action_id:'confirm_recommended_workflow',label:'Continue edit'}] };
+    try {
+      pending=null;outcome='concurrent';posts.length=0;
+      await page.goto(url);
+      await page.getByRole('button',{name:'Edit subscription',exact:true}).click();
+      await page.getByRole('textbox').fill('Check my edit.');
+      await chooseOpenAIForStart(page,page.getByRole('button',{name:'Prepare edit',exact:true}));
+      await expect(page.getByText(/pending edit changed/)).toBeVisible();
+      await expect(page.getByRole('button',{name:/Continue edit|Cancel edit/})).toHaveCount(0);
+      assert.equal(posts.length,1);
+      outcome='proposal';
+      for (const foreign of [{decision_type:'unregistered'}, {revision_id:'stale'}, {trigger_source:'unrelated'},
+        {metadata:{settings_selection:{...selection,dashboard_app_id:'another-app'}}}]) {
+        pending = {...proposal,...foreign}; posts.length=0;
+        await page.goto(url);
+        await expect(page.getByText(/pending edit does not match/)).toBeVisible();
+        await expect(page.getByRole('button',{name:/Continue edit|Cancel edit/})).toHaveCount(0);
+        assert.deepEqual(posts,[]);
+      }
+      for (const mode of ['lost','accepted','other-target','replaced','denied']) {
+        pending = proposal; cancellation = mode; posts.length=0;sessionReads.length=0;
+        await page.goto(url);
+        await page.getByRole('button',{name:'Cancel edit',exact:true}).evaluate(el=>{el.click();el.click()});
+        await expect(page.getByText(/Cancellation could not be confirmed/)).toBeVisible();
+        await expect(page.getByRole('button',{name:'Edit subscription',exact:true})).toBeDisabled();
+        await expect(page.getByRole('button',{name:/Continue edit|Cancel edit/})).toHaveCount(0);
+        assert.deepEqual(sessionReads,Array(mode === 'denied'?1:2).fill('?build_registry_id=first-registry'));
+        assert.deepEqual(posts,[{path:'/api/session/decisions/resolve',body:{decision_id:'change-one',accepted:false,build_registry_id:'first-registry'}}]);
+        if (mode === 'replaced') assert.equal(pending.decision_id,'replacement');
+        await expect(page).toHaveURL(url);
+      }
+    } finally { cancellation='normal';pending=null;await page.close(); }
   });
   assert.ok(auth.length > 0 && auth.every(value => value === 'Bearer fixture-token'));
   // These are controlled trusted-context and API fixtures, not a real authentication service.

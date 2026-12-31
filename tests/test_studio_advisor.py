@@ -1,6 +1,8 @@
 """Exercise the Studio chat's authorization and real turn routing without a provider."""
+import json
 from copy import deepcopy
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -8,14 +10,17 @@ import pytest
 from ag2.events import ModelMessage, ModelResponse
 from ag2.knowledge import MemoryKnowledgeStore
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from factory_app.app.modules.app_registry.backend.repo import AppRegistryRepo
 from factory_app.workflows.StudioAdvisor.tools import overview
+from mozaiksai.control_plane import load_refinement_harness
 from mozaiksai.core.adapters.ag2_network_runner import AG2NetworkRunner, AG2NetworkRunnerRequest
 from mozaiksai.core.adapters.ag2_stream_storage import stream_id_for_run
 from mozaiksai.core.artifacts import BuildRecord
 from mozaiksai.core.artifacts.summary_artifacts import persist_summary_artifact
 from mozaiksai.core.auth import UserPrincipal
+from mozaiksai.core.dashboard import load_dashboard_manifest
 from mozaiksai.core.data.persistence.namespaces import RuntimeCollections
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.session.launcher import admit_launch_context
@@ -25,8 +30,17 @@ from mozaiksai.core.workflow.context.authority import build_context_authority_po
 from mozaiksai.core.workflow.context.derived import DerivedContextManager
 from mozaiksai.core.workflow.contract_validation import validate_workflow_context_contract
 from mozaiksai.core.workflow.orchestration_patterns import _project_ag2_wal_to_mozaiks_transport
+from mozaiksai.core.workflow.outputs.structured import (
+    get_provider_response_model,
+    get_structured_outputs_for_workflow,
+)
+from mozaiksai.core.workflow.pack.config import (
+    load_global_pack_graph,
+    require_workflow_sequence_member,
+)
 
 WORKFLOW = "StudioAdvisor"
+REVIEW = "confirm_recommended_workflow"
 APP = {
     "app_id": "lesson-ledger", "owner_user_id": "owner", "chat_app_id": "studio",
     "build_registry_id": "registry-1", "name": "Lesson Ledger", "lifecycle_state": "review",
@@ -164,6 +178,43 @@ async def test_metrics_failure_or_wrong_app_never_reuses_prior_numbers(services,
     assert "mrr" not in context.get("project_facts")
 
 
+def test_advisor_output_is_closed_and_requires_an_explicit_nullable_hint():
+    registry = get_structured_outputs_for_workflow(WORKFLOW)
+    assert set(registry) == {"AdvisorAgent"}
+    assert "AdvisorAgent" not in factory.workflow_manager.get_auto_tool_agents(WORKFLOW)
+    model = registry["AdvisorAgent"]
+    for contract in (model, get_provider_response_model(model)):
+        assert set(contract.model_fields) == {"agent_message", "action_id"}
+        advice = {"agent_message": "Review your project.", "action_id": None}
+        hint = {**advice, "action_id": REVIEW}
+        for valid in (advice, hint):
+            assert contract.model_validate(valid).model_dump(mode="json") == valid
+        for invalid in (
+            {"agent_message": "No explicit choice"}, {"action_id": REVIEW},
+            {**hint, "action_id": "run_recommended_workflow"}, {**hint, "action_id": "full_rebuild"},
+            {**hint, "action_id": "null"}, {**hint, "action_id": True},
+        ):
+            with pytest.raises(ValidationError):
+                contract.model_validate(invalid)
+        for field in ("workflow_id", "target", "app_id", "user_id", "accepted", "version", "params", "context"):
+            with pytest.raises(ValidationError):
+                contract.model_validate({**hint, field: "override"})
+
+
+def test_overview_review_matches_the_factory_core_restart():
+    root = Path(__file__).resolve().parents[1] / "factory_app"
+    manifest = load_dashboard_manifest(root / "app")
+    portal, = [p for p in manifest.app.enabled_portals() if p.id == "overview"]
+    action, = [*portal.actions, *(a for panel in portal.panels for a in panel.actions)]
+    assert (action.id, action.type, action.target) == (REVIEW, "workflow_sequence", "full_rebuild")
+    assert action.requires_confirmation and not action.params and not action.context
+    harness = load_refinement_harness(app_root=root / "app")
+    assert harness.routing_for_artifact("app_bundle").routes.core.workflow_sequence == action.target
+    pack = load_global_pack_graph(root / "workflows")
+    journey = require_workflow_sequence_member(pack, action.target, "ValueEngine")
+    assert journey.steps[0].workflows == ["ValueEngine"]
+
+
 @pytest.mark.asyncio
 async def test_real_network_followup_rechecks_ownership_before_answering(monkeypatch, services):
     registry, metrics = services
@@ -184,6 +235,10 @@ async def test_real_network_followup_rechecks_ownership_before_answering(monkeyp
 
     # Exercise the actual prompt and routing. Replace only the provider with an offline response.
     calls = []
+    schemas = get_structured_outputs_for_workflow(WORKFLOW)
+    advice = {"agent_message": "Lesson Ledger", "action_id": None}
+    hint = {"agent_message": "A new audience would change the whole app.", "action_id": REVIEW}
+    replies = iter((advice, advice, hint))
 
     class OfflineConfig:
         model = "gpt-4.1"
@@ -195,7 +250,7 @@ async def test_real_network_followup_rechecks_ownership_before_answering(monkeyp
         def create(self):
             async def client(events, context, **kwargs):
                 calls.append(("\n".join(context.prompt), str(events)))
-                return ModelResponse(ModelMessage("Lesson Ledger"))
+                return ModelResponse(ModelMessage(json.dumps(next(replies))))
             return client
 
     config = AsyncMock(return_value=(None, {"config_list": [{"model": "gpt-4.1", "api_type": "openai"}]}))
@@ -209,7 +264,7 @@ async def test_real_network_followup_rechecks_ownership_before_answering(monkeyp
     opened = await AG2NetworkRunner().run(AG2NetworkRunnerRequest(
         workflow_name=WORKFLOW, chat_id="chat", app_id="studio", agents=agents,
         initial_agent_name=cfg["initial_agent"], initial_message=".", transition_rules=rules,
-        context_variables=inputs, context_authority_policy=policy,
+        context_variables=inputs, context_authority_policy=policy, structured_registry=schemas,
         knowledge_store=MemoryKnowledgeStore(), idle_timeout_seconds=5,
     ))
     assert opened.status is RunStatus.PAUSED, opened.error
@@ -220,12 +275,12 @@ async def test_real_network_followup_rechecks_ownership_before_answering(monkeyp
     await _project_ag2_wal_to_mozaiks_transport(
         runner_result=opened, transport=transport, persistence_manager=AsyncMock(), chat_id="chat",
         app_id="studio", agent_name_by_id=opened.agent_name_by_id, initial_sequence=0,
-        derived_context_manager=derived,
+        derived_context_manager=derived, structured_registry=schemas,
     )
     transport.send_event_to_ui.assert_not_awaited()
     first = await opened.live_run.continue_with_user_message("Is my app ready?")
     assert first.status is RunStatus.PAUSED, first.error
-    assert first.wal[-1]["event_data"]["body"] == "Lesson Ledger"
+    assert first.structured_outputs[-1]["structured_data"] == advice
     prompt, history = calls[0]
     assert "Lesson Ledger" in prompt and "22.5" in prompt
     assert "registry-1" not in prompt and "sensitive instructions" not in prompt
@@ -236,22 +291,27 @@ async def test_real_network_followup_rechecks_ownership_before_answering(monkeyp
     prompt, history = calls[1]
     assert "42.75" in prompt and "22.5" not in prompt
     assert "What is my revenue?" in history
+    change = await second.live_run.continue_with_user_message("Rebuild this app for a different audience.")
+    assert change.status is RunStatus.PAUSED, change.error
+    assert change.structured_outputs[-1]["structured_data"] == hint
     registry.return_value = {"app": None}
-    denied = await second.live_run.continue_with_user_message("Read it again.")
+    denied = await change.live_run.continue_with_user_message("Read it again.")
     assert denied.status is RunStatus.PAUSED, denied.error
     assert denied.wal[-1]["event_data"]["body"] == overview.explain_unavailable()
-    for turn, expected in ((first, "Lesson Ledger"), (denied, overview.explain_unavailable())):
+    for turn, expected in (
+        (first, "Lesson Ledger"), (change, hint["agent_message"]), (denied, overview.explain_unavailable()),
+    ):
         transport = AsyncMock()
         await _project_ag2_wal_to_mozaiks_transport(
             runner_result=turn, transport=transport, persistence_manager=AsyncMock(), chat_id="chat",
             app_id="studio", agent_name_by_id=turn.agent_name_by_id, initial_sequence=0,
-            derived_context_manager=derived,
+            derived_context_manager=derived, structured_registry=schemas,
         )
         transport.send_event_to_ui.assert_awaited_once()
         assert transport.send_event_to_ui.await_args.args[0]["content"] == expected
-    assert len(calls) == 2
-    assert registry.await_count == 3
-    assert metrics.await_count == 2
+    assert len(calls) == 3
+    assert registry.await_count == 4
+    assert metrics.await_count == 3
 
 
 @pytest.fixture

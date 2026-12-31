@@ -248,6 +248,7 @@ from mozaiksai.hosts.studio_model_policy import (
     select_studio_model,
     studio_model_options,
 )
+from mozaiksai.hosts.studio_overview import OverviewHost, create_overview_router
 from mozaiksai.hosts.studio_value_engine import (
     OPEN_VALUE_IDEA,
     RecordObservation,
@@ -1328,12 +1329,16 @@ async def get_workspace_apps(
 
     try:
         apps = (await _get_app_registry_service().list_apps(owner_user_id=user_id)).get("apps") or []
-        return build_apps_summary(
+        summary = build_apps_summary(
             app_root,
             surface="shell-apps",
             local_only=True,
             app_records=apps,
         )
+        overview = getattr(app.state, "overview_handoffs", None)
+        if isinstance(overview, OverviewHost):
+            overview.advertise(principal, summary["apps"])
+        return summary
     except HTTPException:
         raise
     except Exception as exc:
@@ -5019,6 +5024,53 @@ async def _genesis_subscription_design_id(
     return design.id
 
 
+async def _genesis_retry_inputs(
+    sessions: Any, *, workflow: str, source: dict[str, Any], binding: RunBuildBinding, app_id: str, user_id: str,
+) -> dict[str, Any]:
+    """Restore the failed stage's reviewed inputs, never its outputs or a later build's records."""
+    from factory_app.workflows._shared.rebuild_provenance import (
+        approved_concept,
+        reviewed_generator_inputs,
+    )
+    from factory_app.workflows.DesignDocs.tools.save_design_doc import verify_design_projections
+    from mozaiksai.core.artifacts.summary_artifacts import verified_summary_payload
+    from mozaiksai.core.multitenant import build_app_scope_filter
+
+    async def completed(record: BuildRecord, **edges: str) -> None:
+        origin = await sessions.find_one(
+            {**build_app_scope_filter(app_id), "_id": record.source_chat_id, "user_id": user_id,
+             "workflow_name": record.source_workflow, "status": 1, f"{record.build_family}_artifact_version_id": record.id,
+             **edges},
+            {"run_build_binding": 1, "value_manifest": 1, "concept_review_outcome": 1, "subscription_contract": 1},
+        )
+        if (record.lifecycle_status != ArtifactLifecycleStatus.CURRENT or not origin
+                or origin.get("run_build_binding") != binding.model_dump()):
+            raise ValueError("Cannot verify a completed input for this retry")
+        if record.build_family == "concept" and (
+            origin.get("concept_review_outcome") != "approved" or origin.get("value_manifest") != verified_summary_payload(record)
+        ):
+            raise ValueError("Cannot verify the original approved concept for this retry")
+        if record.build_family == "subscription_contract" and origin.get("subscription_contract") != verified_summary_payload(record):
+            raise ValueError("The completed subscription decision differs from the saved contract")
+
+    load = get_artifact_store().get_build_record
+    if workflow in {"ThemeCapture", "DesignDocs"}:
+        concept, _ = await approved_concept(load, binding, user_id, source.get("concept_artifact_version_id"))
+        await completed(concept)
+        return {"concept_artifact_version_id": concept.id}
+
+    concept, design, subscription = await reviewed_generator_inputs(
+        load, binding, user_id, design_id=source.get("design_docs_artifact_version_id"),
+        subscription_id=source.get("subscription_contract_artifact_version_id"),
+    )
+    await completed(concept)
+    await completed(design, concept_artifact_version_id=concept.id)
+    await completed(subscription, design_docs_artifact_version_id=design.id)
+    await verify_design_projections(design, user_id=user_id, build_id=binding.build_id)
+    return {"design_docs_artifact_version_id": design.id, "subscription_contract_artifact_version_id": subscription.id,
+            "subscription_contract": verified_summary_payload(subscription)}
+
+
 async def _failed_workflow_retry_contribution(
     body: WorkflowTriggerRequest, *, principal: UserPrincipal, app_id: str, user_id: str,
 ) -> TriggerRoutingContribution:
@@ -5040,7 +5092,7 @@ async def _failed_workflow_retry_contribution(
          "revision_id": 1, "coding_participation": 1, "builder_options": 1, "workflow_name": 1, "created_at": 1,
          "session_router_session_id": 1, "journey_position": 1, "journey_key": 1,
          "journey_instance_id": 1, "journey_total_steps": 1, "journey_parent_chat_id": 1, "artifact_version_id": 1,
-         "design_docs_artifact_version_id": 1,
+         "concept_artifact_version_id": 1, "design_docs_artifact_version_id": 1, "subscription_contract_artifact_version_id": 1,
          "refinement_request_meta": 1, "revision_source_artifact_version_id": 1, "workflow_bundle_artifact_version_id": 1,
          "workflow_bundle_repair_result": 1, "workflow_bundle_export_outcome": 1, "workflow_bundle_validation_status": 1,
          "workflow_bundle_validation_errors": 1, "workflow_review_outcome": 1, "workflow_plan_review": 1, "PatternSelection": 1},
@@ -5073,6 +5125,10 @@ async def _failed_workflow_retry_contribution(
             seed["builder_options"] = TypeAdapter(
                 dict[str, JsonValue], config=ConfigDict(strict=True, allow_inf_nan=False, hide_input_in_errors=True),
             ).validate_python(source["builder_options"])
+        if body.workflow_id in {"ThemeCapture", "DesignDocs", "AgentGenerator", "AppGenerator"}:
+            seed.update(await _genesis_retry_inputs(
+                sessions, workflow=body.workflow_id, source=source, binding=binding, app_id=app_id, user_id=user_id,
+            ))
         return TriggerRoutingContribution(
             workflow_id=body.workflow_id, journey_id=trigger_meta.get("journey_id"),
             context_seed=validate_context_for_workflow(body.workflow_id, seed),
@@ -7095,6 +7151,8 @@ async def _resolve_preview_artifact(
     return target_app_id, files
 
 
+overview_router = create_overview_router(require_studio_user)
+app.include_router(overview_router)
 app.include_router(create_sandbox_router(
     resolve_scope=_resolve_studio_preview_scope, resolve_build=_resolve_preview_build,
     resolve_artifact=_resolve_preview_artifact,

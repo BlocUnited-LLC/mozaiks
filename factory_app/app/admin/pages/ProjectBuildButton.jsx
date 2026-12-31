@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react'
 import { useStudioWorkflowStart } from '../../ui/components/useStudioWorkflowStart.jsx'
 
 import { ActionButton, LinkButton } from '../../ui/components/StudioShared.jsx'
@@ -15,6 +16,10 @@ import { ActionButton, LinkButton } from '../../ui/components/StudioShared.jsx'
 export default function ProjectBuildButton({ action, size = 'sm', className = '' }) {
   const buttonClass = ['font-semibold', className].filter(Boolean).join(' ')
   const { startWorkflow, starting, error, modelPicker, needsModel } = useStudioWorkflowStart(action?.buildRegistryId)
+  // Leaving this selection must not let a late acknowledgement change the current chat.
+  const pending = useRef(null)
+  useLayoutEffect(() => () => pending.current?.abort(), [action?.buildRegistryId, action?.workflowId])
+
   if (!action) return null
   if (action.type === 'link') {
     return <LinkButton to={action.href} variant="secondary" size={size} className={buttonClass}>{action.label}</LinkButton>
@@ -28,10 +33,14 @@ export default function ProjectBuildButton({ action, size = 'sm', className = ''
           size={size}
           className={buttonClass}
           disabled={starting || needsModel}
-          onClick={() => startWorkflow(action.workflowId, {}, {
-            trigger_source: 'manual',
-            build_registry_id: action.buildRegistryId,
-          })}
+          onClick={() => {
+            pending.current = new AbortController()
+            startWorkflow(action.workflowId, {}, {
+              trigger_source: 'manual',
+              build_registry_id: action.buildRegistryId,
+              signal: pending.current.signal,
+            })
+          }}
         >
           {starting ? 'Opening…' : action.label}
         </ActionButton>

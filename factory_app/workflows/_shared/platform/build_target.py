@@ -14,6 +14,16 @@ def require_build_binding(context_variables: Any) -> RunBuildBinding:
     return RunBuildBinding.model_validate(raw)
 
 
+def stock_export(context: Any) -> bool:
+    # Studio carries the journey separately. The initial workflow_sequence may be null.
+    sequence = context.get("workflow_sequence")
+    return sequence in ("build", "full_rebuild") or (
+        sequence is None and bool(context.get("app_id")) and bool(context.get("user_id"))
+        and context.get("build_mode") == "initial"
+        and require_build_binding(context).phase == "genesis"
+    )
+
+
 async def bind_factory_session(
     *,
     app_id: str,

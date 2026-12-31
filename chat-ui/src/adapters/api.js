@@ -453,6 +453,7 @@ export class WebSocketApiAdapter extends ApiAdapter {
     }
     if (options?.transportPurpose === 'ask_carrier') {
       wsUrl.searchParams.set('transport_purpose', 'ask_carrier');
+      if (options.generalChatId) wsUrl.searchParams.set('general_chat_id', options.generalChatId);
     }
 
     const socket = openAuthenticatedWebSocket(wsUrl.toString(), getAccessToken(this.config));

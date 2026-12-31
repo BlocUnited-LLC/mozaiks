@@ -70,6 +70,16 @@ async function chatBundle(configureApi, duringCommit = false) {
   return bundle.outputFiles.find(file => file.path.endsWith('.js')).text;
 }
 
+const savedReviewBoundary = reason => JSON.stringify({type:'chat.resume_boundary', data:{
+  chat_id:'saved-study', resume_context:{reason}, ag2_resume:{start_index:0,events:[{
+    role:'assistant', metadata:{tool_call:{
+      tool_name:'review', component_type:'ApprovalCard', tool_call_id:'pending-study', workflow_name:'Study',
+      display:'inline', awaiting_response:true, tool_call_completed:false, tool_call_status:'pending',
+      response_available:false, payload:{review_id:'study-v1',title:'Review the study'},
+    }},
+  }]},
+}});
+
 test('a fresh Ask link keeps its workflow chat through late discovery and validation retry', async t => {
   const script = await chatBundle();
   const browser = await chromium.launch();
@@ -84,15 +94,7 @@ test('a fresh Ask link keeps its workflow chat through late discovery and valida
       let recovered = false;
       const switches = [];
       let replay;
-      const boundary = reason => JSON.stringify({type:'chat.resume_boundary', data:{
-        chat_id:'saved-study', resume_context:{reason}, ag2_resume:{start_index:0,events:[{
-          role:'assistant', metadata:{tool_call:{
-            tool_name:'review', component_type:'ApprovalCard', tool_call_id:'pending-study', workflow_name:'Study',
-            display:'inline', awaiting_response:true, tool_call_completed:false, tool_call_status:'pending',
-            response_available:false, payload:{review_id:'study-v1',title:'Review the study'},
-          }},
-        }]},
-      }});
+      const boundary = savedReviewBoundary;
       page.on('pageerror', error => unexpected.push(error.name));
       await page.route('**/*', async route => {
         const request = route.request();
@@ -639,3 +641,183 @@ async function reviewAfterSwitch(t, burstOrder, delayReturn = false) {
   assert.deepEqual(starts,[]);
   assert.deepEqual(errors,[]);
 }
+
+test('saved general Ask reopens once through its own socket, even with a stored workflow', async t => {
+  const script = await chatBundle();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const width of [1440, 390]) {
+    const page = await browser.newPage({ viewport: { width, height: 842 } });
+    const attempts = [], sockets = [], frames = [];
+    let release, switching = false, newSession;
+    const catalog = new Promise(resolve => { release = resolve; });
+    await page.route('**/*', async route => {
+      const request = route.request();
+      const { pathname } = new URL(request.url());
+      if (request.isNavigationRequest()) return route.fulfill({contentType:'text/html', body:'<!doctype html><main></main>'});
+      if (pathname === '/api/workflows') {
+        await catalog;
+        return route.fulfill({json:{workflows:[{name:'Study', startup_mode:'AgentDriven'}]}});
+      }
+      if (pathname === '/api/general_chats/transcript/sample/saved-general') {
+        return route.fulfill({json:{found:true, chat_id:'saved-general', app_id:'sample', user_id:'owner', messages:[
+          {role:'assistant', content:'Earlier Ask answer', metadata:{source:'general_agent',general_chat_id:'saved-general'}},
+        ]}});
+      }
+      if (pathname === '/api/general_chats/transcript/sample/new-general') {
+        return route.fulfill({json:{found:true, chat_id:'new-general', app_id:'sample', user_id:'owner', messages:[]}});
+      }
+      if (switching && request.method() === 'GET') {
+        if (pathname === '/api/session/state') {
+          return route.fulfill({json:{session_state:{current_chat_id:'saved-study',current_workflow_id:'Study'}}});
+        }
+        if (pathname === '/api/chats/exists/sample/Study/saved-study') return route.fulfill({json:{exists:true}});
+      }
+      if (request.method() !== 'GET' || pathname.startsWith('/api/chats/exists/')) attempts.push(pathname);
+      return route.fulfill({json:{sessions:[]}});
+    });
+    await page.routeWebSocket('**/*', socket => {
+      const url = new URL(socket.url());
+      sockets.push(url);
+      newSession = id => socket.send(JSON.stringify({type:'chat.general_session_created', data:{general_chat_id:id}}));
+      if (url.pathname === '/ws/Study/sample/saved-study/owner' && !url.searchParams.has('suppress_history_replay')) {
+        socket.send(JSON.stringify({type:'chat_meta',data:{
+          app_id:'sample', user_id:'owner', chat_id:'saved-study', workflow_name:'Study', chat_exists:true,
+        }}));
+        socket.send(savedReviewBoundary('on_connect'));
+      }
+      socket.onMessage(raw => {
+        const frame = JSON.parse(raw);
+        frames.push(frame);
+        if (frame.type === 'chat.enter_general_mode') socket.send(JSON.stringify({
+          type:'chat.mode_changed',data:{chat_id:frame.chat_id,mode:'general',general_chat_id:'saved-general'},
+        }));
+      });
+    });
+    await page.goto('http://catalog.test/chat?mode=ask&force_ask=1&app_id=sample&general_chat_id=saved-general');
+    await page.evaluate(() => localStorage.setItem('mozaiks.current_chat_id', 'previous-build'));
+    await page.addScriptTag({type:'module', content:script});
+    const draft = page.locator('form textarea:visible');
+    await draft.fill('Unsent saved question');
+    await expect(page.getByRole('button', {name:'Send message', exact:true})).toBeDisabled();
+    release();
+    await expect.poll(() => frames.length || attempts.length).toBeGreaterThan(0);
+    assert.deepEqual(attempts, []);
+    await expect(page.getByText('Earlier Ask answer',{exact:true})).toBeVisible();
+    await expect(draft).toHaveValue('Unsent saved question');
+    await expect(page.getByRole('button', {name:'Send message', exact:true})).toBeEnabled();
+    assert.equal(new URL(page.url()).searchParams.get('general_chat_id'), 'saved-general');
+    assert.equal(sockets.length, 1);
+    const url = sockets[0];
+    assert.match(url.pathname, /^\/ws\/ask\/sample\/[^/]+\/owner$/);
+    assert.equal(url.searchParams.get('transport_purpose'), 'ask_carrier');
+    assert.equal(url.searchParams.get('general_chat_id'), 'saved-general');
+    assert.notEqual(url.pathname.split('/')[4], 'previous-build');
+    assert.deepEqual(frames.map(f => [f.type, f.chat_id, f.general_chat_id]),
+      [['chat.enter_general_mode', url.pathname.split('/')[4], 'saved-general']]);
+    await page.reload();
+    await page.addScriptTag({type:'module', content:script});
+    await expect(page.getByText('Earlier Ask answer',{exact:true})).toBeVisible();
+    await expect.poll(() => frames.length).toBe(2);
+    assert.equal(sockets.length, 2);
+    assert.notEqual(sockets[0].pathname, sockets[1].pathname);
+    assert.equal(frames[1].general_chat_id, 'saved-general');
+    assert.equal(frames[1].type, 'chat.enter_general_mode');
+    assert.deepEqual(attempts, []);
+
+    switching = true;
+    await page.locator('button[aria-label="Switch to Workflow"]:visible').first().click();
+    await expect.poll(() => new URL(page.url()).searchParams.get('chat_id')).toBe('saved-study');
+    assert.equal(new URL(page.url()).searchParams.has('general_chat_id'), false);
+    const review = page.getByRole('region', {name:'Inactive saved review', exact:true});
+    await expect(review.locator('div[inert] h2')).toHaveText('Review the study');
+    assert.deepEqual(sockets.slice(2).map(socket => [socket.pathname, socket.searchParams.has('suppress_history_replay')]),
+      [['/ws/Study/sample/saved-study/owner', false]]);
+    assert.deepEqual(frames.slice(2), []);
+    assert.deepEqual(attempts, []);
+
+    switching = false;
+    await page.goto('http://catalog.test/chat?mode=ask&app_id=sample&general_chat_id=saved-general');
+    await page.addScriptTag({type:'module', content:script});
+    await expect(page.getByText('Earlier Ask answer',{exact:true})).toBeVisible();
+    const send = page.getByRole('button', {name:'Send message', exact:true});
+    await draft.fill('Only in the previous chat');
+    await expect(send).toBeEnabled();
+    const create = async () => {
+      if (width === 390) await page.locator('button[title="Chats"]:visible').first().click();
+      await page.getByRole('button', {name:'New Chat', exact:true}).click();
+    };
+    await create();
+    await expect.poll(() => frames.at(-1)?.type).toBe('chat.start_general_chat');
+    await expect(draft).toHaveValue('');
+    await draft.fill('For the new chat');
+    await expect(send).toBeDisabled();
+    await create();
+    await draft.press('Enter');
+    await expect(draft).toHaveValue('For the new chat');
+    assert.equal(frames.filter(f => f.type === 'chat.start_general_chat').length, 1);
+    assert.equal(frames.filter(f => f.type === 'user.input.submit').length, 0);
+    newSession('new-general');
+    await expect(send).toBeEnabled();
+    await expect(draft).toHaveValue('For the new chat');
+    await send.click();
+    await expect.poll(() => frames.filter(f => f.type === 'user.input.submit')
+      .map(f => [f.context.general_chat_id, f.text])).toEqual([['new-general', 'For the new chat']]);
+
+    // A replacement socket cannot acknowledge an in-flight create on the
+    // previous socket or submit the other conversation's draft.
+    await page.goto('http://catalog.test/chat?mode=ask&app_id=sample&general_chat_id=saved-general');
+    await page.addScriptTag({type:'module', content:script});
+    await expect(page.getByText('Earlier Ask answer',{exact:true})).toBeVisible();
+    await draft.fill('Earlier draft');
+    await expect(send).toBeEnabled();
+    await create();
+    await expect.poll(() => frames.filter(f => f.type === 'chat.start_general_chat').length).toBe(2);
+    await draft.fill('Only for the interrupted chat');
+    await expect(send).toBeDisabled();
+    const count = sockets.length;
+    await page.evaluate(() => { window.location.hash = 'replace'; });
+    await expect.poll(() => sockets.length).toBe(count + 1);
+    await expect.poll(() => frames.at(-1)?.general_chat_id).toBe('saved-general');
+    await expect(draft).toHaveValue('');
+    await draft.fill('For the reattached chat');
+    await expect(send).toBeEnabled();
+    assert.equal(frames.filter(f => f.type === 'chat.start_general_chat').length, 2);
+    assert.equal(frames.filter(f => f.type === 'user.input.submit').length, 1);
+    await send.click();
+    await expect.poll(() => frames.filter(f => f.type === 'user.input.submit')
+      .map(f => [f.context.general_chat_id, f.text])).toEqual([
+        ['new-general', 'For the new chat'], ['saved-general', 'For the reattached chat'],
+      ]);
+    assert.deepEqual(attempts, []);
+    await page.close();
+  }
+});
+
+test('a denied Ask link cannot replace the stored selection or fall through to a build', async t => {
+  const script = await chatBundle();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const suffix of ['', '&workflow=Study&fresh=1']) {
+    const page = await browser.newPage();
+    const unexpected = [];
+    await page.route('**/*', async route => {
+      const request = route.request();
+      const { pathname } = new URL(request.url());
+      if (request.isNavigationRequest()) return route.fulfill({contentType:'text/html', body:'<!doctype html><main></main>'});
+      if (pathname === '/api/workflows') return route.fulfill({json:{workflows:[{name:'Study', startup_mode:'AgentDriven'}]}});
+      if (pathname === '/api/general_chats/transcript/sample/denied') return route.fulfill({status:403});
+      if (request.method() !== 'GET') unexpected.push(pathname);
+      return route.fulfill({json:{sessions:[]}});
+    });
+    await page.routeWebSocket('**/*', socket => { unexpected.push('socket'); return socket.close(); });
+    await page.goto('http://catalog.test/chat?mode=ask&app_id=sample&general_chat_id=denied' + suffix);
+    await page.evaluate(() => localStorage.setItem('mozaiks.active_general_chat_id', 'original'));
+    await page.addScriptTag({type:'module', content:script});
+    await expect(page.getByRole('button', {name:'Reconnect', exact:true})).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.catalogDiscoverySettled())).toBe(true);
+    assert.equal(await page.evaluate(() => localStorage.getItem('mozaiks.active_general_chat_id')), 'original');
+    assert.deepEqual(unexpected, []);
+    await page.close();
+  }
+});

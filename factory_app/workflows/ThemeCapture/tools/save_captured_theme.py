@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows._shared.platform.build_target import require_build_binding, stock_export
 from factory_app.workflows._shared.theme_background import (
     ThemeBackgroundAsset,
     apply_theme_background,
@@ -275,6 +275,14 @@ async def _save_theme(
         source_chat_id = str(chat_id) if chat_id else None
         if background_asset is not None and source_chat_id is None:
             raise ValueError("A theme background requires an active ThemeCapture chat")
+        concept_id = context_variables.get("concept_artifact_version_id")
+        if stock_export(context_variables) and not (concept_id and source_chat_id):
+            raise ValueError("ThemeCapture requires the approved concept pin and source chat")
+        if concept_id:
+            from factory_app.workflows._shared.rebuild_provenance import approved_concept
+            from mozaiksai.core.artifacts import get_artifact_store
+
+            await approved_concept(get_artifact_store().get_build_record, binding, user_id, concept_id)
         store = BuilderArtifactStore()
         await store.save_theme_capture(
             app_id=persistence_id,
@@ -304,12 +312,14 @@ async def _save_theme(
                 source_chat_id=source_chat_id,
                 author_user_id=str(user_id) if user_id else None,
                 revision_mode=str(build_mode or "").strip().lower() == "revision",
-                input_artifact_kinds=("concept",),
+                build_binding=binding if concept_id else None,
+                canonical_inputs_version={"concept": concept_id} if concept_id else None,
+                input_artifact_kinds=() if concept_id else ("concept",),
             )
         except Exception as exc:
             logger.warning("[ThemeCapture] Generic theme artifact persistence failed: %s", exc)
             raise
-        if background and source_chat_id is not None:
+        if (background or concept_id) and source_chat_id is not None:
             await store.pin_theme_capture_asset(
                 app_id=persistence_id, chat_id=source_chat_id, theme_config=theme_config, artifact_version_id=summary.id,
             )

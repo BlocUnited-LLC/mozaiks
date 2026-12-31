@@ -107,6 +107,9 @@ class SessionState:
     journey_total_steps: int = 0
     pending_transition_id: str | None = None
     pending_harness_decision: PendingHarnessDecision | None = None
+    # Store-only cursor. Never serialized into the public session snapshot.
+    _read_at: datetime | None = field(default=None, repr=False, compare=False, kw_only=True)
+    _overview_epoch: str | None = field(default=None, repr=False, compare=False, kw_only=True)
     last_trigger_source: str | None = None
     last_requested_workflow_id: str | None = None
     last_route_explanation: str | None = None

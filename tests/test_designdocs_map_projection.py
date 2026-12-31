@@ -11,6 +11,7 @@ from tests import test_designdocs_live_platform_identity_replay as identity
 from tests import test_designdocs_monetization_inventory as inventory
 
 persistence = inventory.persistence
+approve_replay_concept = inventory.approve_replay_concept
 registered_offering_and_review = inventory.registered_offering_and_review
 
 HEADING = "## Surface Realization Map"
@@ -32,9 +33,9 @@ def test_prompt_requests_typed_design_once():
     *((identity._save_attempt, i) for i in range(4)),
     *((auth._save_attempt, i) for i in range(2)),
 ])
-def test_archived_design_saves_one_normalized_map(persistence, save, index):
+def test_archived_design_saves_one_normalized_map(persistence, save, index, approve_replay_concept):
     store, _, summary = persistence
-    context, result = save(index)
+    context, result = save(index, approve_replay_concept)
     assert result["outcome"] == "saved", result
     saved = {call.kwargs["kind"]: call.kwargs for call in store.upsert_design_doc.await_args_list}
     backend = saved["backend"]["content"]

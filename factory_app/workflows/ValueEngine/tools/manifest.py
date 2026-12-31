@@ -144,6 +144,7 @@ async def save_value_manifest(
     _set_context_value(context_variables, "concept_review_outcome", "blocked")
     # A prior approval must never carry over to a newly generated proposal.
     _set_context_value(context_variables, "value_manifest", None)
+    _set_context_value(context_variables, "concept_artifact_version_id", None)
     # Extract context
     chat_id = None
     binding = require_build_binding(context_variables)
@@ -282,6 +283,7 @@ async def save_value_manifest(
     try:
         await store.save_concept(app_id=str(app_id), concept_record=concept_record, created_at=now.isoformat())
         draft = await persist_summary_artifact(
+            build_binding=binding,
             app_id=str(app_id),
             artifact_kind="concept",
             artifact_key="concept",
@@ -355,7 +357,8 @@ async def save_value_manifest(
             "approved_scope": core_features if outcome == "approved" else [],
             **({"benchmark": benchmark} if benchmark else {}),
         }
-        await persist_summary_artifact(
+        reviewed = await persist_summary_artifact(
+            build_binding=binding,
             app_id=str(app_id), artifact_kind="concept", artifact_key="concept", summary_payload=reviewed_manifest,
             source_workflow=str(workflow_name or "ValueEngine"), source_chat_id=str(chat_id),
             author_user_id=str(user_id), revision_mode=str(build_mode or "").strip().lower() == "revision",
@@ -372,6 +375,8 @@ async def save_value_manifest(
     except Exception as exc:
         logger.warning("[ValueEngine] Concept review failed: %s", exc)
         return {"success": False, "outcome": "blocked", "error": "Concept review could not be completed"}
+    if outcome == "approved" and isinstance(reviewed.id, str) and reviewed.id.strip():
+        _set_context_value(context_variables, "concept_artifact_version_id", reviewed.id)
     _set_context_value(context_variables, "value_manifest", reviewed_manifest)
     _set_context_value(context_variables, "concept_review_feedback", response.rationale)
     _set_context_value(context_variables, "app_name", app_name)

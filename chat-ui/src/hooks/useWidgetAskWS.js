@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { mapGeneralMessage } from '../session/generalTranscript';
 import {
   getStoredActiveGeneralChatId,
+  newSavedAskCarrierId,
   setStoredActiveGeneralChatId,
 } from '../session/chatSessionStorage';
 
@@ -132,7 +133,8 @@ export function useWidgetAskWS({
     requestedIdRef.current = requestedSelection;
     const streams = {};
     const completedIds = new Set();
-    const carrierId = chatIdProp || getOrCreateFallbackChatId(appId, userId);
+    const resumeId = newConversationRef.current ? null : requestedSelection || getStoredActiveGeneralChatId();
+    const carrierId = resumeId ? newSavedAskCarrierId() : chatIdProp || getOrCreateFallbackChatId(appId, userId);
     setSelectingNew(newConversationRef.current);
     setStatus('connecting');
     outstandingSendsRef.current = 0;
@@ -198,7 +200,7 @@ export function useWidgetAskWS({
           return;
         }
         awaitingEntry = true;
-        const gid = acknowledgedIdRef.current || latestRef.current.activeGeneralChatId || getStoredActiveGeneralChatId();
+        const gid = acknowledgedIdRef.current || resumeId;
         conn.send({ type: 'chat.enter_general_mode', chat_id: carrierId, ...(gid ? { general_chat_id: gid } : {}) });
       },
       onMessage: raw => {
@@ -276,7 +278,10 @@ export function useWidgetAskWS({
         outstandingSendsRef.current = 0;
         setIsAgentTyping(false);
       },
-    }, workflowName || null, carrierId, { transportPurpose: 'ask_carrier', suppressHistoryReplay: true });
+    }, workflowName || null, carrierId, {
+      transportPurpose: 'ask_carrier', suppressHistoryReplay: true,
+      generalChatId: resumeId,
+    });
     wsRef.current = { conn, carrierId, appId, userId };
     return () => {
       disposed = true;
@@ -291,7 +296,9 @@ export function useWidgetAskWS({
   const retryHistory = useCallback(() => retryRef.current?.(), []);
   const retryConnection = useCallback(() => setConnectionVersion(value => value + 1), []);
   const startNewConversation = useCallback(() => {
-    if (!wsRef.current || status !== 'connected' || newConversationRef.current) return false;
+    if (!wsRef.current || newConversationRef.current) return false;
+    const reconnect = latestRef.current.activeGeneralChatId && ['error', 'disconnected'].includes(status);
+    if (status !== 'connected' && !reconnect) return false;
     newConversationRef.current = true;
     const previousScope = pendingScopeRef.current;
     pendingScopeRef.current = Symbol('pending new Ask conversation');
@@ -301,6 +308,10 @@ export function useWidgetAskWS({
     outstandingSendsRef.current = 0;
     setIsAgentTyping(false);
     setSelectingNew(true);
+    if (reconnect) {
+      setConnectionVersion(value => value + 1);
+      return true;
+    }
     const sent = wsRef.current.conn.send({ type: 'chat.start_general_chat', chat_id: wsRef.current.carrierId });
     if (!sent) {
       newConversationRef.current = false;

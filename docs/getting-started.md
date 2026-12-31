@@ -228,8 +228,9 @@ Keep Docker running while Studio builds apps.
    Accept the draft when it's right, then activate it to make it the active
    version in your workspace
 
-In-progress builds stay under **Builds in progress** on **My Apps**, so you can
-always pick up where you left off.
+Look under **My Apps** for unfinished builds. If a first build started before
+an upgrade and Studio cannot verify its original inputs, start again from
+**Create App**.
 
 To see what each agent contributes, which files come from templates and where
 you review the result, read [How the Factory builds your app](getting-started/how-the-factory-builds-your-app.md).
@@ -325,13 +326,23 @@ graph database is needed.
     workspace's `.env`. You can open Studio without a key but builds will not run.
     If you set the key after Studio started, restart Studio as shown below.
 
+??? "A new build requires a local app test image matching Studio"
+    Studio stopped before generation. There is no failed workflow to retry.
+    Start Docker and stop the running Studio backend as shown below. An explicit
+    `MOZAIKS_APP_RUNTIME_IMAGE_ID` takes precedence over `--build-validator`.
+    Set it to the ID of the [matching image](#build-the-app-test-image) or clear
+    the stale setting and run
+    `python -m mozaiks studio --dir ./my-workspace --open --build-validator`
+    from a clean source checkout. Use your existing workspace path. In **My Apps**,
+    open your original draft and choose **Project** → **Start build**.
+
 ??? "The app build is unverified"
-    Studio had no app test image, or it could not reach Docker when the build
-    reached its checks (Docker was stopped, or see the Docker notes under
-    Prerequisites). Build the image as in
-    [step 1](#build-the-app-test-image), set `MOZAIKS_APP_RUNTIME_IMAGE_ID` as in
-    step 3, and restart Studio as shown below. Then click
-    **Retry failed workflow** in the build's chat.
+    If the workflow reached validation but Docker or the matching image was
+    unavailable, fix the image setting and restart Studio as described above.
+    When the chat shows **Workflow failed**, choose **Retry failed workflow**
+    if Studio can verify the original build inputs. If a first build saved
+    before the upgrade lacks the record linking those inputs to that build,
+    start again from **Create App**.
 
 ??? "Restart Studio after changing a setting"
     Studio's servers keep running in the background, and `studio --open` reuses

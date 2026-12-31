@@ -53,6 +53,7 @@ MARKER = (
     "removed_pages=[Users@/users->admin:users]"
 )
 persistence = inventory.persistence
+approve_replay_concept = inventory.approve_replay_concept
 registered_offering_and_review = inventory.registered_offering_and_review
 
 
@@ -60,9 +61,11 @@ def _fixture() -> dict:
     return json.loads(FIXTURE.read_text(encoding="utf-8"))
 
 
-def _save_attempt(index: int) -> tuple[ContextVariablesBridge, dict]:
+def _save_attempt(index: int, approve_replay_concept) -> tuple[ContextVariablesBridge, dict]:
     fixture = _fixture()
-    context = ContextVariablesBridge(deepcopy(fixture["context_vars"]))
+    inputs = deepcopy(fixture["context_vars"])
+    inputs["concept_artifact_version_id"] = approve_replay_concept(inputs)
+    context = ContextVariablesBridge(inputs)
     # Current replay inputs explicitly select the provider; the capture is unchanged.
     context.set("workflow_name", "DesignDocs")
     context.set("pack_selection", pin_pack_choices(context, ["mozaikspay"]))
@@ -102,11 +105,11 @@ def test_fixture_records_the_live_evidence():
 
 
 @pytest.mark.parametrize("index", [0, 1, 2, 3], ids=["attempt1", "attempt2", "attempt3", "attempt4"])
-def test_live_attempt_saves_user_management_as_platform_identity(persistence, index, caplog):
+def test_live_attempt_saves_user_management_as_platform_identity(persistence, index, caplog, approve_replay_concept):
     store, _, summary = persistence
 
     with caplog.at_level(logging.INFO):
-        context, result = _save_attempt(index)
+        context, result = _save_attempt(index, approve_replay_concept)
 
     assert result["outcome"] == "saved", result
     experience = detach(context.get("experience_spec"))
@@ -193,9 +196,9 @@ def _plan_from_saved_design(context: ContextVariablesBridge) -> dict:
     return plan
 
 
-def test_plan_from_the_saved_live_design_passes_review(persistence):
+def test_plan_from_the_saved_live_design_passes_review(persistence, approve_replay_concept):
     models = _load_models()
-    context, result = _save_attempt(0)
+    context, result = _save_attempt(0, approve_replay_concept)
     assert result["outcome"] == "saved", result
     plan_context = ContextVariablesBridge({
         **context.snapshot(), "workflow_name": "AppGenerator",

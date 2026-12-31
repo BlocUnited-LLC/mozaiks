@@ -956,7 +956,10 @@ def test_general_chat_transcript_scopes_every_principal_but_the_shared_developme
 
     class _Persistence:
         async def fetch_general_chat_transcript(self, **query):
-            return {"chat_id": query["general_chat_id"], "user_id": "victim", "messages": [{"content": "private"}]}
+            return {
+                "app_id": query["app_id"], "chat_id": query["general_chat_id"],
+                "user_id": "victim", "messages": [{"content": "private"}],
+            }
 
     monkeypatch.setattr(sessions_router, "persistence_manager", _Persistence())
     app = FastAPI()
@@ -1616,7 +1619,8 @@ def test_every_studio_route_refuses_an_anonymous_visitor(monkeypatch) -> None:
 
     defined: set[tuple[tuple[str, ...], str]] = set()
     guarded: set[tuple[tuple[str, ...], str]] = set()
-    for route in studio.app.routes:
+    # Included routers are lazy on newer FastAPI. Exercise the mounted paths below too.
+    for route in (*studio.app.routes, *studio.overview_router.routes):
         if not isinstance(route, APIRoute):
             continue
         key = (tuple(sorted(route.methods)), route.path)
@@ -1630,12 +1634,21 @@ def test_every_studio_route_refuses_an_anonymous_visitor(monkeypatch) -> None:
         if key in _STUDIO_ROUTES_WITHOUT_A_PRINCIPAL:
             assert not calls, f"{key}: listed as serving a caller before sign-in"
     assert _STUDIO_ROUTES_WITHOUT_A_PRINCIPAL <= defined
-    assert guarded == defined - _STUDIO_ROUTES_WITHOUT_A_PRINCIPAL
+    review = "/api/studio/apps/{dashboard}/advisor/{advisor}/review"
+    overview_routes = {(("GET",), review)} | {
+        (("POST",), review + suffix) for suffix in ("/confirm", "/cancel", "/reconcile")
+    }
+    assert overview_routes <= guarded
+    assert guarded == (defined - _STUDIO_ROUTES_WITHOUT_A_PRINCIPAL) | overview_routes
 
     _off(monkeypatch, "public")
     visitor = TestClient(studio.app, raise_server_exceptions=False, client=LAN, base_url=HERE)
     for method, path in (
         ("GET", "/api/studio/apps"),
+        ("GET", "/api/studio/apps/notes/advisor/thread/review"),
+        ("POST", "/api/studio/apps/notes/advisor/thread/review/confirm"),
+        ("POST", "/api/studio/apps/notes/advisor/thread/review/cancel"),
+        ("POST", "/api/studio/apps/notes/advisor/thread/review/reconcile"),
         ("POST", "/api/studio/apps"),
         ("GET", "/api/studio/build/history"),
         ("GET", "/api/studio/apps/notes/billing"),

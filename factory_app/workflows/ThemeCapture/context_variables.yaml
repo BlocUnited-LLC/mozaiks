@@ -3,6 +3,14 @@
 # The interview owns clarification; analysis proceeds directly to assembly.
 
 definitions:
+  concept_artifact_version_id:
+    type: string
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
+    model_visible: false
+    description: Exact approved ValueEngine summary for this build.
+    source: {type: state, default: null}
   theme_background_picker_ready:
     type: bool
     authority_class: closed_writer_routing_state

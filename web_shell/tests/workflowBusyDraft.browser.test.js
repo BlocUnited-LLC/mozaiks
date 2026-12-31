@@ -66,6 +66,7 @@ test('an early workflow message is recoverable in its own chat and resends only 
         const setWorkflowMessages = noop;
         const waitingForInput = Boolean(pendingWorkflowReply);
         const lastErrorIdRef = useRef(null);
+        const savedAskRef = useRef(null);
         ${composerState}
         ${sendHandler}
         ${snapshotMerger}
@@ -203,6 +204,7 @@ test('an early workflow message is recoverable in its own chat and resends only 
     ['workflow', 'app', 'owner', 'Study', 'chat-a'],
   ]) {
     await page.evaluate(next => window.switchRoom(next), scope);
+    assert.deepEqual(errors, [], `Room change in ${scope[0]} reported a browser error`);
     await receipt(attempts[2]);
     await expect(input).toHaveValue('');
     await expect(page.getByText('View unsent message')).toHaveCount(0);

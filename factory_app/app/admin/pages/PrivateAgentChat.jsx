@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { History, LockKeyhole, Plus, Send } from 'lucide-react'
 import { WorkflowChat } from '@mozaiks/chat-ui'
 import { Button, Modal, useMentionComposer, withMentionRows } from '@mozaiks/chat-ui/ui'
+import { useOverviewReview } from './OverviewReview.jsx'
 import { studioFetch } from './studioApi.js'
 
 // A private advisor is text-only. It has no artifact canvas.
@@ -99,7 +100,9 @@ function FirstQuestion({ name, lifecycle, onSend, disabled, mentions }) {
       <p className="hidden font-semibold text-primary sm:block">Mozaiks</p>
       <p className="text-base leading-relaxed">How can I help with {name || 'this app'}?</p>
     </div>
-    {withMentionRows(mentions, null)}
+    {mentions && <div role="log" aria-label="Agent messages" aria-relevant="additions">
+      {withMentionRows(mentions, null)}
+    </div>}
     {picker.panel}
     <div className="flex items-end gap-2">
       {picker.trigger}
@@ -126,7 +129,10 @@ function FirstQuestion({ name, lifecycle, onSend, disabled, mentions }) {
 
 export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, name, lifecycle, checking, historyEnabled,
   chatAction, chatNotice, replyActions, mentions }) {
-  const [thread, setThread] = useState(null)
+  // An explicit host selection (including a new draft) takes precedence over a tab's saved review.
+  const review = useOverviewReview({ advisor, dashboardAppId, actorId,
+    restoreOrigin: mentions?.initialConversationId === undefined })
+  const [thread, setThread] = useState(() => review.origin ? { id: review.origin } : null)
   const [restoreId, setRestoreId] = useState(() => mentions?.initialConversationId ?? null)
   const [restoreFailed, setRestoreFailed] = useState(false)
   const [history, showHistory] = useState(false)
@@ -151,6 +157,7 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
         setRestoreFailed(true)
         return
       }
+      review.select(restoreId)
       setThread({ id: restoreId })
       setRestoreId(null)
     }).catch(() => { if (!signal.aborted) setRestoreFailed(true) })
@@ -161,7 +168,7 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
   // dialog's focus trap and mount the selected thread before moving focus.
   useEffect(() => {
     if (history) return
-    const target = pendingFocus.current
+    const target = pendingFocus.current === conversation ? conversation.current : pendingFocus.current
     pendingFocus.current = null
     if (target?.isConnected) (target.querySelector('textarea:enabled') || target).focus()
   }, [history, thread])
@@ -182,8 +189,18 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
     pendingFocus.current = conversation.current
     showHistory(false)
     setAnswer('')
+    review.select(id)
     setThread(id ? { id } : null)
   }
+  if (review.target) return <div className="flex min-h-[24rem] min-w-0 flex-col">
+    <button type="button" className="min-h-11 self-start px-3 underline" onClick={() => {
+      pendingFocus.current = conversation
+      setThread({ id: review.returnToAdvisor() })
+    }}>Return to Overview</button>
+    <WorkflowChat key={review.target.chat_id} existingChatId={review.target.chat_id}
+      workflow={review.target.workflow_id} appId={advisor.appId} userId={actorId} inputBlocked={checking}
+      getAccessToken={advisor.getAccessToken} presentation="studio" />
+  </div>
   if (ready && restoreId !== null) {
     if (!restoreFailed) return <p role="status" className="p-5">Checking previous chat…</p>
     return <div className="p-5">
@@ -206,7 +223,7 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
           <History size={18} aria-hidden /><span className="hidden sm:inline">History</span>
         </button>}
         {(thread || mentions?.messages?.some(row => row.conversationId === null)) &&
-          <button type="button" aria-label="New chat" title="New chat" onClick={() => choose(null)}
+          <button type="button" disabled={review.awaiting} aria-label="New chat" title="New chat" onClick={() => choose(null)}
           className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg hover:bg-muted sm:px-2">
           <Plus size={18} aria-hidden /><span className="hidden sm:inline">New chat</span>
         </button>}
@@ -217,16 +234,17 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
       : <div className={thread ? 'flex min-h-[clamp(21rem,calc(100dvh-32rem),40rem)] min-w-0 flex-col sm:min-h-[clamp(15rem,calc(100dvh-31rem),44rem)]' : undefined}>
         <div ref={conversation} tabIndex={-1} role="group" aria-label="Private chat"
           className="min-h-0 flex-[1_0_16.5rem] sm:basis-60">
-          {thread ? <WorkflowChat key={thread.id || 'new'} workflow={advisor.workflow} appId={advisor.appId}
+          {thread ? review.canMount(thread.id) && <WorkflowChat inputBlocked={checking || review.blocked} key={thread.id || 'new'} workflow={advisor.workflow} appId={advisor.appId}
             userId={actorId} existingChatId={thread.id} freshSession={!thread.id} initialMessage={thread.message}
             initialContext={{ project_registry_id: advisor.projectRegistryId }} getAccessToken={advisor.getAccessToken}
             className="[&_.chat-feed-shell]:[--chat-feed-padding-bottom-base:0.5rem] [&_.chat-feed-shell]:[--chat-feed-padding-top-base:0.5rem] [&_.chat-feed-shell]:[--chat-bubble-stack-gap:0.5rem]"
             presentation="studio" showHeader={false} backgroundImage={null} onArtifact={textOnly}
             brandName="Mozaiks" assistantLabel="Mozaiks" composerLabel="Ask about this app"
             transcriptLabel="Private app conversation"
-            mentions={mentions} inputBlocked={checking}
+            mentions={mentions} onTurnSettled={review.onTurnSettled}
             onSessionChange={id => {
               activeSession.current = id
+              review.onSession(id)
               if (id && assigned.current !== id) {
                 const adoptDraft = !thread.id && !assigned.current
                 assigned.current = id
@@ -234,14 +252,14 @@ export default function PrivateAgentChat({ advisor, actorId, dashboardAppId, nam
               }
             }}
             onLatestMessage={message => {
-              if (!chatAction && !replyActions) return
               const reply = message?.sender === 'assistant' && !message.isStreaming
                 && message.agentName === (advisor.replyAgent || advisor.workflow)
                 && typeof message.content === 'string' && message.content.trim()
-              setAnswer(reply ? message.content : '')
+              if (chatAction || replyActions) setAnswer(reply ? message.content : '')
             }} />
             : <FirstQuestion key={draftKey} mentions={mentions} name={name} lifecycle={lifecycle} disabled={checking} onSend={message => setThread({ message })} />}
         </div>
+        {review.controls}
         {answer && replyActions?.(answer)}
       </div>}
     {history && ready && historyEnabled && !checking &&

@@ -44,6 +44,7 @@ import {
   clearStoredChatCacheSeed,
   clearStoredWorkflowChatId,
   getStoredActiveChatId,
+  newSavedAskCarrierId,
   getStoredActiveWorkflowName,
   getStoredArtifactPanelOpen,
   getStoredChatCacheSeed,
@@ -127,6 +128,9 @@ const ChatPage = () => {
   // can land in the same tick, and a state read would still name the chat we
   // just left. Same reason pendingTransitionIdRef exists below.
   const currentChatIdRef = useRef(null);
+  // Identity of a saved general transcript, never a workflow resume ID.
+  const savedAskRef = useRef(null);
+  const [acknowledgedAsk, setAcknowledgedAsk] = useState(null);
   // A server-created review successor can keep the same app preview mounted.
   const reviewContinuationRef = useRef(null);
   // A handed-off review run cannot announce revision success, even if its
@@ -135,6 +139,7 @@ const ChatPage = () => {
   const setCurrentChatId = useCallback((id) => {
     if (reviewContinuationRef.current?.chat_id !== id) reviewContinuationRef.current = null;
     if (revisionHandoffRef.current?.chatId !== id) revisionHandoffRef.current = null;
+    if (savedAskRef.current?.carrier !== id) savedAskRef.current = null;
     currentChatIdRef.current = id;
     _setCurrentChatId(id);
   }, []);
@@ -1236,8 +1241,18 @@ const ChatPage = () => {
   const currentUserId = user?.id || user?.user_id || user?.sub || getUserIdFromToken() || 'anonymous';
   const reviewOwnerRef = useRef(null);
   reviewOwnerRef.current = { app_id: currentAppId, user_id: currentUserId };
-  const composerScope = JSON.stringify([conversationMode, currentAppId, currentUserId, currentWorkflowName,
-    conversationMode === 'ask' ? activeGeneralChatId : currentChatId]);
+  const openingSavedAsk = queryMode === 'ask' && (searchParams.has('general_chat_id') || searchParams.has('generalChatId'));
+  if (openingSavedAsk && !conversationBootstrapRef.current && !savedAskRef.current) {
+    const ids = [...searchParams.getAll('general_chat_id'), ...searchParams.getAll('generalChatId')];
+    const valid = ids.length === 1 && searchParams.getAll('mode').length === 1
+      && queryGeneralChatId && !queryChatId && !urlWorkflowName && queryTriggerSource === 'chat'
+      && !queryFreshStart && !queryContextRaw && !queryActionId && !queryChangeClass && !queryArtifactVersionId
+      && [...searchParams.getAll('appId'), ...searchParams.getAll('app_id')].every(id => id === currentAppId);
+    savedAskRef.current = { appId: currentAppId, userId: currentUserId, id: valid ? queryGeneralChatId : null };
+  }
+  const composerScope = JSON.stringify([conversationMode, currentAppId, currentUserId,
+    conversationMode === 'ask' && savedAskRef.current ? null : currentWorkflowName,
+    conversationMode === 'ask' ? savedAskRef.current?.draftScope || savedAskRef.current?.id || activeGeneralChatId : currentChatId]);
   const removeRefusedMessage = useCallback((id, chatId) => {
     const omit = rows => withoutWorkflowSubmission(rows, id);
     setMessagesWithLogging(omit);
@@ -1690,7 +1705,7 @@ const ChatPage = () => {
   }, [pendingHarnessWorkflowStartError]);
   // A routed refinement can change the chat while this page remains mounted.
   useEffect(() => {
-    if (queryChatId === navigationChatIdRef.current) return;
+    if (openingSavedAsk || queryChatId === navigationChatIdRef.current) return;
     navigationChatIdRef.current = queryChatId;
     if (!queryChatId || queryFreshStart || queryChatId === currentChatId) return;
     wsRef.current?.close?.();
@@ -2062,16 +2077,36 @@ const ChatPage = () => {
     if (!api || !chatId) {
       return;
     }
+    const saved = savedAskRef.current;
+    if (saved && (!saved.id || saved.id !== chatId || saved.userId !== currentUserId || saved.appId !== currentAppId)) {
+      setConnectionStatus('error');
+      setLoading(false);
+      return;
+    }
     try {
       const transcript = await api.fetchGeneralChatTranscript(currentAppId, chatId, options);
-      if (!transcript) {
+      if (reviewOwnerRef.current.app_id !== currentAppId || reviewOwnerRef.current.user_id !== currentUserId
+        || saved !== savedAskRef.current) return;
+      if (saved && (saved.id !== chatId || conversationModeRef.current !== 'ask')) return;
+      if (saved && !saved.carrier) {
+        if (!transcript?.found || transcript.chat_id !== chatId || !Array.isArray(transcript.messages)
+          || transcript.app_id !== currentAppId || transcript.user_id !== currentUserId) {
+          setConnectionStatus('error');
+          setLoading(false);
+          return;
+        }
+        // Only a socket address. The server rechecks ownership on entry.
+        saved.carrier = newSavedAskCarrierId();
+        setCurrentChatId(saved.carrier);
+      }
+      if (!transcript || transcript.chat_id !== chatId || transcript.found === false) {
         return;
       }
       const normalized = (transcript.messages || [])
         .map(mapGeneralMessage)
         .filter(Boolean);
       generalMessagesCacheRef.current = normalized;
-      if (conversationMode === 'ask') {
+      if (conversationModeRef.current === 'ask') {
         setMessagesWithLogging(normalized);
       }
       setActiveGeneralChatId(transcript.chat_id);
@@ -2100,9 +2135,13 @@ const ChatPage = () => {
         return next;
       });
     } catch (err) {
+      if (saved && saved === savedAskRef.current) {
+        setConnectionStatus('error');
+        setLoading(false);
+      }
       console.error('❌ Failed to hydrate general chat transcript:', err);
     }
-  }, [api, conversationMode, currentAppId, mapGeneralMessage, setActiveGeneralChatId, setGeneralChatSummary, setGeneralChatSessions, setMessagesWithLogging]);
+  }, [api, conversationMode, currentAppId, currentUserId, setCurrentChatId, mapGeneralMessage, setActiveGeneralChatId, setGeneralChatSummary, setGeneralChatSessions, setMessagesWithLogging]);
 
   const updateArtifactPayload = useCallback((artifactId, updateFn) => {
     if (!updateFn) return;
@@ -2506,12 +2545,22 @@ const ChatPage = () => {
 
   // Connection checks can finish before Router commits a journey advance.
   // Always update the path and query together, even from the previous render.
+  const replaceSavedAskRoute = useCallback(chatId => {
+    const params = new URLSearchParams(location.search);
+    params.delete('generalChatId');
+    params.set('general_chat_id', chatId);
+    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, { replace: true });
+  }, [location, navigate]);
+
   const replaceWorkflowRoute = useCallback((chatId, workflow) => {
     const params = new URLSearchParams(location.search);
     if (params.get('chat_id') === String(chatId)
       && params.get('mode') === 'workflow'
       && params.get('workflow') === workflow
       && (!pathWorkflowName || pathWorkflowName === encodeURIComponent(workflow))) return false;
+    params.delete('general_chat_id');
+    params.delete('generalChatId');
+    params.delete('force_ask');
     params.set('chat_id', String(chatId));
     params.set('workflow', workflow);
     params.set('mode', 'workflow');
@@ -2759,6 +2808,12 @@ const ChatPage = () => {
         if (nextMode === 'general') {
           setConversationMode('ask');
           const generalId = payload.general_chat_id || payload.chat_id;
+          if (wsRef.current?.generalChatId) {
+            if (savedAskRef.current?.pendingNew || wsRef.current.generalChatId !== generalId
+              || savedAskRef.current?.id !== generalId) return;
+            if (savedAskRef.current.draftScope?.[1] === generalId) savedAskRef.current.draftScope = null;
+            setAcknowledgedAsk(wsRef.current);
+          }
           if (generalId) {
             setActiveGeneralChatId(generalId);
             setGeneralChatSummary({
@@ -2767,7 +2822,7 @@ const ChatPage = () => {
               lastUpdatedAt: payload.last_updated_at || payload.timestamp || null,
               lastSequence: payload.general_chat_sequence,
             });
-            if (!generalHydrationPendingRef.current) {
+            if (!wsRef.current?.generalChatId && !generalHydrationPendingRef.current) {
               generalHydrationPendingRef.current = true;
               Promise.resolve(hydrateGeneralTranscript(generalId)).finally(() => {
                 generalHydrationPendingRef.current = false;
@@ -2795,9 +2850,19 @@ const ChatPage = () => {
       case 'general_session_created': {
         const payload = data.data || {};
         const generalId = payload.general_chat_id || payload.chat_id;
+        const saved = savedAskRef.current;
+        if (saved && (!saved.pendingNew || saved.pendingNew !== wsRef.current
+          || saved.carrier !== currentChatId || saved.id === generalId || typeof generalId !== 'string')) return;
         if (generalId) {
           generalMessagesCacheRef.current = [];
           escalationCardInjectedRef.current = false; // reset per new ask session
+          const connection = wsRef.current;
+          if (saved) {
+            saved.pendingNew = null;
+            saved.id = generalId;
+            connection.generalChatId = generalId;
+            replaceSavedAskRoute(generalId);
+          }
           setActiveGeneralChatId(generalId);
           setGeneralChatSummary({
             chatId: generalId,
@@ -2809,6 +2874,10 @@ const ChatPage = () => {
           generalHydrationPendingRef.current = true;
           Promise.resolve(hydrateGeneralTranscript(generalId)).finally(() => {
             generalHydrationPendingRef.current = false;
+            if (saved && saved === savedAskRef.current && !saved.pendingNew
+              && connection === wsRef.current && saved.id === generalId) {
+              setAcknowledgedAsk(connection);
+            }
           });
         }
         refreshGeneralSessions();
@@ -4040,6 +4109,11 @@ const ChatPage = () => {
         const errorCode = data.error_code || data.data?.error_code;
         const errorChatId = data.data?.chat_id || data.chat_id;
         if (errorChatId && currentChatId && errorChatId !== currentChatId) return;
+        if (errorCode === 'GENERAL_CHAT_CREATE_FAILED' && savedAskRef.current?.pendingNew) {
+          savedAskRef.current.pendingNew = null;
+          setConnectionStatus('error');
+          wsRef.current?.close();
+        }
         const messageId = data.data?.client_message_id || data.client_message_id;
         const state = data.data?.delivery_state || data.delivery_state;
         if (['CHAT_BUSY', 'CHAT_LOCK_BUSY', 'CHAT_LOCK_UNAVAILABLE'].includes(errorCode)) {
@@ -4144,6 +4218,7 @@ const ChatPage = () => {
     void workflowConfig.fetchWorkflowConfigs();
     // Keep the routed session active across catalog recovery. Clearing a matching
     // ID would tear down its live socket as the saved transcript starts to replay.
+    if (savedAskRef.current) return;
     if (queryFreshStart || (queryChatId && !currentChatId)) {
       setActiveChatId(active => !queryFreshStart && active === queryChatId ? active : null);
     }
@@ -4199,7 +4274,8 @@ const ChatPage = () => {
   useEffect(() => {
     if (!api) return;
     if (!workflowConfigLoaded) return;
-    if (currentChatId) return;
+    if (currentChatId || currentChatIdRef.current) return;
+    if (savedAskRef.current) return;
     if (queryDeferStart) {
       setLoading(false);
       pendingStartRef.current = false;
@@ -4467,6 +4543,7 @@ const ChatPage = () => {
     if (!currentAppId) return;
     if (!currentChatId) return;
     if (validatingChatIdRef.current) return;
+    if (savedAskRef.current?.carrier === currentChatId) return;
     if (validatedChatIdRef.current === currentChatId) return;
 
     validatingChatIdRef.current = true;
@@ -4621,7 +4698,10 @@ const ChatPage = () => {
     socketParams.set('workflow', urlWorkflowName);
     socketParams.set('mode', 'workflow');
   }
-  const socketSearch = socketParams.toString();
+  // Catalog discovery and consuming the original query cannot change the
+  // identity of a saved general conversation. Neither should reconnect it.
+  const savedSocket = currentChatId && savedAskRef.current?.carrier === currentChatId;
+  const socketSearch = savedSocket ? '' : socketParams.toString();
 
   // Connect to streaming when API becomes available and chat ID exists
   useEffect(() => {
@@ -4649,6 +4729,8 @@ const ChatPage = () => {
       && pending.userId === currentUserId) return;
     pendingJourneyRouteRef.current = null;
 
+    const savedAsk = savedSocket ? savedAskRef.current : null;
+    if (savedAsk && (savedAsk.appId !== currentAppId || savedAsk.userId !== currentUserId)) return;
     const routeParams = new URLSearchParams(socketSearch);
     const routeChatId = routeParams.get('chat_id');
     const routeWorkflowName = workflowConfig.resolveKnownWorkflowName(routeParams.get('workflow'));
@@ -4823,12 +4905,14 @@ const ChatPage = () => {
             if (!connection || wsRef.current !== connection) {
               return;
             }
+            if (savedAsk?.pendingNew === connection) savedAsk.pendingNew = null;
             console.error('❌ WebSocket error:', error);
             setConnectionStatus('error');
             setConnectionInitialized(false);
             connectionInProgressRef.current = false;
             setLoading(false);
-            setTimeout(() => {
+            // A rejected saved attachment needs an explicit retry, never a spin loop.
+            if (!savedAsk) setTimeout(() => {
               setConnectionRetryNonce((prev) => prev + 1);
             }, 250);
           },
@@ -4836,6 +4920,7 @@ const ChatPage = () => {
             if (!connection || wsRef.current !== connection) {
               return;
             }
+            if (savedAsk?.pendingNew === connection) savedAsk.pendingNew = null;
             // console.debug('WebSocket connection closed');
             setConnectionStatus('disconnected');
             setConnectionInitialized(false);
@@ -4846,7 +4931,7 @@ const ChatPage = () => {
             // Retrying a deliberate close raced the reconnect this effect was
             // already making for the new chat, so a sequence transition opened
             // two sockets for one chat and the server evicted the live one.
-            if (shouldReconnectAfterClose(closeInfo)) {
+            if (!savedAsk && shouldReconnectAfterClose(closeInfo)) {
               setTimeout(() => {
                 setConnectionRetryNonce((prev) => prev + 1);
               }, 250);
@@ -4857,6 +4942,7 @@ const ChatPage = () => {
         currentChatId, // Pass the existing chat ID
         {
           suppressHistoryReplay,
+          ...(savedAsk ? { transportPurpose: 'ask_carrier', suppressHistoryReplay: true, generalChatId: savedAsk.id } : {}),
         }
       );
 
@@ -4868,11 +4954,14 @@ const ChatPage = () => {
         return () => {};
       }
       connection.chatId = currentChatId;
+      if (savedAsk) connection.generalChatId = savedAsk.id;
       setWs(connection);
       wsRef.current = connection;
   // console.debug('WebSocket connection established:', !!ws);
       return () => {
         if (connection) {
+          // A replacement can install its socket before the old onClose runs.
+          if (savedAsk?.pendingNew === connection) savedAsk.pendingNew = null;
           connection.close();
           // console.debug('WebSocket connection closed');
         }
@@ -4977,6 +5066,7 @@ const ChatPage = () => {
 
     // Query the workflow transport type and use WebSocket connection
     const connectWithCorrectTransport = async () => {
+      if (savedAsk) return connectWebSocket();
       try {
         // Prefer the active chat's workflow over the URL because transitions
         // can briefly leave the previous workflow in location.search.
@@ -5061,16 +5151,27 @@ const ChatPage = () => {
       // Reset the in-progress flag when component unmounts
       connectionInProgressRef.current = false;
     };
-  }, [activeChatId, api, chatNavigationPending, currentAppId, currentUserId, workflowConfigLoaded, currentChatId, urlWorkflowName, currentWorkflowName, activeWorkflowName, rememberWorkflowChatSession, resolveKnownWorkflowName, connectionRetryNonce, location.pathname, location.hash, socketSearch, setActiveChatId, setActiveWorkflowName, setCurrentChatId, setCurrentWorkflowName, setMessagesWithLogging, workflowConfig]);
+  }, [savedSocket ? null : activeChatId, api, chatNavigationPending, currentAppId, currentUserId,
+    workflowConfigLoaded, currentChatId, savedSocket ? null : urlWorkflowName,
+    savedSocket ? null : currentWorkflowName, savedSocket ? null : activeWorkflowName,
+    savedSocket ? null : rememberWorkflowChatSession, resolveKnownWorkflowName, connectionRetryNonce,
+    location.pathname, location.hash, socketSearch, setActiveChatId, setActiveWorkflowName, setCurrentChatId,
+    setCurrentWorkflowName, setMessagesWithLogging, workflowConfig]);
 
   // Retry connection function
   const retryConnection = useCallback(() => {
+    const saved = savedAskRef.current;
+    if (saved?.id && !saved.carrier) {
+      setConnectionStatus('connecting');
+      void hydrateGeneralTranscript(saved.id);
+      return;
+    }
     if (!workflowConfigLoaded) {
       void workflowConfig.fetchWorkflowConfigs();
     } else if (currentChatId || linkedAskChat) {
       setConnectionRetryNonce(value => value + 1);
     }
-  }, [currentChatId, linkedAskChat, workflowConfigLoaded]);
+  }, [currentChatId, linkedAskChat, workflowConfigLoaded, hydrateGeneralTranscript]);
 
   // Subscribe to DynamicUIHandler updates and insert tool_call render events into chat messages
   useEffect(() => {
@@ -5496,6 +5597,8 @@ const ChatPage = () => {
   };
 
   const sendMessage = async (messageContent) => {
+    if (conversationMode === 'ask' && savedAskRef.current &&
+      (savedAskRef.current.pendingNew || waitingForSavedAsk || wsRef.current !== acknowledgedAsk)) return false;
 
     if (conversationMode === 'workflow' && currentWorkflowName === 'AppReview') {
       submittedRefinementModelRef.current = { chatId: currentChatId, model: refinementModelRef.current };
@@ -5811,7 +5914,7 @@ const ChatPage = () => {
   const {
     ensureGeneralMode,
     startNewGeneralSession,
-    handleSelectGeneralChat,
+    handleSelectGeneralChat: selectGeneralChat,
     ensureWorkflowMode,
     resumeWorkflowSession,
     handleSelectWorkflowSession,
@@ -5840,7 +5943,7 @@ const ChatPage = () => {
     messagesRef,
     setIsSidePanelOpen,
     setCurrentArtifactMessages,
-    currentChatId,
+    currentChatId: savedSocket ? null : currentChatId,
     setCurrentChatId,
     activeChatId,
     sanitizeVisibleWorkflowMessages,
@@ -5890,6 +5993,26 @@ const ChatPage = () => {
     applySessionRouterState,
   });
 
+  const handleSelectGeneralChat = useCallback(chatId => {
+    const saved = savedAskRef.current;
+    if (!saved) return selectGeneralChat(chatId);
+    if (!chatId || saved.id === chatId) return;
+    // A new selection gets its own attachment only after owner verification.
+    wsRef.current?.close();
+    wsRef.current = null;
+    setWs(null);
+    setCurrentChatId(null);
+    savedAskRef.current = { id: chatId, appId: currentAppId, userId: currentUserId };
+    setConnectionStatus('connecting');
+    generalMessagesCacheRef.current = [];
+    setMessagesWithLogging([]);
+    replaceSavedAskRoute(chatId);
+    void hydrateGeneralTranscript(chatId);
+  }, [selectGeneralChat, currentAppId, currentUserId, setCurrentChatId,
+    setMessagesWithLogging, replaceSavedAskRoute, hydrateGeneralTranscript]);
+
+  const waitingForSavedAsk = conversationMode === 'ask' && Boolean(savedAskRef.current)
+    && (!ws || acknowledgedAsk !== ws || connectionStatus !== 'connected' || ws.generalChatId !== activeGeneralChatId);
   const waitingForLinkedAsk = linkedAskChat && (currentChatId !== queryChatId
     || connectionStatus !== 'connected' || wsRef.current?.chatId !== queryChatId);
   const handleConversationModeChange = useCallback(mode => {
@@ -5935,7 +6058,6 @@ const ChatPage = () => {
     isSidePanelOpen,
     layoutMode,
     activeGeneralChatId,
-    setActiveGeneralChatId,
     generalHydrationPendingRef,
     hydrateGeneralTranscript,
     workflowMessagesCacheRef,
@@ -5963,8 +6085,21 @@ const ChatPage = () => {
   });
 
   const handleStartGeneralChat = useCallback(() => {
-    startNewGeneralSession();
-  }, [startNewGeneralSession]);
+    const saved = savedAskRef.current;
+    if (!saved) return startNewGeneralSession();
+    // The same socket will switch conversations. Its previous acknowledgement
+    // must not authorize a second create or a send while we wait for the new ID.
+    if (saved.pendingNew || waitingForSavedAsk || !wsRef.current || wsRef.current !== acknowledgedAsk) return;
+    // Isolate text typed after New Chat from the old conversation. Keep
+    // this local scope stable across the server assigning its new chat ID.
+    saved.draftScope = ['creating', saved.id];
+    saved.pendingNew = wsRef.current;
+    setAcknowledgedAsk(null);
+    if (!startNewGeneralSession()) {
+      saved.pendingNew = null;
+      setConnectionStatus('error');
+    }
+  }, [startNewGeneralSession, waitingForSavedAsk, acknowledgedAsk]);
 
   // Force Ask mode once when transitioning away from the primary chat routes
   useEffect(() => {
@@ -6357,7 +6492,7 @@ const ChatPage = () => {
       onComposerChange={changeDraft}
       rejectedDraft={recoveredWorkflowDraft}
       sendDisabled={workflowSendDisabled}
-      waitingForConnection={waitingForWorkflowSocket || waitingForLinkedAsk}
+      waitingForConnection={waitingForWorkflowSocket || waitingForLinkedAsk || waitingForSavedAsk}
       structuredOutputs={getWorkflow(currentWorkflowName)?.structuredOutputs || {}}
       startupMode={workflowConfig?.getWorkflowConfig(currentWorkflowName)?.startup_mode}
       onRetry={retryConnection}
@@ -6599,7 +6734,7 @@ const ChatPage = () => {
         onComposerChange={changeDraft}
         rejectedDraft={recoveredWorkflowDraft}
         sendDisabled={workflowSendDisabled}
-        waitingForConnection={waitingForWorkflowSocket || waitingForLinkedAsk}
+        waitingForConnection={waitingForWorkflowSocket || waitingForLinkedAsk || waitingForSavedAsk}
         structuredOutputs={getWorkflow(currentWorkflowName)?.structuredOutputs || {}}
         startupMode={uiStartupMode}
         onRetry={retryConnection}

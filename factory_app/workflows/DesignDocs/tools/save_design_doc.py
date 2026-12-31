@@ -12,7 +12,7 @@ from factory_app.workflows._shared.document_revision import (
     document_revision_baseline,
     document_revision_context,
 )
-from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows._shared.platform.build_target import require_build_binding, stock_export
 from factory_app.workflows._shared.revision_app_source import (
     design_revision_source,
     revision_baseline_required,
@@ -32,7 +32,7 @@ from logs.logging_config import get_workflow_logger
 from mozaiksai.core.artifacts import persist_summary_artifact
 from mozaiksai.core.artifacts.models import BuildRecord
 from mozaiksai.core.artifacts.summary_artifacts import verified_summary_payload
-from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore
+from mozaiksai.core.data.persistence.artifact_store import BuilderArtifactStore, concept_build_input
 from mozaiksai.core.data.persistence.persistence_manager import AG2PersistenceManager
 from mozaiksai.core.runtime.persistence.collection_writes import MissingCreateDefaults
 from mozaiksai.core.runtime.persistence.intent_loader import (
@@ -1401,6 +1401,22 @@ async def save_design_docs_bundle(
     revision_scope = _cv_get(context_variables, "revision_scope")
     build_mode = "revision" if binding.phase == "refinement" else "genesis"
 
+    concept_id = _cv_get(context_variables, "concept_artifact_version_id")
+    if stock_export(context_variables) and not concept_id:
+        raise ValueError("DesignDocs requires the approved concept pin")
+    if concept_id:
+        from factory_app.workflows._shared.rebuild_provenance import approved_concept
+        from mozaiksai.core.artifacts import get_artifact_store
+
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("DesignDocs requires the approved concept owner")
+        _, approved = await approved_concept(get_artifact_store().get_build_record, binding, user_id, concept_id)
+        projection = await BuilderArtifactStore().get_concept(app_id=app_id)
+        if (not projection or projection.get("review_id") != approved["review_id"]
+                or projection.get("reviewed_by") != user_id or projection.get("status") != "approved"
+                or projection.get("ConceptOverview") != approved.get("concept_overview")
+                or concept_build_input(projection["Blueprint"]) != detach(_cv_get(context_variables, "concept_blueprint"))):
+            raise ValueError("DesignDocs concept projection differs from the reviewed input")
     try:
         document_baseline = document_revision_baseline(context_variables)
         selected_context = document_revision_context(context_variables)
@@ -1701,7 +1717,11 @@ async def save_design_docs_bundle(
         source_chat_id=str(chat_id) if chat_id else None,
     )
 
+    inputs = document_baseline.document.canonical_inputs_version if document_baseline else (
+        {"concept": concept_id} if concept_id else None
+    )
     design_record = await persist_summary_artifact(
+        build_binding=binding if concept_id else None,
         app_id=app_id,
         artifact_kind="design_docs",
         artifact_key="design_docs",
@@ -1722,8 +1742,8 @@ async def save_design_docs_bundle(
         author_user_id=str(user_id) if user_id else None,
         revision_mode=str(build_mode or "").strip().lower() == "revision",
         parent_version_id=document_baseline.document.id if document_baseline else None,
-        canonical_inputs_version=document_baseline.document.canonical_inputs_version if document_baseline else None,
-        input_artifact_kinds=() if document_baseline else ("concept",),
+        canonical_inputs_version=inputs,
+        input_artifact_kinds=() if inputs is not None else ("concept",),
     )
     if isinstance(context_variables, dict):
         context_variables["design_docs_artifact_version_id"] = design_record.id
