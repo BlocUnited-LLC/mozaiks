@@ -204,11 +204,17 @@ export function withMentionRows(mentions, conversationId, messages = [], rendere
   const result = []
   let next = 0
   function append(row) {
-    result.push(<div key={'mention-' + row.id}
-      className="min-w-0 whitespace-pre-wrap break-words rounded-xl border border-border bg-muted/30 px-4 py-3">
-      <p className="text-sm font-semibold text-primary">{row.role === 'user' ? 'You → ' : ''}{row.agentName}</p>
-      <p>{row.content}</p>
-      {row.pending && <p role="status" className="text-sm text-muted-foreground">Waiting for a reply…</p>}
+    const sender = row.role === 'user' ? 'user' : 'agent'
+    result.push(<div key={'mention-' + row.id} data-mention-role={sender} className="message-container flex min-w-0 justify-start px-0">
+      <div className={sender + '-message message min-w-0'}>
+        <div className="flex min-w-0 flex-col">
+          <div className={'message-header ' + (sender === 'user' ? 'justify-end' : 'justify-start')}>
+            <span className={'msg-sender-chip ' + sender}>{sender === 'user' ? 'You → ' : ''}{row.agentName}</span>
+          </div>
+          <div className="message-body w-full whitespace-pre-wrap [overflow-wrap:anywhere]">{row.content}</div>
+          {row.pending && <p role="status" className="text-sm text-muted-foreground">Waiting for a reply…</p>}
+        </div>
+      </div>
     </div>)
   }
   rendered.forEach((element, i) => {

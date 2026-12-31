@@ -18,6 +18,16 @@ const available=value=>({available:true,value});
 const baseline={summary:{app:{name:'First app',description:'A real app description.',lifecycle_state:'building',
   current_build_run:{phase:'genesis',active_workflow_id:'ThemeCapture',updated_at:'2026-11-28T00:00:00Z'}}},
   usage:null,runs:null};
+// A tab change, document link, or agent reply must never start a workflow.
+const noWorkflow = {
+  name: 'no-workflow',
+  setup(builder) {
+    builder.onResolve({ filter: /^@mozaiks\/chat-ui\/(hooks\/useWorkflowStart\.js|context\/ChatUIContext)$/ },
+      args => ({ path: args.path, namespace: 'no-workflow' }))
+    builder.onLoad({ filter: /.*/, namespace: 'no-workflow' }, () => ({ contents:
+      'export const useChatUI=()=>({user:{id:"owner"}}); export const useWorkflowStart=()=>({startWorkflow(){throw Error("Unexpected workflow")}})' }))
+  },
+}
 const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAN0lEQVR4nO3QQREAMAgDQYokNKGpdstUBZ+Ngcvsqb4vFpebcQcIECBAgAABAgQIECBAgACBLzAE8wJrmpI3GgAAAABJRU5ErkJggg==';
 const firstBrand={dashboard_app_id:'first',preview_images:{logo:png,banner:png}};
 const brandingPath='/api/studio/apps/first/branding';
@@ -53,7 +63,7 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
     alias:{react:path.join(shell,'node_modules/react'),'react-dom':path.join(shell,'node_modules/react-dom'),
       'react-router-dom':path.join(shell,'node_modules/react-router-dom'),'react-icons':path.join(shell,'node_modules/react-icons'),
       '@mozaiks/chat-ui/ui':path.join(root,'chat-ui/src/ui/index.js'),'@mozaiks/chat-ui/admin':path.join(root,'chat-ui/src/admin')},
-    plugins:[{name:'fixture-boundaries',setup(builder){
+    plugins:[noWorkflow,{name:'fixture-boundaries',setup(builder){
       builder.onResolve({filter:/^@mozaiks\/chat-ui$/},()=>({path:'chat',namespace:'fixture'}));
       builder.onResolve({filter:/^@mozaiks\/chat-ui\/workspace$|\/(useAppStudioData|useStudioSessionKey|useStudioAnalytics|useWorkspaceApps|useWorkspaceStudioData)\.js$/},args=>({path:args.path,namespace:'fixture'}));
       builder.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:
@@ -308,9 +318,9 @@ test('portfolio and overview distinguish unavailable data from zero at phone and
   for(const read of brandingReads) assert.deepEqual(read,{path:brandingPath,method:'GET',authorization:'Bearer fixture-token'});
 });
 
-test('private Overview keeps chat scoped across Docs, history, and project changes', async t => {
+function privateBundle(workflow = noWorkflow) {
   const overview = path.join(pages, 'PrivateAppOverview.jsx')
-  const bundle = await build({
+  return build({
     stdin: { loader: 'jsx', resolveDir: shell, contents: [
       "import { useState } from 'react'",
       "import { createRoot } from 'react-dom/client'",
@@ -332,24 +342,27 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
       '      messages:[{conversationId:saved === "draft" ? null : saved, id:"saved", role:"agent", agentName:"Oak",',
       '        content:"Saved response",timestamp:"2026-01-02T10:00:00Z"}]}} />',
       '  if (project === "embedded") return <PrivateAppOverview actorId="owner" dashboardAppId="my-app" name="My app"',
-      '    showHighlights targetAppId="target" buildRegistryId="build" {...state}',
+      '    showHighlights targetAppId="target" buildRegistryId="build" projectExtras={<p>Owner operations</p>} {...state}',
       '    advisor={{ workflow: "StudioAdvisor", replyAgent: "AdvisorAgent", appId: "studio", projectRegistryId: "build" }} />',
+      '  if (project === "fresh") return <StudioPrivateOverview dashboardAppId={project}',
+      '    registeredApp={{app_id: project, lifecycle_state:"draft", build_registry_id:"registry-fresh", chat_app_id:"studio"}} />',
       '  if (project === "unlinked") return <PrivateAppOverview actorId="owner" dashboardAppId={project} />',
       '  if (project === "reply-actions") return <PrivateAppOverview actorId="owner" dashboardAppId={project}',
       '    advisor={{ workflow: "StudioAdvisor", replyAgent: "AdvisorAgent", appId: "studio", projectRegistryId: "build" }}',
       '    replyActions={reply => <p data-reply="">{reply}</p>} />',
       '  return project && <StudioPrivateOverview dashboardAppId={project} name="Lesson Ledger"',
-      '    registeredApp={{app_id: project, build_registry_id: "registry-" + project, chat_app_id: "studio"}} />',
+      '    registeredApp={{app_id: project, lifecycle_state:"building", active_workflow_id:"ThemeCapture", active_chat_id:"design-chat", build_registry_id: "registry-" + project, chat_app_id: "studio"}} />',
       '}',
       'createRoot(document.getElementById("root")).render(<BrowserRouter><View /></BrowserRouter>)',
     ].join('\n') },
     bundle: true, write: false, jsx: 'automatic', format: 'esm', loader: { '.js': 'jsx', '.png': 'dataurl' },
     nodePaths: [path.join(shell, 'node_modules')],
     alias: { ...reactAlias, '@mozaiks/chat-ui/ui': path.resolve(shell, '../chat-ui/src/ui/index.js') },
-    plugins: [{ name: 'session-boundary', setup(builder) {
-      builder.onResolve({ filter: /^@mozaiks\/chat-ui$/ }, () => ({ path: 'chat', namespace: 'fixture' }))
+    plugins: [workflow, { name: 'session-boundary', setup(builder) {
+      builder.onResolve({ filter: /^@mozaiks\/chat-ui(\/workspace)?$/ }, () => ({ path: 'chat', namespace: 'fixture' }))
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
         resolveDir: shell, loader: 'jsx', contents: [
+          'export const WorkspaceLayout = ({children}) => children',
           'const setPageHasAssistant = active => { window.assistant = active }',
           'export const useChatUI = () => ({ user: {id: "owner"}, setPageHasAssistant })',
           'export const WorkflowChat = props => {',
@@ -360,13 +373,70 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
       }))
     } }],
   })
+}
+
+test('Project only opens a completed build request in the originating selection', async t => {
+  // Hold the successful response body after fetch. Exercise the real navigation hook,
+  // including the case where aborting a fetch can no longer prevent a response.
+  const bundle = await privateBundle({
+    name: 'held-build',
+    setup(builder) {
+      builder.onResolve({ filter: /^@mozaiks\/chat-ui\/hooks\/useWorkflowStart\.js$/ },
+        () => ({ path: path.resolve(root, 'chat-ui/src/hooks/useWorkflowStart.js') }))
+      builder.onResolve({ filter: /\/context\/ChatUIContext$/ }, () => ({ path: 'chat', namespace: 'fixture' }))
+      builder.onResolve({ filter: /^\.\.\/adapters\/api$/ }, () => ({ path: 'api', namespace: 'held-build' }))
+      builder.onLoad({ filter: /.*/, namespace: 'held-build' }, () => ({ contents:
+        'export async function authFetch(url, init) { window.buildRequests.push([url, JSON.parse(init.body)]);' +
+        ' return { ok: true, json: () => new Promise(resolve => { window.releaseBuild = resolve }) } }' }))
+    },
+  })
   const browser = await chromium.launch()
   t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  for (const selection of ['Agent Chat', 'another app', 'same project']) await t.test(selection, async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    page.setDefaultTimeout(5000)
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url())
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div><script type="module" src="/app.js"></script>' })
+      if (url.pathname === '/app.js') return route.fulfill({ contentType: 'application/javascript', body: bundle.outputFiles[0].text })
+      if (url.pathname === '/api/studio/apps/fresh/launch') return route.fulfill({ json: { status: 'no_build' } })
+      if (url.pathname === '/api/studio/build/history') return route.fulfill({ json: { app_id: 'fresh', artifact_versions: [] } })
+      return route.abort()
+    })
+    await page.goto('https://studio.test')
+    await page.evaluate(() => { window.buildRequests = []; window.changeApp('fresh') })
+    await page.getByRole('tab', { name: 'Project' }).click()
+    await page.getByRole('button', { name: 'Start build' }).click()
+    await page.waitForFunction(() => Boolean(window.releaseBuild))
+    if (selection === 'Agent Chat') await page.getByRole('tab', { name: 'Agent Chat' }).click()
+    if (selection === 'another app') await page.evaluate(() => window.changeApp('unlinked'))
+    if (selection !== 'same project') await expect(page.getByRole('tab', { name: 'Agent Chat', selected: true })).toBeVisible()
+    await page.evaluate(() => window.releaseBuild({ workflow_id: 'ValueEngine', chat_id: 'new-chat' }))
+    assert.equal(page.url(), 'https://studio.test/' + (selection === 'same project' ? 'chat?mode=workflow&workflow=ValueEngine&chat_id=new-chat' : ''))
+    assert.deepEqual(await page.evaluate(() => window.buildRequests.map(([url, body]) =>
+      [url, body.trigger_source, body.workflow_id, body.build_registry_id])), [['/api/workflows/trigger', 'manual', 'ValueEngine', 'registry-fresh']])
+  })
+})
+
+test('private Overview keeps chat scoped across Project, history, and project changes', async t => {
+  const bundle = await privateBundle()
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  for (const width of [390, 1280]) {
+    await t.test(width + 'px', t => checkPrivateOverview(t, browser, bundle, width))
+  }
+})
+
+async function checkPrivateOverview(t, browser, bundle, width) {
+  const page = await browser.newPage({ viewport: { width, height: 844 } })
+  t.after(() => page.close())
   page.setDefaultTimeout(4000)
   const errors = [], requests = []
   let revoked = false
   let analyticsTarget = 'target'
+  let ownerId = 'owner', rowTarget = 'target', buildRegistry = 'build', run = null
+  let imported = false
   page.on('pageerror', error => errors.push(error.message))
   await page.route('**/*', async route => {
     const request = route.request()
@@ -377,6 +447,24 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
     if (url.pathname === '/api/studio/analytics/apps/my-app') return route.fulfill({ json: {
       app: { app_id: analyticsTarget }, registry, metrics: { mrr: available(36), paying_users: available(0) },
     } })
+    if (url.pathname === '/api/studio/apps') return route.fulfill({ json: { apps: [
+      { app_id: 'target', build_registry_id: buildRegistry, owner_user_id: ownerId,
+        status: imported ? 'active' : run ? 'building' : 'draft', current_build_run: run, chat_app_id: 'studio' },
+    ] } })
+    if (url.pathname === '/api/studio/apps/my-app/launch') return route.fulfill({ json: imported ? { status: 'no_build' } : {
+      status: 'ready', artifact_version_id: 'bundle-4', filename: 'target-bundle-4.zip',
+    } })
+    if (url.pathname === '/api/studio/apps/my-app/launch/bundle-4/download') return route.fulfill({
+      contentType: 'application/zip', body: 'fixture-only',
+    })
+    if (url.pathname === '/api/studio/apps/lesson-ledger/launch') return route.fulfill({ json: { status: 'no_build' } })
+    if (url.pathname === '/api/studio/build/history' && url.searchParams.get('build_registry_id') === 'build') {
+      return route.fulfill({ json: { app_id: 'target', artifact_versions: imported ? [] : [
+        { id: 'design?2', app_id: rowTarget, build_family: 'design_docs', version_number: 2 },
+        { id: 'design?1', app_id: rowTarget, build_family: 'design_docs', version_number: 1 },
+        { id: 'deleted', app_id: rowTarget, build_family: 'concept', lifecycle_status: 'deleted' },
+      ] } })
+    }
     if (url.pathname === '/api/studio/build/history') return route.fulfill({ json: {
       app_id: 'lesson-ledger', artifact_versions: [
         { id: 'brief?2', app_id: 'lesson-ledger', build_family: 'concept', version_number: 2 },
@@ -407,10 +495,16 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
   assert.equal(await page.evaluate(() => window.assistant), true)
   assert.deepEqual(requests, [])
   await chat.press('ArrowRight')
-  await expect(page.getByRole('tab', { name: 'Docs' })).toBeFocused()
-  const docs = page.getByRole('list', { name: 'Recent project documents' })
-  await expect(docs.getByRole('link')).toHaveCount(1)
-  await expect(docs.getByRole('link')).toHaveAttribute('href', '/apps/lesson-ledger/building?document=brief%3F2')
+  const project = page.getByRole('tab', { name: 'Project', exact: true })
+  await expect(project).toBeFocused()
+  await expect(page.getByRole('tab')).toHaveText(['Agent Chat', 'Project'])
+  const panel = page.getByRole('tabpanel', { name: 'Project' })
+  await expect(panel.getByRole('link', { name: 'Open Idea & value' })).toHaveAttribute('href', '/apps/lesson-ledger/building?document=brief%3F2')
+  await expect(panel.getByRole('link', { name: /^Open / })).toHaveCount(1)
+  await expect(panel.getByRole('link', { name: 'Continue build' })).toHaveAttribute('href', /design-chat/)
+  await expect(panel.getByRole('list', { name: 'Build steps' })).toBeVisible()
+  await expect(panel.getByText('All versions (1)')).toBeVisible()
+  await expect(workflow).toHaveCount(0)
   await page.keyboard.press('Home')
   await expect(chat).toBeFocused()
   await expect(composer).toHaveValue('What’s next?')
@@ -474,11 +568,15 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
   }
   await page.evaluate(() => window.changeApp('unlinked'))
   await expect(page.getByText(/Chat will be available/)).toBeVisible()
+  await project.click()
+  await expect(panel).toContainText('once a build is linked')
+  await expect(panel.getByRole('link')).toHaveCount(0)
   await expect.poll(() => page.evaluate(() => window.assistant)).toBe(false)
   await page.evaluate(() => window.changeApp(null))
   await expect.poll(() => page.evaluate(() => window.assistant)).toBe(false)
   assert.deepEqual(requests, [
     ['/api/studio/build/history?build_registry_id=registry-lesson-ledger&limit=100', 'Bearer fixture-owner'],
+    ['/api/studio/apps/lesson-ledger/launch', 'Bearer fixture-owner'],
     ...Array.from({ length: 7 }, () => ['/api/studio/apps/lesson-ledger/advisor/sessions', 'Bearer fixture-owner']),
   ])
   requests.length = 0
@@ -526,8 +624,10 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
         window.addressed.push([option.id, text, conversationId])
         if (window.addressed.length === 1) throw new Error('Delivery failed. Try again.')
         const row = { agentName: option.label, conversationId, timestamp: new Date().toISOString() }
-        window.updateOwner({ lifecycle: 'active', mentions: { ...mentions, messages: [
-          { ...row, id: 'q', role: 'user', content: text },
+        const question = { ...row, id: 'q', role: 'user', content: text }
+        window.updateOwner({ lifecycle: 'active', mentions: { ...mentions, messages: [{ ...question, pending: true }] } })
+        window.deliverReply = () => window.updateOwner({ lifecycle: 'active', mentions: { ...mentions, messages: [
+          question,
           { ...row, id: 'a', role: 'agent', content: '<b>Start small</b>' },
           { ...row, id: 'other', role: 'agent', content: 'Different conversation', conversationId: 'different' },
         ] } })
@@ -567,11 +667,77 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
   await expect(composer).toHaveValue('@Oak What now?')
   await composer.press('Enter')
   await expect(composer).toHaveValue('')
+  const log = page.getByRole('log', { name: 'Agent messages' })
+  await expect(log.getByRole('status')).toHaveText('Waiting for a reply…')
+  await composer.fill('Follow-up draft')
+  await composer.focus()
+  await page.evaluate(() => window.deliverReply())
+  await expect(log.locator('.agent-message .message-body')).toHaveText('<b>Start small</b>')
+  await expect(log.locator('.user-message .message-body')).toHaveText('What now?')
+  await expect(log.locator('b')).toHaveCount(0)
+  await expect(log.getByRole('status')).toHaveCount(0)
+  await expect(composer).toBeFocused()
+  await expect(composer).toHaveValue('Follow-up draft')
   await expect(page.getByText('<b>Start small</b>', { exact: true })).toBeVisible()
   await expect(page.getByText('Different conversation')).toHaveCount(0)
   assert.deepEqual(await page.evaluate(() => window.addressed), [['one', 'What now?', null], ['one', 'What now?', null]])
   await expect(workflow).toHaveCount(0)
 
+  requests.length = 0
+  ownerId = 'other-owner'
+  await project.click()
+  await expect(panel.getByRole('alert')).toContainText('Couldn’t verify')
+  ownerId = 'owner'
+  buildRegistry = 'other-build'
+  const denied = page.waitForResponse('**/api/studio/apps')
+  await panel.getByRole('button', { name: 'Try again' }).click()
+  await denied
+  await expect(panel.getByRole('alert')).toContainText('Couldn’t verify')
+  assert.deepEqual(requests.map(([url]) => url), ['/api/studio/apps', '/api/studio/apps'])
+  buildRegistry = 'build'
+  rowTarget = 'another-app'
+  await panel.getByRole('button', { name: 'Try again' }).click()
+  await expect(panel).toContainText('Could not verify')
+  await expect(panel.getByRole('link')).toHaveCount(0)
+  await expect(panel.getByText('Owner operations')).toHaveCount(0)
+  assert.ok(!requests.some(([url]) => url.endsWith('/launch')))
+  rowTarget = 'target'
+  await panel.getByRole('button', { name: 'Try again' }).click()
+  await expect(panel.getByRole('link', { name: 'Open build' })).toHaveAttribute('href', '/apps/my-app/building')
+  await expect(panel.getByRole('button', { name: 'Start build' })).toHaveCount(0)
+  await expect(panel.getByText('Owner operations')).toBeVisible()
+  await panel.getByText('All versions (2)').click()
+  await expect(panel.getByRole('link', { name: /Design · Version 1/ })).toHaveAttribute('href', '/apps/my-app/building?document=design%3F1')
+  const download = page.waitForEvent('download')
+  await panel.getByRole('button', { name: 'Download app bundle' }).click()
+  assert.equal((await download).suggestedFilename(), 'target-bundle-4.zip')
+  assert.deepEqual(requests.slice(-2), [
+    ['/api/studio/apps/my-app/launch', 'Bearer fixture-owner'],
+    ['/api/studio/apps/my-app/launch/bundle-4/download', 'Bearer fixture-owner'],
+  ])
+  await chat.click()
+  run = { build_id: 'unprepared', active_chat_id: 'not-ready', phase: 'genesis', active_workflow_id: 'DesignDocs' }
+  await project.click()
+  await expect(panel.getByRole('link', { name: 'Open build' })).toHaveAttribute('href', '/apps/my-app/building')
+  await expect(panel.getByRole('button', { name: 'Download app bundle' })).toBeVisible()
+  await expect(panel.locator('a[href*="not-ready"]')).toHaveCount(0)
+  assert.ok(!requests.some(([url]) => url.includes('recover-saved-app')))
+  await chat.click()
+  // An active import can have neither generated documents nor an accepted bundle.
+  // Its source preparation route is still the only way to begin the build.
+  imported = true
+  run = null
+  const noBundle = page.waitForResponse('**/api/studio/apps/my-app/launch')
+  await project.click()
+  await noBundle
+  await expect(panel.getByText('No documents yet')).toBeVisible()
+  await expect(panel.getByRole('link', { name: 'Open build' })).toHaveAttribute('href', '/apps/my-app/building')
+  await expect(panel.getByRole('button', { name: 'Download app bundle' })).toHaveCount(0)
+  assert.ok(!requests.some(([url]) => url.includes('recover-saved-app')))
+  await chat.click()
+  await expect(composer).toHaveValue('Follow-up draft')
+  await expect(log.locator('.agent-message')).toHaveCount(1)
+  await expect(workflow).toHaveCount(0)
   requests.length = 0
   await page.goto('https://studio.test/?restore=draft')
   const saved = page.getByText('Saved response', { exact: true })
@@ -631,7 +797,7 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
   assert.deepEqual(await page.evaluate(() => [!!window.lookedUp, !!window.delivered]), [false, false])
   assert.deepEqual(requests, [])
   assert.deepEqual(errors, [])
-})
+}
 
 test('Overview waits for a verified receipt and never resubmits an ambiguous confirmation', async t => {
   const hook = path.join(pages, 'OverviewReview.jsx')
