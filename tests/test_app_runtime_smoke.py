@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
+import runpy
 import shutil
 import site
 import stat
@@ -21,12 +23,14 @@ import tempfile
 import threading
 import time
 from contextlib import suppress
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import httpx
 import pytest
 import yaml
 
@@ -42,6 +46,10 @@ from factory_app.workflows.AppGenerator.tools.app_validation import (
     run_app_bundle_acceptance_gate,
 )
 from mozaiksai.control_plane.validation_evidence import normalize_validation_evidence
+from mozaiksai.core.workflow.generator_support.module_smoke_fixtures import (
+    ModuleSmokeFixture,
+    SmokeFixtureParam,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SMOKE_PREFIX = "mozaiks_runtime_smoke_"
@@ -225,23 +233,33 @@ def test_declared_response_envelopes_keep_canonical_members_with_declared_metada
 
 
 class _CrudRun:
-    """Just enough of a smoke run for one owned entity's two-user CRUD checks, with scripted responses."""
+    """Just enough of a smoke run for one owned entity's two-user CRUD checks, with scripted responses.
 
-    def __init__(self, module, respond):
+    ``effective(action, principal)`` is the principal a call is sent as, as the
+    real run selects roles and scopes per action; by default the caller's own.
+    """
+
+    def __init__(self, module, respond, *, effective=None):
         self.load = SimpleNamespace(modules=[module], subscriptions_config=None)
         self.last_exception_path = None
+        self.last_principal = None
         self.outcomes: dict[str, tuple] = {}
         self.fixtures: dict[tuple[str, str], object] = {}
+        self.principals: dict[str, object] = {}
         self._respond = respond
+        self._effective = effective or (lambda _action, principal: principal)
 
     # The real positive-failure path, so its message is the one the repair agent sees.
     record_positive_failure = app_runtime_smoke._SmokeRun.record_positive_failure
 
     def principal(self, label):
-        return SimpleNamespace(label=label, user_id=f"user-{label}", workspace_id=None, token=label)
+        return app_runtime_smoke._Principal(label=label, user_id=f"user-{label}", token=label, workspace_id=None)
 
     async def call(self, method, module, action, principal, params):
-        status, body = self._respond(action, principal.label, params)
+        self.last_principal = self._effective(action, principal)
+        # The observer user behind the caller, also for a fixture actor that keeps A's user ID.
+        who = principal.user_id.removeprefix("user-")
+        status, body = self._respond(action, who, params)
         return status, body, f"{status} {body}"
 
     def record(self, check, passed, message, *, path=None, **details):
@@ -252,9 +270,19 @@ class _CrudRun:
         self.outcomes[check] = (None, reason, None)
 
 
-def _get_checks(monkeypatch, get_schema, respond):
-    """Run the CRUD checks of an owned notes entity whose get action declares ``get_schema``."""
-    stored = {"note_id": "n1", "owner_id": "user-A"}
+def _get_checks(monkeypatch, get_schema, respond, *, get_input=None, listed_by_a=None, stored_owner="user-A",
+                owner_field="owner_id", tenancy="per_user", list_fixture_roles=None, get_fixture_roles=None,
+                effective=None, run_out=None):
+    """Run the CRUD checks of an owned notes entity whose get action declares ``get_schema``.
+
+    With ``listed_by_a`` set, the entity also has a list action, and A's list
+    returns A's record only when ``listed_by_a`` is True. ``stored_owner`` is
+    the owner the stored record carries. ``list_fixture_roles`` declares a list
+    fixture whose actor keeps A's user ID with those roles. ``get_fixture_roles``
+    declares a get fixture with those roles that binds 'id' to the stored
+    note_id, as a get fixture must.
+    """
+    stored = {"note_id": "n1", "owner_id": stored_owner}
 
     async def stored_record(run, entity, record_id):
         return dict(stored) if record_id == "n1" else None
@@ -264,22 +292,44 @@ def _get_checks(monkeypatch, get_schema, respond):
         name="notes", action_api_surface_map={}, action_entitlement_map={},
         action_schemas_map={
             "create_notes": {"input": {}, "output": {"type": "object", "properties": {"item": {"type": "object"}}}},
-            "get_notes": {"input": {}, "output": get_schema},
+            "get_notes": {"input": get_input or {}, "output": get_schema},
+            "list_notes": {"input": {}, "output": {"type": "object", "properties": {"items": {"type": "array"}}}},
         },
     )
+    actions = {"create": "create_notes", "get": "get_notes"}
+    if listed_by_a is not None:
+        actions["list"] = "list_notes"
     entity = app_runtime_smoke._Entity(
-        module="notes", entity="Note", id_field="note_id", owner_field="owner_id", tenancy="per_user",
-        actions={"create": "create_notes", "get": "get_notes"},
+        module="notes", entity="Note", id_field="note_id", owner_field=owner_field, tenancy=tenancy,
+        actions=actions,
         collection={"name": "notes", "search_by": "note_id", "fields": [{"name": "note_id"}, {"name": "owner_id"}]},
     )
 
     def responses(action, who, params):
         if action == "create_notes":
             return 201, {"item": {"note_id": "n1"}}
+        if action == "list_notes":
+            return 200, {"items": [{"note_id": "n1"}] if who == "A" and listed_by_a else []}
         return respond(who, params.get("id"))
 
-    run = _CrudRun(module, responses)
+    run = _CrudRun(module, responses, effective=effective)
+    if list_fixture_roles is not None:
+        run.fixtures[("notes", "list_notes")] = ModuleSmokeFixture(
+            action="list_notes", roles=list_fixture_roles, setup=[], params=[],
+        )
+    if get_fixture_roles is not None:
+        run.fixtures[("notes", "get_notes")] = ModuleSmokeFixture(
+            action="get_notes", roles=get_fixture_roles, setup=[],
+            params=[SmokeFixtureParam(field="id", source="record", record_field="note_id")],
+        )
+
+        async def absent_key(_run, _module, _entity):
+            return "smoke-missing-note"  # this fake run has no Mongo to search for an absent key
+
+        monkeypatch.setattr(app_runtime_smoke, "_missing_get_lookup", absent_key)
     asyncio.run(app_runtime_smoke._crud(run, entity))
+    if run_out is not None:
+        run_out.append(run)
     return {check.rsplit(".", 1)[1]: outcome for check, outcome in run.outcomes.items() if "get" in check}
 
 
@@ -343,6 +393,116 @@ def test_a_get_that_misses_a_record_names_the_canonical_get_key(monkeypatch):
     assert ("The probe sent A's record 'note_id' ('n1') as id: get_notes finds a record by 'note_id' "
             "because notes declares search_by: note_id. If the implementation looks records up by another "
             "field, look them up by 'note_id'.") in message
+
+
+_LOOKUP_MISS = "So A can read it and no fixture or setup can change this request: the get's lookup did not find it."
+_FIXTURE_ROUTE = "This rejection does not establish an implementation defect."
+# The input a generated canonical get declares: one required string 'id', closed to anything else.
+_CANONICAL_GET_INPUT = {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"],
+                        "additionalProperties": False}
+
+
+def _viewer(_action, principal):
+    return replace(principal, roles=("viewer",))
+
+
+@pytest.mark.parametrize("options", [
+    pytest.param({}, id="same_principal"),
+    # The list and the get both ran with the same selected role: still one read scope.
+    pytest.param({"effective": _viewer}, id="same_selected_roles"),
+    pytest.param({"get_input": _CANONICAL_GET_INPUT}, id="canonical_id_only_input"),
+])
+def test_a_key_only_get_that_misses_a_record_its_owner_just_listed_is_an_implementation_failure(
+    monkeypatch, options,
+):
+    """Live run 53 (mozaiks#1198): an authored get looked records up by a client field, then by the
+    string '_id' without its ObjectId form. The owner, admitted by the runtime, had just listed its own
+    record, sent that record's key and got 404. The failure named fixtures.yaml, but a get fixture must
+    bind that same key to the tested row, so the contract repair was refused and the build ended."""
+    runs: list = []
+    outcomes = _get_checks(monkeypatch, RECORD_GET, lambda who, record_id: (404, {}), listed_by_a=True,
+                           run_out=runs, **options)
+
+    passed, message, path = outcomes["a_get"]
+    assert passed is False
+    assert path == "modules/notes/backend/service.py"
+    assert "fixtures.yaml" not in message and _FIXTURE_ROUTE not in message
+    assert ("get_notes declares no input besides 'id', the runtime admitted A, and A's own list_notes, sent as "
+            "the same user with the same roles and scopes, had just returned this record, which stores A as its "
+            f"owner. {_LOOKUP_MISS}") in message
+    # The decision belongs to that probe alone: the same action's role check, another
+    # actor, keeps the fixture route for the same 404.
+    run = runs[0]
+    run.record_positive_failure("role.notes.get_notes.holder_allowed", "No successful role-bearing execution.",
+                                module="notes", action="get_notes", status=404,
+                                path="modules/notes/backend/service.py")
+    assert run.outcomes["role.notes.get_notes.holder_allowed"][2] == "modules/notes/contracts/fixtures.yaml"
+
+
+@pytest.mark.parametrize(("status", "options"), [
+    pytest.param(404, {"get_input": {"type": "object", "properties": {"id": {"type": "string"},
+                                                                       "board_id": {"type": "string"}}}},
+                 id="another_input_a_fixture_can_supply"),
+    pytest.param(403, {}, id="refused_actor_a_fixture_can_replace"),
+    pytest.param(400, {}, id="rejected_input_a_fixture_can_replace"),
+    # Codex review of 78545d330: unproven visibility, such as a membership a setup
+    # call creates, is something a fixture can supply.
+    pytest.param(404, {"listed_by_a": False}, id="owner_list_did_not_show_the_record"),
+    pytest.param(404, {"listed_by_a": None}, id="no_list_to_prove_visibility"),
+    # #1293 refresh review: each piece of evidence must be proven, not assumed.
+    pytest.param(404, {"stored_owner": "user-B"}, id="failed_owner_check_proves_no_ownership"),
+    pytest.param(404, {"owner_field": None}, id="no_stored_owner_to_prove"),
+    pytest.param(404, {"list_fixture_roles": ["viewer"]}, id="list_fixture_keeps_the_user_with_other_roles"),
+    # A list run through a list fixture never counts, even when its actor has the get's roles:
+    # the fixture may supply setup and inputs the get never had.
+    pytest.param(404, {"list_fixture_roles": ["viewer"], "effective": _viewer},
+                 id="list_fixture_with_the_gets_roles"),
+    pytest.param(404, {"effective": lambda action, p: _viewer(action, p) if action == "list_notes" else p},
+                 id="list_selected_other_roles_than_the_get"),
+    pytest.param(404, {"effective": lambda action, p: replace(p, extra_scopes=("notes.read",))
+                       if action == "get_notes" else p},
+                 id="get_sent_with_other_token_scopes"),
+    # Every principal the run derives from A keeps A's user and workspace today; these pin
+    # that the rule still compares both.
+    pytest.param(404, {"effective": lambda action, p: replace(p, workspace_id="smoke-workspace-other")
+                       if action == "get_notes" else p},
+                 id="get_sent_in_another_workspace"),
+    pytest.param(404, {"effective": lambda action, p: replace(p, user_id="user-A2")
+                       if action == "get_notes" else p},
+                 id="get_sent_as_another_user"),
+    # Ownership is proven only for an owned collection, and a missing owner never matches a missing one.
+    pytest.param(404, {"tenancy": ""}, id="collection_without_owned_tenancy"),
+    pytest.param(404, {"tenancy": "per_workspace", "stored_owner": None}, id="no_owner_value_on_either_side"),
+])
+def test_a_get_miss_a_fixture_can_change_still_asks_for_one(monkeypatch, status, options):
+    options = {"listed_by_a": True, **options}
+    runs: list = []
+    outcomes = _get_checks(monkeypatch, RECORD_GET, lambda who, record_id: (status, {}), run_out=runs, **options)
+
+    _passed, message, path = outcomes["a_get"]
+    assert path == "modules/notes/contracts/fixtures.yaml"
+    assert _FIXTURE_ROUTE in message and _LOOKUP_MISS not in message
+    if options.get("stored_owner") == "user-B":
+        # The owner check still fails on its own, and has_record keeps the other checks running.
+        assert runs[0].outcomes["crud.notes.notes.a_create"][0] is False
+        assert runs[0].outcomes["crud.notes.notes.b_get_isolated"][0] is not None
+    if "tenancy" in options:
+        # A's create check passed, so only the missing ownership evidence keeps the fixture route.
+        assert runs[0].outcomes["crud.notes.notes.a_create"][0] is True
+
+
+def test_a_get_miss_through_a_declared_get_fixture_never_claims_no_fixture_applies(monkeypatch):
+    """A declared get fixture already sends this 404 to the implementation, but the get then ran with
+    the fixture's actor, setup and inputs, so its message must not say that no fixture can change the
+    request. Here the list and the get share one read scope, so only the get fixture rules it out."""
+    outcomes = _get_checks(monkeypatch, RECORD_GET, lambda who, record_id: (404, {}), listed_by_a=True,
+                           get_input=_CANONICAL_GET_INPUT, get_fixture_roles=[])
+
+    assert outcomes["get_missing"][0] is True
+    passed, message, path = outcomes["a_get"]
+    assert passed is False
+    assert path == "modules/notes/backend/service.py"
+    assert _LOOKUP_MISS not in message and _FIXTURE_ROUTE not in message
 
 
 _ACTION_WRITTEN = {"write_mode": "module_action"}
@@ -1698,6 +1858,8 @@ def _served(payload, status=200):
     (_served({"text": None, "path": None}), (None, None)),
     (_served({"text": "RuntimeError: hidden"}, status=404), (None, None)),
     (_served(ValueError("not json")), (None, None)),
+    # The path pattern alone admits this one; only the '..' check drops it.
+    (_served({"text": "OSError: denied", "path": "modules/../../etc/passwd"}), ("OSError: denied", None)),
 ])
 async def test_contained_probe_reads_bounded_served_exception_detail(tmp_path, reply, expected):
     run = app_runtime_smoke._SmokeRun(tmp_path / "plan", None, "unused", lambda *_args, **_kwargs: None)
@@ -1709,8 +1871,6 @@ async def test_contained_probe_reads_bounded_served_exception_detail(tmp_path, r
 
 
 def _exception_record(message):
-    import logging
-
     try:
         raise RuntimeError(message)
     except RuntimeError:
@@ -1761,6 +1921,126 @@ async def test_smoke_call_middleware_binds_only_a_valid_call_id_for_the_request(
 
     assert seen == [expected]
     assert app_runtime_smoke._SMOKE_CALL.get() is None
+
+
+def _notes_run(app_root, *, contained):
+    """A real smoke run over one owned notes entity with create and list; each test scripts its HTTP client."""
+    run = app_runtime_smoke._SmokeRun(app_root, None, "unused", lambda *_args, **_kwargs: None)
+    run.external_probe = contained
+    module = SimpleNamespace(
+        name="notes", action_api_surface_map={}, action_entitlement_map={}, action_permissions_map={},
+        action_schemas_map={
+            "create_notes": {"input": {}, "output": {"type": "object", "properties": {"item": {"type": "object"}}}},
+            "list_notes": {"input": {}, "output": {"type": "object", "properties": {"items": {"type": "array"}}}},
+        },
+    )
+    run.load = SimpleNamespace(modules=[module], subscriptions_config=None, auth_contract=None)
+    entity = app_runtime_smoke._Entity(
+        module="notes", entity="Note", id_field="note_id", owner_field="owner_id", tenancy="per_user",
+        actions={"create": "create_notes", "list": "list_notes"},
+        collection={"name": "notes", "fields": [{"name": "note_id"}, {"name": "owner_id"}]},
+    )
+    return run, entity
+
+
+@pytest.mark.parametrize("contained", [True, False], ids=["contained", "in_process"])
+async def test_a_timeout_after_a_5xx_never_inherits_its_exception_file(tmp_path, contained):
+    """#1293 review (2026-12-27): attribution was cleared only once a response arrived, so a call that
+    timed out kept the file the previous call's 5xx named, and its repair went to that file."""
+    app_root = tmp_path / "app"
+    repo = app_root / "modules/notes/backend/repo.py"
+    repo.parent.mkdir(parents=True)
+    repo.write_text("def save():\n    raise RuntimeError('insert failed ' + 'x' * 2000)\n", encoding="utf-8")
+    save = runpy.run_path(str(repo))["save"]
+    run, entity = _notes_run(app_root, contained=contained)
+    served = app_runtime_smoke._ServedExceptionCapture(app_root)  # the app container's side
+    sent: list = []
+    lookups: list = []
+
+    async def post(url, json=None, headers=None):
+        sent.append(headers.get(app_runtime_smoke._SMOKE_CALL_HEADER))
+        try:
+            save()
+        except RuntimeError:
+            record = logging.LogRecord("mozaiks.workflow", logging.ERROR, str(repo), 2, "MODULE_ACTION_ERROR",
+                                       None, sys.exc_info())
+        if contained:
+            token = app_runtime_smoke._SMOKE_CALL.set(sent[-1])
+            served.emit(record)
+            app_runtime_smoke._SMOKE_CALL.reset(token)
+        else:
+            run.capture.records.append(record)
+        return _served({"detail": {"error_code": "EXECUTION_ERROR", "error": "Action 'create_notes' failed"}},
+                       status=500)
+
+    async def get(url, params=None, headers=None):
+        if url == "/__mozaiks_smoke_exception":
+            lookups.append(params["call"])
+            text, path = served.by_call.get(params["call"], (None, None))
+            return _served({"text": text, "path": path})
+        sent.append(headers.get(app_runtime_smoke._SMOKE_CALL_HEADER))
+        raise httpx.ReadTimeout("A's list never answered")
+
+    run.http = SimpleNamespace(post=post, get=get)
+    await app_runtime_smoke._crud(run, entity)
+
+    outcomes = {outcome.check.rsplit(".", 1)[1]: outcome for outcome in run.outcomes}
+    exception = "RuntimeError: insert failed " + "x" * 2000
+    # Each failed check keeps its own failed verdict and evidence; the app's answer stays bounded.
+    create = outcomes["a_create"]
+    assert create.passed is False
+    assert create.path == "modules/notes/backend/repo.py"
+    assert create.message.endswith(
+        "got 500 EXECUTION_ERROR: Action 'create_notes' failed; "
+        + (exception[:app_runtime_smoke._SERVED_EXCEPTION_LIMIT] if contained
+           else f"{exception} (at modules/notes/backend/repo.py:2)")
+        + "."
+    )
+    listed = outcomes["a_list"]
+    assert listed.passed is False
+    assert listed.message.endswith("got no response within 10s.")
+    assert listed.path == "modules/notes/backend/service.py"
+    assert run.last_exception_path is None
+    if contained:
+        # Only the 5xx asked for its exception, by its own call ID; the timed-out call had another.
+        assert len(set(sent)) == 2 and lookups == sent[:1]
+        assert set(served.by_call) == {sent[0]}
+    else:
+        assert sent == [None, None] and lookups == []
+
+
+async def test_contained_5xx_whose_exception_lookup_times_out_keeps_its_failed_status(tmp_path):
+    run = app_runtime_smoke._SmokeRun(tmp_path / "plan", None, "unused", lambda *_args, **_kwargs: None)
+    run.external_probe = True
+    run.last_exception_path = "modules/notes/backend/repo.py"  # named by an earlier call's 5xx
+    failed = _served({"detail": {"error_code": "EXECUTION_ERROR", "error": "Action 'list_notes' failed"}}, status=500)
+    run.http = SimpleNamespace(post=AsyncMock(return_value=failed),
+                               get=AsyncMock(side_effect=httpx.ReadTimeout("the app did not answer")))
+    principal = run.principal("A")
+
+    status, _body, summary = await run._request("POST", "notes", "list_notes", principal, {})
+
+    assert (status, summary) == (500, "500 EXECUTION_ERROR: Action 'list_notes' failed")
+    assert run.last_exception_path is None
+    assert run.last_principal is principal
+    run.http.get.assert_awaited_once()
+
+
+async def test_a_call_records_the_principal_its_response_came_from(tmp_path):
+    """The owner-get evidence compares the principals calls were actually sent as, after role selection."""
+    run = app_runtime_smoke._SmokeRun(tmp_path / "plan", None, "unused", lambda *_args, **_kwargs: None)
+    module = SimpleNamespace(name="notes", action_permissions_map={"list_notes": ["notes.read"]})
+    role = SimpleNamespace(id="viewer", permissions=["notes.read"])
+    run.load = SimpleNamespace(modules=[module], auth_contract=SimpleNamespace(
+        authorization=SimpleNamespace(roles=[role])))
+    run._data_snapshot = AsyncMock(return_value={})
+    run.http = SimpleNamespace(get=AsyncMock(return_value=_served({"items": []})))
+    a = run.principal("A")
+
+    await run.call("GET", "notes", "list_notes", a, {})
+
+    assert run.last_principal is not a
+    assert (run.last_principal.user_id, run.last_principal.roles) == (a.user_id, ("viewer",))
 
 
 @pytest.mark.skipif(

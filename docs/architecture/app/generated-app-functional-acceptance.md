@@ -312,6 +312,21 @@ permissions and business rules. Fixture-backed failures, exceptions, timeouts,
 500 responses, incorrect successful results, and negative authorization,
 isolation, storage and event checks retain their implementation owners.
 
+One 404 is the implementation's: user A's canonical get of its own record, when
+the get declares no input besides `id` and has no fixture, the stored record
+carries A as its owner, and A's own list of that collection had just returned
+the record. That list must have run without a list fixture, as the same user and
+workspace with the same roles and token scopes as the get. A get fixture must
+bind its key to the tested row and may supply only declared inputs, a 404 means
+the runtime admitted A, and the list proves A can read the record under the
+get's scope, so no fixture or setup can change the request: the get's lookup did
+not find it (live run 53: a lookup by the string `_id` without its ObjectId
+form). Anything less keeps the fixture route: a failed owner check, a list
+prepared by a fixture (whose actor keeps A's user ID with the fixture's roles), a
+list and get sent with different roles or scopes, a 400 or 403, or a get with
+other inputs. The decision belongs to that probe alone; the same action's role
+check runs with a different actor and keeps the fixture route.
+
 These inputs extend the existing external observer and its source/image-bound
 receipt; they do not change the acceptance scope or the event-observation limit
 in ADR 0020. Fixture roles belong to synthetic observer principals, not real
@@ -475,7 +490,17 @@ independent promotion approval for adversarial code.
 
 **Results.** Each check passes, fails or did not run, with one message naming
 the action, the user, the expected response and the actual one. A 5xx carries
-the exception and the generated file and line it was raised from. The result is
+the exception and the generated file and line it was raised from. In contained
+mode that exception is logged in the app container, so the observer sends a
+random call ID with each action request. The app container keeps the latest
+exception its runtime logged for each call ID, for at most 256 calls, and serves it at
+`/__mozaiks_smoke_exception?call=<id>`, beside `/__mozaiks_smoke_ready`. After a
+5xx the observer asks only for its own call's exception, so a late exception
+from a call that timed out is never attributed to another call. The app is
+untrusted: its answer is flattened to one line of at most 500 characters, only
+adds text to a check that has already failed, and names a file only when it is a
+relative bundle path without `..`. Each request starts without attribution, so a
+timeout never names the file an earlier 5xx named. The result is
 persisted as `app_runtime_smoke_result` and inside
 `app_bundle_acceptance_result`. Failures join the bundle repair diagnostics with
 the file each one names:

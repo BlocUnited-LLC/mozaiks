@@ -1185,7 +1185,10 @@ class _SmokeRun:
         self.events: list[str] = []
         self.http: Any = None
         self.workspace_claims = False
+        # The latest request's attribution: the exception file a 5xx named, and
+        # the principal the request was sent as after role and scope selection.
         self.last_exception_path: str | None = None
+        self.last_principal: _Principal | None = None
         self.permission_denials: set[tuple[str, str]] = set()
         self.role_denials_checked: set[tuple[str, str]] = set()
         self.role_successes: set[tuple[str, str]] = set()
@@ -1211,10 +1214,16 @@ class _SmokeRun:
 
     def record_positive_failure(
         self, check: str, message: str, *, module: str, action: str, status: int | None, path: str,
+        fixture_can_change: bool = True,
     ) -> None:
-        """Resolve unproven inputs before asking implementation repair to alter behavior."""
+        """Resolve unproven inputs before asking implementation repair to alter behavior.
+
+        ``fixture_can_change`` is False only when this probe's own evidence
+        shows that no fixture or setup could change the request (see
+        _owner_get_miss). It never carries over to another probe or actor.
+        """
         declared = (module, action) in self.fixtures
-        needs_inputs = not declared and status in {400, 403, 404}
+        needs_inputs = not declared and status in {400, 403, 404} and fixture_can_change
         fixture_path = f"modules/{module}/contracts/fixtures.yaml"
         if needs_inputs:
             message += (
@@ -1429,6 +1438,10 @@ class _SmokeRun:
     async def _request(
         self, method: str, module: str, action: str, principal: _Principal, params: dict[str, Any],
     ) -> tuple[int, Any, str]:
+        # Attribution belongs to this request alone. A timeout returns before any
+        # exception lookup, and must not inherit the file an earlier 5xx named.
+        self.last_exception_path = None
+        self.last_principal = principal
         since = len(self.capture.records)
         rejected_since = len(self.rejected_events)
         self.emit("calling", module=module, action=action, principal=principal.label, method=method)
@@ -1469,7 +1482,6 @@ class _SmokeRun:
             summary += f": {detail}"
         elif isinstance(detail, list) and detail and isinstance(detail[0], Mapping):
             summary += f": {detail[0].get('msg')} at {detail[0].get('loc')}"
-        self.last_exception_path = None
         if response.status_code >= 500:
             if self.external_probe:
                 exception, self.last_exception_path = await self._served_exception_detail(call)
@@ -2298,6 +2310,42 @@ def _canonical_get_key_note(entity: _Entity, action: str, lookup_value: Any) -> 
             + (", accepting the string and its ObjectId form." if lookup == "_id" else "."))
 
 
+def _read_scope(principal: _Principal) -> tuple[Any, ...]:
+    """What the runtime authorizes a call by: the actor, its workspace, held roles and extra token scopes."""
+    return principal.user_id, principal.workspace_id, frozenset(principal.roles), frozenset(principal.extra_scopes)
+
+
+def _owner_get_miss(
+    run: _SmokeRun, module: Any, action: str, status: int | None, *,
+    listed_by: _Principal | None, read_by: _Principal | None,
+) -> bool:
+    """Whether A's canonical get of its own record missed where no fixture or setup could change the request.
+
+    A get fixture must bind its key to the tested row (fixture_record_identity)
+    and may supply only declared inputs, so a get declaring no input besides
+    'id' can differ only in actor and setup. This probe's own evidence must rule
+    both out, or the fixture rule stands:
+
+    - the get returned 404, so the runtime admitted its actor (a refused actor
+      gets 403, a rejected input 400), and no get fixture was declared;
+    - ``listed_by`` is set only when the stored record carries A as its owner and
+      A's own list, called without a list fixture (so no setup, inputs or roles
+      of its own), returned that record;
+    - the list ran as the same user and workspace, with the same roles and token
+      scopes, as the get (``read_by``), so A can read the record under the scope
+      the get ran with. A fixture's actor keeps A's user ID with other roles, so
+      a matching user ID alone proves nothing.
+
+    The get's lookup then did not find a record its owner can read (live run 53,
+    mozaiks#1198: an authored lookup by the string '_id' without its ObjectId
+    form, routed to a fixture the contract task was then refused for).
+    """
+    return (status == 404 and listed_by is not None and read_by is not None
+            and _read_scope(listed_by) == _read_scope(read_by)
+            and (module.name, action) not in getattr(run, "fixtures", {})
+            and set(_properties(_input_schema(module, action))) <= {"id"})
+
+
 async def _missing_get_lookup(run: _SmokeRun, module: Any, entity: _Entity) -> Any:
     """Find a bounded schema-valid absent key, without changing app data."""
     from jsonschema import Draft7Validator
@@ -2453,6 +2501,12 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
     else:
         run.record(f"{tag}.a_create", True, f"A created {entity.entity} {entity.id_field}={record_id!r}.")
     has_record = stored is not None
+    # Evidence for _owner_get_miss: the stored record carries A as its owner. A
+    # failed owner check leaves has_record true for the checks below, but never
+    # counts as proof that the record is A's to read.
+    owner = _owner_value(entity, a)
+    owner_stored = bool(stored is not None and owned and entity.owner_field and owner is not None
+                        and stored.get(entity.owner_field) == owner)
     get_fixture = getattr(run, "fixtures", {}).get((module.name, actions.get("get")))
     lookup_value = _lookup_value(entity, stored, fixture=get_fixture)
     no_lookup = f"the stored record has no value for canonical get lookup {entity.lookup_field!r}"
@@ -2461,10 +2515,14 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
         items = _items(body, _output_schema(module, actions["list"]))
         return None if items is None else [item.get(entity.id_field) for item in items if isinstance(item, Mapping)]
 
+    # The principal whose own list returned A's owned record, when that list had
+    # no fixture: no setup, inputs or roles of its own (see _owner_get_miss).
+    listed_by: _Principal | None = None
     if "list" in actions and (prepared := await _prepare_action_inputs(run, module, actions["list"], a, {})) is not None:
         status, body, summary = await run.call(
             _read_request_method(module, actions["list"], prepared[1]), entity.module, actions["list"], prepared[0], prepared[1],
         )
+        list_actor = run.last_principal
         listed = listed_ids(body)
         if not 200 <= status < 300 or listed is None:
             run.record_positive_failure(f"{tag}.a_list",
@@ -2475,6 +2533,9 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
                        f"{describe(actions['list'], 'A')} did not list A's own record {record_id!r} "
                        f"(listed {entity.id_field} values: {listed[:5]}).", path=path_repo)
         else:
+            if (owner_stored and record_id in listed
+                    and (module.name, actions["list"]) not in getattr(run, "fixtures", {})):
+                listed_by = list_actor
             run.record(f"{tag}.a_list", True,
                        f"A lists {len(listed)} record(s)" + (", including its own." if has_record else "."))
     get_schema = _output_schema(module, actions["get"]) if "get" in actions else {}
@@ -2516,10 +2577,19 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
                            f"{describe(actions['get'], 'A')}(id={lookup_value!r}) returned {status}, but "
                            f"{undeclared_get}, so A's record cannot be read from it.", path=path_manifest)
             elif not 200 <= status < 300 or not isinstance(record, Mapping) or record.get(entity.id_field) != record_id:
+                note = _canonical_get_key_note(entity, actions['get'], lookup_value)
+                lookup_miss = _owner_get_miss(run, module, actions["get"], status,
+                                              listed_by=listed_by, read_by=run.last_principal)
+                if lookup_miss:
+                    note += (f" {actions['get']} declares no input besides 'id', the runtime admitted A, and A's own"
+                             f" {actions['list']}, sent as the same user with the same roles and scopes, had just"
+                             " returned this record, which stores A as its owner. So A can read it and no fixture"
+                             " or setup can change this request: the get's lookup did not find it.")
                 run.record_positive_failure(f"{tag}.a_get",
                            f"{describe(actions['get'], 'A')}(id={lookup_value!r}): expected 2xx with A's record, got {summary}."
-                           + _canonical_get_key_note(entity, actions['get'], lookup_value),
-                           module=entity.module, action=actions["get"], status=status, path=failure_path())
+                           + note,
+                           module=entity.module, action=actions["get"], status=status, path=failure_path(),
+                           fixture_can_change=not lookup_miss)
             else:
                 run.record(f"{tag}.a_get", True, "A reads its own record by id.")
     if owned and "list" in actions:
