@@ -980,7 +980,10 @@ async def _save_contract(
     clear_included_usage_baseline: bool,
 ) -> dict[str, Any]:
     """Record a decided contract and publish it to the run's context."""
-    from factory_app.workflows._shared.platform.build_target import require_build_binding
+    from factory_app.workflows._shared.platform.build_target import (
+        require_build_binding,
+        stock_export,
+    )
 
     binding = require_build_binding(context_variables)
     app_id = binding.target_app_id
@@ -1027,7 +1030,15 @@ async def _save_contract(
             parent = app_inputs.get("subscription_contract")
         elif design_id is not None:
             saved_inputs = {"design_docs": design_id}
+            # subscription_design_context already verified this exact record for the owner.
+            pinned = design_context.get("design_docs_build_artifact") or {}
+            if concept_id := (pinned.get("canonical_inputs_version") or {}).get("concept"):
+                saved_inputs["concept"] = concept_id
+        # Preserve an unbound standalone save. It cannot attest a stock rebuild.
+        unbound_save = (not revision and app_inputs is None and not (saved_inputs or {}).get("concept")
+                        and not stock_export(context_variables))
         artifact = await persist_summary_artifact(
+            build_binding=None if unbound_save else binding,
             app_id=str(app_id),
             artifact_kind="subscription_contract",
             artifact_key="subscription_contract",
@@ -1036,7 +1047,7 @@ async def _save_contract(
             source_chat_id=str(chat_id) if chat_id else None,
             author_user_id=str(user_id) if user_id else None,
             revision_mode=str(build_mode or "").strip().lower() == "revision",
-            input_artifact_kinds=() if revision or app_inputs is not None else (("concept",) if design_id else ("concept", "design_docs")),
+            input_artifact_kinds=(("concept",) if design_id else ("concept", "design_docs")) if unbound_save else (),
             canonical_inputs_version=saved_inputs,
             parent_version_id=parent,
             resolve_current_parent=app_inputs is None,

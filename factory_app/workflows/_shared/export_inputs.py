@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows._shared.platform.build_target import require_build_binding, stock_export
 from factory_app.workflows._shared.theme_background import load_pinned_theme_capture
 from factory_app.workflows.DesignDocs.tools.save_design_doc import verify_generator_design_inputs
 from mozaiksai.core.artifacts.models import BuildRecord
@@ -72,10 +72,13 @@ async def export_input_versions(
             owned["theme_capture"] = theme.id
             if "theme_capture" in current_families:
                 current_families.remove("theme_capture")
+        elif stock_export(context) and "theme_capture" in current_families:
+            # No current lookup for an optional input that this build did not supply.
+            current_families.remove("theme_capture")
     for family, producer in _PRODUCERS.items():
         record_id = revision.design_record.id if family == "design_docs" and revision else context.get(f"{family}_artifact_version_id")
         if not record_id:
-            if revision or producer in predecessor_workflows:
+            if revision or producer in predecessor_workflows or stock_export(context):
                 raise ValueError(f"Missing exact {family} input from the preceding {producer} stage")
             if app_inputs is not None:
                 if family in app_inputs or (family == "subscription_contract" and resolve_subscription_contract(context) is not None):

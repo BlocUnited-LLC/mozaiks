@@ -884,13 +884,6 @@ def _project_retry_source(retry, monkeypatch):
 
 @pytest.fixture
 def subscription_retry(retry, monkeypatch):
-    from factory_app.workflows.DesignDocs.tools.save_design_doc import _experience_spec_to_yaml
-    from mozaiksai.core.workflow.generator_support.design_access_policy import (
-        access_policy_sha256,
-        explicit_module_writes,
-    )
-    from tests.factory_export_fixture import summary_record
-
     now = datetime.now(UTC) - timedelta(minutes=1)
     retry.source["run_build_binding"]["phase"] = "genesis"
     retry.source.pop("change_request_id")
@@ -899,6 +892,17 @@ def subscription_retry(retry, monkeypatch):
         trigger_meta={"trigger_source": "manual", "journey_id": "build"}, created_at=now + timedelta(seconds=3),
         subscription_contract_review_attempts=3, subscription_contract_edit_base={"failed": True},
     )
+    return _install_reviewed_design(retry, monkeypatch, now)
+
+
+def _install_reviewed_design(retry, monkeypatch, now):
+    from factory_app.workflows.DesignDocs.tools.save_design_doc import _experience_spec_to_yaml
+    from mozaiksai.core.workflow.generator_support.design_access_policy import (
+        access_policy_sha256,
+        explicit_module_writes,
+    )
+    from tests.factory_export_fixture import summary_record
+
     design = {"surfaces": [{
         "surface_id": "owner_list", "surface_kind": "module", "owner": "app", "primary_entities": ["ListItem"],
         "owned_mutations": ["create_list_item"], "custom_reads": ["export_list_items"],
@@ -1082,11 +1086,127 @@ async def test_recovered_subscription_review_renames_only_the_plan_label(subscri
     assert persist.await_args.kwargs["canonical_inputs_version"] == {"design_docs": retry.design.id}
 
 
+async def _pin_reviewed_concept(retry, monkeypatch):
+    from mozaiksai.core import artifacts
+    from mozaiksai.core.artifacts import summary_artifacts
+    from mozaiksai.core.session.build_binding import RunBuildBinding
+    from tests.test_dependency_graph_harness_cycle import MemoryBuildRecords
+
+    records = MemoryBuildRecords()
+    binding = RunBuildBinding.model_validate(retry.source["run_build_binding"])
+    summary = {"status": "approved", "review_id": "concept-review", "app_id": binding.target_app_id,
+               "app_name": "Borrow Desk", "concept_overview": "Lend tools", "build_id": binding.build_id,
+               "build_registry_id": binding.build_registry_id}
+    record = await summary_artifacts.persist_summary_artifact(
+        app_id=binding.target_app_id, artifact_kind="concept", summary_payload=summary,
+        build_binding=binding, source_workflow="ValueEngine", source_chat_id="approved-value",
+        author_user_id="owner", artifact_store=records,
+    )
+    retry.source["concept_artifact_version_id"] = record.id
+    retry.pm._default._docs["approved-value"] = {
+        "_id": "approved-value", "user_id": "owner", "app_id": "host", "workflow_name": "ValueEngine",
+        "status": 1, "concept_review_outcome": "approved", "value_manifest": deepcopy(summary),
+        "run_build_binding": binding.model_dump(), "concept_artifact_version_id": record.id,
+    }
+    monkeypatch.setattr(studio, "get_artifact_store", lambda: records)
+    monkeypatch.setattr(artifacts, "get_artifact_store", lambda: records)
+    monkeypatch.setattr(summary_artifacts, "get_artifact_store", lambda: records)
+    return records
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["missing", "stale", "owner", "binding", "source", "unapproved"])
+async def test_genesis_retry_refuses_changed_concept_before_launch(retry, monkeypatch, fault):
+    retry.source.update(workflow_name="ThemeCapture", build_mode="initial", trigger_meta={"journey_id": "build"})
+    retry.source["run_build_binding"]["phase"] = "genesis"
+    records = await _pin_reviewed_concept(retry, monkeypatch)
+    _project_retry_source(retry, monkeypatch)
+    concept = records.writes[0]
+    source = retry.pm._default._docs["approved-value"]
+    if fault == "missing":
+        del retry.source["concept_artifact_version_id"]
+    elif fault == "stale":
+        concept.lifecycle_status = "stale"
+    elif fault == "owner":
+        concept.commit_metadata.author_user_id = "other"
+    elif fault == "binding":
+        concept.commit_metadata.metadata["build_id"] = "replaced"
+    elif fault == "source":
+        source["concept_artifact_version_id"] = "different"
+    else:
+        source["concept_review_outcome"] = "cancelled"
+    before = deepcopy(retry.pm._default._docs)
+    with pytest.raises(HTTPException) as exc:
+        await launch(retry, workflow_id="ThemeCapture")
+    assert exc.value.status_code == 400
+    assert retry.pm._default._docs == before
+    assert len(records.writes) == 1
+
+
+async def _generator_retry_inputs(retry, monkeypatch):
+    from tests.factory_export_fixture import summary_record
+
+    records = await _pin_reviewed_concept(retry, monkeypatch)
+    concept = retry.source.pop("concept_artifact_version_id")
+    _install_reviewed_design(retry, monkeypatch, datetime.now(UTC) - timedelta(minutes=1))
+    design = retry.design
+    design.canonical_inputs_version = {"concept": concept}
+    contract = summary_record("subscription_contract", {"contract_required": False}, app="target")
+    contract.canonical_inputs_version = {"concept": concept, "design_docs": design.id}
+    binding = retry.source["run_build_binding"]
+    for record in (design, contract):
+        record.lifecycle_status = studio.ArtifactLifecycleStatus.CURRENT
+        record.commit_metadata.metadata.update(binding)
+        records.records[record.id] = record
+        retry.source[record.build_family + "_artifact_version_id"] = record.id
+    retry.parent.update(concept_artifact_version_id=concept)
+    retry.pm._default._docs[contract.source_chat_id] = {
+        "_id": contract.source_chat_id, "app_id": "host", "user_id": "owner", "status": 1,
+        "workflow_name": "SubscriptionContractDesigner", "run_build_binding": deepcopy(binding),
+        "subscription_contract": deepcopy(contract.commit_metadata.metadata["summary_payload"]),
+        "design_docs_artifact_version_id": design.id, "subscription_contract_artifact_version_id": contract.id,
+    }
+    retry.source["subscription_contract"] = {"contract_required": True, "untrusted": True}
+    return records
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["missing", "stale", "owner", "binding", "source", "edge", "payload", "projection"])
+async def test_genesis_retry_refuses_unverified_generator_inputs(retry, monkeypatch, fault):
+    retry.source["run_build_binding"]["phase"] = "genesis"
+    retry.source.update(build_mode="initial", trigger_meta={"journey_id": "build"})
+    records = await _generator_retry_inputs(retry, monkeypatch)
+    contract = records.records[retry.source["subscription_contract_artifact_version_id"]]
+    if fault == "missing":
+        del retry.source["subscription_contract_artifact_version_id"]
+    elif fault == "stale":
+        contract.lifecycle_status = "stale"
+    elif fault == "owner":
+        contract.commit_metadata.author_user_id = "other"
+    elif fault == "binding":
+        retry.design.commit_metadata.metadata["build_registry_id"] = "other"
+    elif fault == "source":
+        retry.pm._default._docs[contract.source_chat_id]["status"] = 2
+    elif fault == "edge":
+        contract.canonical_inputs_version["design_docs"] = "different"
+    elif fault == "payload":
+        retry.pm._default._docs[contract.source_chat_id]["subscription_contract"]["contract_required"] = True
+    else:
+        retry.docs[0]["content"] = "changed"
+    before = deepcopy(retry.pm._default._docs)
+    with pytest.raises(HTTPException) as error:
+        await launch(retry)
+    assert error.value.status_code == 400
+    assert retry.pm._default._docs == before
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("workflow", "participation", "options"), [
+    ("AgentGenerator", "autonomous", None),
     ("AppGenerator", "autonomous", None),
     ("AppGenerator", "guided", {}),
     ("AppGenerator", None, None),
+    ("ThemeCapture", None, None),
     ("DesignDocs", "guided", {
         "monetization": {"enabled": True, "mode": "auto", "revenue_model": "auto"},
         "provider_backed_capabilities": [{"intent_id": "monetization", "surfaces": ["pricing", "checkout"]}],
@@ -1105,7 +1225,11 @@ async def test_genesis_retry_does_not_inherit_refinement_or_failed_output(
     retry.source["trigger_meta"] = {"trigger_source": "transition", "journey_id": "build"}
     if participation is not None:
         retry.source["coding_participation"] = participation
-    _project_retry_source(retry, monkeypatch)
+    if workflow in {"ThemeCapture", "DesignDocs"}:
+        records = await _pin_reviewed_concept(retry, monkeypatch)
+        _project_retry_source(retry, monkeypatch)
+    else:
+        records = await _generator_retry_inputs(retry, monkeypatch)
     before = deepcopy(retry.source)
     result = await launch(retry, workflow_id=workflow)
     fresh = retry.pm._default._docs[result["chat_id"]]
@@ -1123,6 +1247,40 @@ async def test_genesis_retry_does_not_inherit_refinement_or_failed_output(
     next_session = retry.pm._default._docs[second["chat_id"]]
     assert next_session.get("coding_participation") == participation
     assert next_session.get("builder_options") == options
+    if workflow in {"ThemeCapture", "DesignDocs"}:
+        pin = before["concept_artifact_version_id"]
+        assert fresh["concept_artifact_version_id"] == next_session["concept_artifact_version_id"] == pin
+    if workflow in {"AgentGenerator", "AppGenerator"}:
+        from factory_app.workflows._shared.export_inputs import export_input_versions
+
+        expected = {family: before[family + "_artifact_version_id"] for family in ("design_docs", "subscription_contract")}
+        assert next_session.get("subscription_contract") == {"contract_required": False}
+        assert "workflow_bundle_artifact_version_id" not in next_session
+        ctx = {**next_session, "build_mode": "initial", "backend_design_document": retry.docs[2]["content"],
+               "experience_spec_document": retry.docs[3]["content"], "design_surface_map": retry.docs[2]["surface_map"]}
+        assert await export_input_versions(
+            ctx, workflow=workflow, app_id="target", user_id="owner", artifact_store=records,
+        ) == expected
+    if workflow == "ThemeCapture":
+        from importlib import import_module
+
+        from factory_app.workflows.ThemeCapture.tools import (
+            preload_theme_capture_context as preload,
+        )
+
+        capture = import_module("factory_app.workflows.ThemeCapture.tools.save_captured_theme")
+        monkeypatch.setattr(preload, "AG2PersistenceManager", lambda: retry.pm)
+        monkeypatch.setattr(preload, "get_artifact_store", lambda: records)
+        store = SimpleNamespace(save_theme_capture=AsyncMock(), pin_theme_capture_asset=AsyncMock())
+        monkeypatch.setattr(capture, "BuilderArtifactStore", lambda: store)
+        monkeypatch.setattr(capture, "emit_ui_surface", AsyncMock())
+        ctx = dict(next_session, build_mode="initial", chat_id=second["chat_id"])
+        await preload.collect_prechat_theme_context(ctx)
+        assert ctx["value_manifest"]["review_id"] == "concept-review"
+        await capture._save_theme(ctx, {"identity": {"app_name": "Borrow Desk"}}, "Ready")
+        assert records.writes[-1].source_chat_id == second["chat_id"]
+        assert records.writes[-1].canonical_inputs_version == {"concept": pin}
+        store.save_theme_capture.assert_awaited_once()
     assert "monetization_enabled" not in next_session
     assert "generated_files" not in next_session and "app_plan_attempts" not in next_session
     retry.store.get_change_request.assert_not_awaited()
@@ -1279,6 +1437,7 @@ async def test_retry_unmet_dependency_does_not_persist_a_redirect_or_create_chat
     retry.source["run_build_binding"]["phase"] = phase
     if phase == "genesis":
         retry.source["trigger_meta"] = {"trigger_source": "transition", "journey_id": "build"}
+        await _generator_retry_inputs(retry, monkeypatch)
     await launch(retry)
     before_chats = deepcopy(retry.pm._default._docs)
     before_state = deepcopy({name: coll._docs for name, coll in retry.pm._named.items()})

@@ -14,6 +14,7 @@ import { applyTheme } from '../../styles/themeProvider';
 import { isArtifactViewDisplay, isCanvasDisplay } from '../../state/uiSurfaceReducer';
 import ArtifactPanel from './ArtifactPanel';
 import ChatInterface from './ChatInterface';
+import { embeddedReviews } from './embeddedReviews';
 import { ModelSelect, useWorkflowModelPicker } from './WorkflowModelPicker';
 import FluidChatLayout from './FluidChatLayout';
 import {
@@ -102,6 +103,7 @@ function WorkflowConversation({
   getAccessToken,
   onArtifact,
   onReplyActivity,
+  onTurnSettled,
   onSessionChange,
   assistantLabel,
   composerLabel,
@@ -135,6 +137,7 @@ function WorkflowConversation({
   const expectingUser = useRef(false);
   const pendingUser = useRef(null);
   const activeUserTurn = useRef(false);
+  const interruptedReview = useRef(false);
   const seenArtifacts = useRef(new Set());
   const canvasEvent = useRef({id: null, source: null});
   const streams = useRef(new Map());
@@ -143,7 +146,7 @@ function WorkflowConversation({
   const studio = presentation === 'studio';
   const record = presentation === 'record';
   const callbacks = useRef({});
-  callbacks.current = { onArtifact, onMessage, onLatestMessage, onComplete, onSessionChange, onReplyActivity };
+  callbacks.current = { onArtifact, onMessage, onLatestMessage, onComplete, onSessionChange, onReplyActivity, onTurnSettled };
   // Include restored replies without reporting them to live message listeners.
   const latest = messages[messages.length - 1];
   useEffect(() => { callbacks.current.onLatestMessage?.(latest); }, [latest]);
@@ -192,10 +195,20 @@ function WorkflowConversation({
     [hasTokenProvider]
   );
 
-  const submitResponse = useCallback(async (id, response) => {
+  const reviews = useMemo(() => embeddedReviews({
+    app_id: resolvedAppId, user_id: userId, chat_id: chatId, workflow_name: workflow,
+  }, setMessages), [resolvedAppId, userId, chatId, workflow]);
+
+  const submitResponse = useCallback(async (id, response, review) => {
     const token = await (tokenProvider.current ? tokenProvider.current() : platform.getAccessToken());
-    return submitToolCallResponse(id, response, { baseUrl: workflowApi.getHttpBaseUrl(), token });
-  }, [workflowApi]);
+    if (review && (!active.current || reviews.get(id) !== review || !review.available)) return false;
+    const confirmed = await submitToolCallResponse(id, response, { baseUrl: workflowApi.getHttpBaseUrl(), token });
+    if (review) {
+      if (!active.current || reviews.get(id) !== review) return false;
+      reviews.settle(id, true);
+    }
+    return confirmed;
+  }, [workflowApi, reviews]);
 
   useEffect(() => {
     if (existingChatId || !chooseRunModel || !resolvedAppId || !workflow || !userId) return undefined;
@@ -298,15 +311,34 @@ function WorkflowConversation({
         return;
       }
       case 'resume_boundary':
+        if (!isCanvasFrame || rawEvent.type !== 'chat.resume_boundary' || event.chat_id !== chatId) return;
+        if (!['in_progress', 0, '0'].includes(event.chat_status)) {
+          reviews.suspend(event.chat_status != null);
+          return;
+        }
+        reviews.boundary(rawEvent);
+        if (interruptedReview.current && callbacks.current.onTurnSettled) {
+          // Input stays blocked by the parent until its authenticated read settles.
+          // History may arrive while the turn is still writing. Also refresh on
+          // its first matching live waiter, even if this read reports idle.
+          callbacks.current.onTurnSettled({ chatId, appId: resolvedAppId, workflow });
+        }
         // A paused conversation replays its history without a fresh invitation.
-        if ((!existingChatId && !initialMessage) || firstQuestion.current || !isCanvasFrame
-          || event.chat_id !== chatId || !['in_progress', 0, '0'].includes(event.chat_status)
+        if ((!existingChatId && !initialMessage) || firstQuestion.current
           || !event.message_count || activeUserTurn.current) return;
         expectingUser.current = true;
         setCanReply(true);
         return;
       case 'awaiting_reply':
         if (!isCanvasFrame) return;
+        // Only the live, lease-released waiter can end an embedded review turn.
+        // The socket already binds the app. Ignore quoted text and old frames.
+        if (callbacks.current.onTurnSettled && (activeUserTurn.current || interruptedReview.current)) {
+          if (event.replay || frame.replay || frame.chat_id !== chatId ||
+            (frame.workflow_name || frame.workflow) !== workflow) return;
+          interruptedReview.current = false;
+          callbacks.current.onTurnSettled({ chatId, appId: resolvedAppId, workflow });
+        }
         expectingUser.current = true;
         activeUserTurn.current = false;
         setCanReply(true);
@@ -382,15 +414,14 @@ function WorkflowConversation({
           return;
         }
         const inlineEntry = buildInlineToolCallMessageFromEvent(event, workflow);
-        if (!inlineEntry) {
-          return;
+        if (!inlineEntry || !isCanvasFrame) return;
+        const review = reviews.inline(inlineEntry, rawEvent, event);
+        if (review === 'ignored') return;
+        if (!review) {
+          setMessages(prev => upsertInlineToolCallMessage(prev, {
+            ...inlineEntry, timestamp: new Date().toISOString(),
+          }));
         }
-        setMessages((prev) => {
-          return upsertInlineToolCallMessage(prev, {
-            ...inlineEntry,
-            timestamp: new Date().toISOString(),
-          });
-        });
         if (!event.replay) {
           setArtifactMessage(current => refreshOpenPermissionsBreakdown(
             current, inlineEntry.toolCall, inlineEntry.metadata.awaiting_response,
@@ -411,6 +442,7 @@ function WorkflowConversation({
       }
       case 'ui.dismiss': {
         const id = frame.tool_call_id;
+        if (isCanvasFrame && reviews.get(id)) reviews.settle(id, true);
         if (!isCanvasFrame || !id || canvasEvent.current.id !== id || canvasEvent.current.source === 'dismissed') return;
         canvasEvent.current = {id, source: 'dismissed'};
         setArtifactMessage(null);
@@ -448,6 +480,7 @@ function WorkflowConversation({
           activeUserTurn.current = false;
           expectingUser.current = false;
           setCanReply(false);
+          reviews.suspend(true);
           setEnded(true);
         }
         if (event.run_completed === false || event.awaiting_user_input === true) return;
@@ -485,7 +518,7 @@ function WorkflowConversation({
       default:
         return;
     }
-  }, [chatId, resolvedAppId, userId, workflow, isMobile, submitResponse, existingChatId, initialMessage]);
+  }, [chatId, resolvedAppId, userId, workflow, isMobile, submitResponse, existingChatId, initialMessage, reviews]);
 
   const { connectionStatus, retryConnection, wsRef } = useChatWebSocket({
     api: workflowApi,
@@ -497,6 +530,8 @@ function WorkflowConversation({
     onMessage: handleRuntimeEvent,
     recoverOnDrop: !ended,
     onInterrupted: () => {
+      reviews.suspend();
+      interruptedReview.current = Boolean(callbacks.current.onTurnSettled);
       // On reconnect the server can project a newer snapshot or expire a pending decision.
       if (canvasEvent.current.source === 'live') canvasEvent.current.source = null;
       if (pendingUser.current) setSendError('Delivery of your last message is unconfirmed. Check the conversation before sending it again.');
@@ -580,7 +615,7 @@ function WorkflowConversation({
   const handleSendMessage = useCallback(async (e) => {
     e?.preventDefault?.();
     const trimmed = (e?.content ?? inputValue).trim();
-    if (!trimmed || inputBlocked || !chatId || connectionStatus !== 'connected' || isSending || (studio && !expectingUser.current)) {
+    if (!trimmed || inputBlocked || reviews.blocked() || !chatId || connectionStatus !== 'connected' || isSending || (studio && !expectingUser.current)) {
       return;
     }
 
@@ -619,16 +654,16 @@ function WorkflowConversation({
     } finally {
       if (active.current) setIsSending(false);
     }
-  }, [chatId, connectionStatus, inputValue, isSending, resolvedAppId, userId, workflowApi, workflow, studio, inputBlocked]);
+  }, [chatId, connectionStatus, inputValue, isSending, resolvedAppId, userId, workflowApi, workflow, studio, inputBlocked, reviews]);
 
   useEffect(() => {
-    if (!firstQuestion.current || inputBlocked || !chatId || !canReply || !expectingUser.current
+    if (!firstQuestion.current || inputBlocked || reviews.blocked() || !chatId || !canReply || !expectingUser.current
       || connectionStatus !== 'connected' || isSending || ended || error) return;
     const content = firstQuestion.current;
     // Consume before sending. Retry a failed delivery only from the composer.
     firstQuestion.current = '';
     void handleSendMessage({ content });
-  }, [chatId, canReply, connectionStatus, isSending, ended, error, handleSendMessage, inputBlocked]);
+  }, [chatId, canReply, connectionStatus, isSending, ended, error, handleSendMessage, inputBlocked, reviews, messages]);
 
   if (loading || themeLoading) {
     return (
@@ -692,7 +727,12 @@ function WorkflowConversation({
       : messages}
     onSendMessage={handleSendMessage}
     loading={activity === 'answering'}
-    onAgentAction={action => submitResponse(action.tool_call_id, action.response)}
+    onAgentAction={action => {
+      const review = reviews.get(action.tool_call_id);
+      if (review && (review.reviewId !== action.payload?.review_id || ended || connectionStatus !== 'connected'
+        || (action.response?.review_id != null && action.response.review_id !== review.reviewId))) return false;
+      return submitResponse(action.tool_call_id, action.response, review);
+    }}
     onArtifactAction={sendArtifactAction}
     onViewPermissionsBreakdown={ownsCanvas ? (message) => {
       setArtifactMessage(message);
@@ -722,7 +762,7 @@ function WorkflowConversation({
     chatStatus={choosingRunModel || idleConversation ? null : { phase, detail }}
     mentions={mentions}
     conversationId={chatId}
-    composerDisabled={inputBlocked || (studio && !canReply) || connectionStatus !== 'connected' || ended || isSending}
+    composerDisabled={inputBlocked || reviews.blocked() || (studio && !canReply) || connectionStatus !== 'connected' || ended || isSending}
     composerLabel={composerLabel}
     composerValue={inputValue}
     onComposerChange={setInputValue}

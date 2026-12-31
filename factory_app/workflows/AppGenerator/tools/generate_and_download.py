@@ -25,7 +25,7 @@ from pydantic import Field
 
 from factory_app.app.modules.app_registry.backend.service import AppRegistryService
 from factory_app.workflows._shared.pack_selection import record_reviewed_pack_rows
-from factory_app.workflows._shared.platform.build_target import require_build_binding
+from factory_app.workflows._shared.platform.build_target import require_build_binding, stock_export
 from factory_app.workflows._shared.platform.current_build import resolve_current_build_artifact
 from factory_app.workflows.AppGenerator.tools.app_validation import run_app_bundle_acceptance_gate
 from factory_app.workflows.AppGenerator.tools.code_file_utils import (
@@ -872,6 +872,15 @@ async def _register_app_bundle_artifact_version(
                 canonical_inputs_version.pop(family, None)
                 if inputs.get(family) is not None:
                     canonical_inputs_version[family] = inputs[family]["record_id"]
+        if (include_current_theme and workflow_name == "AppGenerator"
+                and stock_export(context_variables)
+                and {"design_docs", "subscription_contract"} <= canonical_inputs_version.keys()):
+            from factory_app.workflows._shared.rebuild_provenance import capture_rebuild_inputs
+
+            canonical_inputs_version, bundle_content_metadata["rebuild_inputs"] = await capture_rebuild_inputs(
+                context_variables, binding=binding, owner=str(user_id or ""), source_chat_id=str(chat_id or ""),
+                archive_sha256=sha, refs=canonical_inputs_version, load=artifact_store.get_build_record,
+            )
     artifact_version = await artifact_store.create_build_record(
         app_id=str(app_id),
         build_family="app_bundle",

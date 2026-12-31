@@ -97,11 +97,11 @@ from an unchanged checkout:
 npm --prefix web_shell ci
 ```
 
-Studio also tests every app it builds in a local Docker image that `quickstart`
-does not build. Build it as shown in
-[Getting Started](https://docs.mozaiks.ai/getting-started/#build-the-app-test-image),
-and again after each `git pull`; step 3 gives Studio its ID. Without it, every
-app build ends unverified: you cannot accept, activate or download it.
+Studio tests apps in a local Docker image built from the same commit as Studio.
+For the commands below, [build the image manually](https://docs.mozaiks.ai/getting-started/#build-the-app-test-image)
+and repeat after each `git pull`. Step 3 sets its ID. Alternatively, skip the
+manual build and the image ID assignment, start Docker and add `--build-validator`
+to the step 4 command from a clean source checkout.
 
 The public [PyPI wheel](https://pypi.org/project/mozaiks/) is currently the older
 0.2.0 release from October 2026 and predates the Gemini setup below: its builds
@@ -219,8 +219,9 @@ In Studio (`http://127.0.0.1:3000/apps`), click `Create App`. On **Choose Your
 App Journey**, check the **AI model**, choose **Build Something New** →
 **Start Build**, then describe what you want to build. The workflow walks you
 through the build steps and, once the app passes its checks, saves it as a
-draft for review. In-progress builds stay under **Builds in progress** on
-**My Apps**, so you can always pick up where you left off.
+draft for review. Find unfinished builds under **My Apps**. If you started a
+first build before upgrading and Studio cannot verify its original inputs,
+start again from **Create App**.
 
 Generating and validating the draft does not accept it. Review it, then click
 **Accept this draft** when it is right: that makes it your app's current build.
@@ -242,14 +243,19 @@ step 4. Administrator access is not needed. If you see `Setup complete` followed
 by `Backend failed to start`, the workspace was created but the server failed;
 keep the workspace and follow
 [backend startup troubleshooting](https://docs.mozaiks.ai/local-setup/#backend-failed-to-start).
-If a build ends with "The app build is unverified", Studio had no app test
-image or could not reach Docker (see
-[Getting Started's prerequisites](https://docs.mozaiks.ai/getting-started/#prerequisites)):
-build the image as in step 1 and set `MOZAIKS_APP_RUNTIME_IMAGE_ID` as in step 3.
-Then stop the running Studio servers and reopen the workspace, as shown in
-[Getting Started's troubleshooting](https://docs.mozaiks.ai/getting-started/#troubleshooting):
-running `quickstart` again reuses the servers that are already running. Finally,
-click **Retry failed workflow** in the build's chat.
+
+For a missing or mismatched app test image, start Docker and stop the running
+Studio backend so it picks up the new settings. Set `MOZAIKS_APP_RUNTIME_IMAGE_ID`
+to the matching image ID or clear it before using `--build-validator`. An
+explicit ID takes precedence. [Reopen the same workspace](https://docs.mozaiks.ai/getting-started/#troubleshooting).
+
+- **“A new build requires a local app test image matching Studio.”** Generation
+  never started. Open your original draft in **My Apps** and choose
+  **Project** → **Start build**.
+- **“The app build is unverified.”** If the chat shows **Workflow failed** and
+  Studio can verify the original inputs, choose **Retry failed workflow**.
+  For a first build saved before the upgrade without those records, use
+  **Create App** to start again.
 
 ### Where To Go Next
 

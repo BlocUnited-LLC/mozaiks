@@ -402,15 +402,21 @@ async def _restore_approved_genesis_concept(context_variables: Any) -> None:
     user_id = _ctx_get(context_variables, "user_id")
     if not all(isinstance(value, str) and value.strip() for value in (execution_app_id, user_id)):
         raise ValueError("Concept recovery requires the execution app and owner")
-    records = await get_artifact_store().list_build_records(
-        app_id=binding.target_app_id, build_family="concept", build_key="concept",
-        lifecycle_status=ArtifactLifecycleStatus.CURRENT, limit=1,
-    )
-    if not records:
-        return
-    # An unapproved current proposal must not resolve to an older approval.
-    record = records[0]
-    summary = extract_summary_payload(record)
+    pin = _ctx_get(context_variables, "concept_artifact_version_id")
+    if pin is not None:
+        from factory_app.workflows._shared.rebuild_provenance import approved_concept
+
+        record, summary = await approved_concept(get_artifact_store().get_build_record, binding, user_id, pin)
+    else:
+        records = await get_artifact_store().list_build_records(
+            app_id=binding.target_app_id, build_family="concept", build_key="concept",
+            lifecycle_status=ArtifactLifecycleStatus.CURRENT, limit=1,
+        )
+        if not records:
+            return
+        # An unapproved current proposal must not resolve to an older approval.
+        record = records[0]
+        summary = extract_summary_payload(record)
     if (
         record.app_id != binding.target_app_id
         or record.build_family != "concept" or record.build_key != "concept"
@@ -430,6 +436,8 @@ async def _restore_approved_genesis_concept(context_variables: Any) -> None:
         "workflow_name": "ValueEngine", "status": 1, "concept_review_outcome": "approved",
         "run_build_binding": binding.model_dump(mode="json"),
     }
+    if pin is not None:
+        expected_source["concept_artifact_version_id"] = pin
     collection = await AG2PersistenceManager()._coll()
     source = await collection.find_one(
         {**{key: value for key, value in expected_source.items() if key != "run_build_binding"},

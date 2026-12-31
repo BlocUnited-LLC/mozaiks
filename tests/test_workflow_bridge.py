@@ -8,6 +8,7 @@ import pytest
 
 from mozaiksai.core.ports.orchestration import RunStatus
 from mozaiksai.core.tokens.guard import TokenUsageDecision, TokenUsageDenied
+from tests import test_studio_overview_handoff as overview_fixture
 from tests.import_utils import import_module_directly
 
 _bridge_mod = import_module_directly("mozaiksai.core.transport.workflow_bridge")
@@ -752,3 +753,214 @@ async def test_handle_user_input_from_api_surfaces_token_denial_with_structured_
     assert err["extra_data"].get("recovery_action") == "top_up_tokens"
     assert err["extra_data"].get("billing_route") == "/billing"
 
+
+
+# Use the real protected session and host inputs, with no provider or host registration.
+bridge, case = overview_fixture.bridge, overview_fixture.case
+review, owner, source = overview_fixture.review, overview_fixture.owner, overview_fixture.source
+
+
+def _advisor_reply():
+    from mozaiksai.core.adapters.ag2_network_runner import AG2NetworkRunnerResult
+
+    data = {"agent_message": "Review this rebuild.", "action_id": "confirm_recommended_workflow"}
+    result = AG2NetworkRunnerResult(
+        status=RunStatus.PAUSED, close_reason="awaiting_user_input", app_id="host", chat_id="advisor",
+        workflow_name="StudioAdvisor", channel_id="channel", committed_input_id="sent", input_accepted=True,
+        context_variables={"project_verified": True, "project_registry_id": "registry"},
+        structured_outputs=[{"agent": "AdvisorAgent", "model_name": "AdvisorReply", "structured_data": data}],
+        agent_name_by_id={"u": "user", "f": "ProjectFactsAgent", "a": "AdvisorAgent"},
+    )
+    for sender, identity, parent, body in [
+        ("u", "sent", None, {"text": "Private detail"}),
+        ("f", "facts", "sent", {"body": "facts"}),
+        ("a", "reply", "facts", {"body": dict(data)}),
+    ]:
+        result.wal.append({
+            "event_type": "ag2.msg.text" if sender == "u" else "ag2.packet", "event_data": body,
+            "channel_id": "channel", "sender_id": sender, "envelope_id": identity, "causation_id": parent,
+        })
+    return result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [
+    "reopen", "channel", "reply", "old_facts", "old_user", "older_output", "revoked", "unverified", "duplicate",
+])
+async def test_no_review_from_unauthorized_or_uncommitted_advisor_reply(bridge, fault):
+    from mozaiksai.core.session.overview import committed_overview_turn
+
+    result = _advisor_reply()
+    if fault == "reopen":
+        result.committed_input_id = None
+    elif fault == "channel":
+        result.wal[-1]["channel_id"] = "other"
+    elif fault == "reply":
+        result.wal[-1]["event_data"]["body"] = {"action_id": "confirm_recommended_workflow"}
+    elif fault == "old_facts":
+        result.wal[-1]["causation_id"] = "other"
+    elif fault == "old_user":
+        result.wal[1]["causation_id"] = "other"
+    elif fault == "older_output":
+        result.structured_outputs[0]["structured_data"]["agent_message"] = "Old message."
+    elif fault == "revoked":
+        bridge.case.chats["advisor"]["user_id"] = "other"
+    elif fault == "unverified":
+        result.context_variables["project_verified"] = False
+    elif fault == "duplicate":
+        result.wal.append(result.wal[-1])
+    assert await committed_overview_turn(
+        result, **bridge.case.args, chat_id="advisor", message="Private detail", persistence=bridge.case.router._persistence,
+    ) is None
+    assert not bridge.case.sessions._docs and not bridge.case.allocations
+
+
+@pytest.mark.asyncio
+async def test_fresh_advisor_turn_and_protection_share_one_write(bridge, monkeypatch):
+    from dataclasses import replace
+
+    from mozaiksai.core.dashboard.actions import OverviewUnavailable
+    from mozaiksai.core.session.overview import committed_overview_turn
+
+    c = bridge.case
+    pm = _FakePersistenceManager()
+    monkeypatch.setattr(pm, "_coll", c.router._persistence._coll, raising=False)
+    transport = _DummyTransport(pm)
+    monkeypatch.setattr(transport, "_apply_user_text_context_updates", AsyncMock(return_value={}))
+    live = _FakeLiveRun(result=_advisor_reply())
+    transport.register_live_ag2_workflow_run("advisor", live)
+    message = "Private detail"
+    turn = await committed_overview_turn(
+        live.result, **c.args, chat_id="advisor", message=message, persistence=pm,
+    )
+    admission = bridge.admission()
+    bound = await replace(bridge.handoff, change_id="change")._load(
+        bridge.owner, "dashboard", "confirm_recommended_workflow",
+    )
+
+    async def write(current):
+        await c.router.persist_revision_intent(
+            trigger=admission.trigger, decision=admission.decision, pending_harness_decision=admission.pending,
+            overview_scope=bound.scope, overview_turn=current,
+        )
+
+    for invalid in (replace(turn, question="other"), replace(turn, chat_id="other"), replace(turn, user_id="other")):
+        with pytest.raises(OverviewUnavailable):
+            await write(invalid)
+    assert not c.sessions._docs
+    original = c.sessions.insert_one
+
+    async def lost_ack(document):
+        await original(document)
+        raise ConnectionError("post-commit")
+
+    monkeypatch.setattr(c.sessions, "insert_one", lost_ack)
+    transport.on_committed_overview_turn = AsyncMock(side_effect=write)
+    result = await transport.handle_user_input_from_api(
+        **c.args, chat_id="advisor", message=message, workflow_name="StudioAdvisor",
+    )
+    assert result["status"] == "success" and result["input_accepted"] is True
+    assert result["run_status"] == "paused" and result["overview_outcome"] == "unconfirmed"
+    assert not pm.failed and not transport.errors and len(live.continued) == 1
+    # The durable trace is distinct from the single user-visible message.
+    visible = [e["event"]["content"] for e in transport.sent_ui_events
+               if e["event"].get("agent") == "AdvisorAgent" and e["event"].get("kind") == "chat.text"]
+    assert visible == ["Review this rebuild."], visible
+    assert sum(m["idempotency_key"] == "wal:channel:reply:text" for m in pm.run_assistant_messages) == 1
+    transport.on_committed_overview_turn.assert_awaited_once_with(turn)
+    assert turn.key == "advisor:channel:AdvisorAgent:facts"
+    row = c.sessions._docs[c.review.session_id]
+    assert list(row["overview_turns"].values()) == ["change"]
+    proof = row["overview_guard"]["turn"]
+    assert (proof["human"], proof["facts"], proof["reply"]) == ("sent", "facts", "reply")
+    assert message not in str(proof)
+    with pytest.raises(ValueError):
+        await write(turn)
+    view = await bridge.handoff.read()
+    choice = overview_fixture.OverviewSelection(action_id=view["action_id"], version=view["version"])
+    assert await bridge.handoff.answer(choice, accepted=False) == {"state": "idle"}
+    # Another decision ID for the same committed human input cannot revive a dismissed suggestion.
+    c.changes["another"] = c.changes["change"].model_copy(update={"id": "another"}, deep=True)
+    admission.pending.decision_id = admission.pending.change_request_id = "another"
+    admission.pending.trigger_payload["change_request_id"] = "another"
+    admission.decision.context_seed["change_request_id"] = "another"
+    with pytest.raises(ValueError, match="Session changed"):
+        await write(turn)
+    assert not c.allocations and (await bridge.handoff.read())["state"] == "idle"
+    # A foreign row with the same key must not be adopted by this target.
+    fresh = replace(turn, human="new", facts="new-facts", reply="new-reply")
+    target = row["target_app_id"]
+    row["target_app_id"] = "foreign"
+    with pytest.raises(ValueError):
+        await write(fresh)
+    row["target_app_id"] = target
+    assert "overview_guard" not in row
+    await write(fresh)
+    assert sorted(row["overview_turns"].values()) == ["another", "change"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mongo", [False, True], ids=["collection", "mongo"])
+async def test_competing_fresh_advisor_proposals_have_one_winner(bridge, monkeypatch, mongo):
+    import os
+    from dataclasses import replace
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    from mozaiksai.core.session.overview import committed_overview_turn
+
+    c = bridge.case
+    client = None
+    coll = c.sessions
+    if mongo:
+        uri = os.getenv("MONGO_URI")
+        if not uri:
+            if os.getenv("MOZAIKS_REQUIRE_REAL_MONGO"):
+                pytest.fail("Real Mongo required")
+            pytest.skip("MONGO_URI is not configured")
+        client = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=1500)
+        db = client["overview_turn_" + uuid4().hex]
+        coll = db.SessionRouterState
+        c.router._persistence._named["SessionRouterState"] = coll
+    try:
+        scope = (await replace(bridge.handoff, change_id="change")._load(
+            bridge.owner, "dashboard", "confirm_recommended_workflow",
+        )).scope
+        sid = c.review.session_id
+        await coll.insert_one({
+            "_id": sid, **c.args, "target_app_id": scope.binding.target_app_id, "updated_at": datetime.now(UTC),
+            "pending_harness_decision": None, "pending_transition_id": None,
+        })
+        turn = await committed_overview_turn(
+            _advisor_reply(), **c.args, chat_id="advisor", message="Private detail", persistence=c.router._persistence,
+        )
+        assert turn is not None
+        barrier = asyncio.Barrier(2)
+        update = coll.update_one
+
+        async def contend(*args, **kwargs):
+            await asyncio.wait_for(barrier.wait(), timeout=5)
+            return await update(*args, **kwargs)
+
+        monkeypatch.setattr(coll, "update_one", contend)
+
+        async def propose():
+            admitted = bridge.admission()
+            await c.router.persist_revision_intent(
+                trigger=admitted.trigger, decision=admitted.decision, pending_harness_decision=admitted.pending,
+                overview_scope=scope, overview_turn=turn,
+            )
+
+        outcomes = await asyncio.gather(propose(), propose(), return_exceptions=True)
+        assert outcomes.count(None) == 1 and sum(isinstance(r, ValueError) for r in outcomes) == 1
+        saved = await coll.find_one({"_id": sid})
+        assert list(saved["overview_turns"].values()) == ["change"]
+        assert saved["overview_guard"]["turn"]["human"] == turn.human
+        assert saved["pending_harness_decision"]["decision_id"] == "change"
+        assert not c.allocations
+    finally:
+        if client is not None:
+            await client.drop_database(db.name)
+            client.close()

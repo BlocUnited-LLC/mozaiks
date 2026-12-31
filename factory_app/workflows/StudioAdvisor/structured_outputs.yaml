@@ -2,6 +2,21 @@ schema_version: mozaiks.structured_outputs.v1
 registry:
   OpenChatAgent: null
   ProjectFactsAgent: null
-  AdvisorAgent: null
+  AdvisorAgent: AdvisorReply
   UnavailableAgent: null
-models: {}
+models:
+  OverviewAction:
+    type: literal
+    values: [confirm_recommended_workflow]
+  OverviewActionOrNone:
+    type: union
+    variants: [OverviewAction, "null"]
+  AdvisorReply:
+    type: model
+    fields:
+      agent_message:
+        type: str
+        description: The visible answer to the owner, without internal identifiers.
+      action_id:
+        type: OverviewActionOrNone
+        description: A suggestion for server review of a core change, otherwise null.

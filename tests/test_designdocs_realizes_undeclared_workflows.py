@@ -190,7 +190,10 @@ def test_the_save_path_realizes_before_anything_is_persisted() -> None:
     source = inspect.getsource(save_design_doc.save_design_docs_bundle)
     assert "_realize_undeclared_workflow_surfaces" in source
     # Persisting first would put the unrealized map where downstream stages read it.
-    assert source.index("_realize_undeclared_workflow_surfaces") < source.index("BuilderArtifactStore")
+    # Looking up the approved concept is a read. Check every persistence boundary.
+    realize = source.index("_realize_undeclared_workflow_surfaces")
+    for write in ("_mark_design_docs_status", "_upsert_design_doc", "store.save_data_contract", "persist_summary_artifact"):
+        assert realize < source.index(f"await {write}(")
 
 
 # ---------------------------------------------------------------------------

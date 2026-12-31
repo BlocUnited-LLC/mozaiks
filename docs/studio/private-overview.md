@@ -6,6 +6,24 @@
 
 Opening the current chat from History keeps an unsent follow-up. Press Escape to return to History’s button. Selecting another conversation checks access again before opening it. A queued Ask message stays in its original conversation. When the project advisor is unavailable, the general assistant stays accessible where the host enables it.
 
+## Reviewing a proposed change
+
+When a host supports reviews, an eligible answer in **Agent Chat** can show a
+proposal for the selected app. Read the impact before confirming. **Cancel**
+declines the proposal. A change that is no longer eligible may offer
+**Dismiss review** instead. Reading history never confirms a proposal.
+
+If a reply is lost, use **Check status**. Studio checks the original attempt.
+Avoid starting the same change again while the result is unknown.
+**Resume workflow** reopens the verified run. **Return to Overview** brings
+you back to the original conversation. After the workflow advances, use
+**Project** to continue the current step. A verified closed conversation
+with no outstanding work offers **New chat**.
+
+Saved Ask links, the standalone assistant widget and dedicated workflow
+chats remain separate entry points. Opening a saved Ask conversation does
+not submit a question or start a build.
+
 ## Reuse in Studio hosts
 
 Use the named `PrivateAppOverview` export from `@mozaiks/factory-app-ui` inside an existing authorized owner route. The first-party `StudioPrivateOverview` adapter uses the verified registry entry for the selected app. Keep the separate metrics view free of private content.
@@ -30,7 +48,20 @@ The optional `mentions` prop on `PrivateAppOverview` is a version 1 UI extension
 
 ## Conversation scope
 
-Local Studio uses `StudioAdvisor` with the selected Factory build registry ID. It reads verified project facts and can summarize the saved brief and available metrics. It cannot edit or launch an app.
+Local Studio uses `StudioAdvisor` with the selected Factory build registry ID. It reads verified project facts and can summarize the saved brief and available metrics. The advisor itself cannot edit or launch an app. Its structured reply contains
+`agent_message` and a nullable `action_id`. An ordinary answer or a replayed
+message grants no action.
+
+Protected reviews are opt-in. The default host does not register a launch
+producer. A trusted host must call `register_overview(app, producer)` from
+`mozaiksai.hosts.overview_producer` once before startup. Supply a verified
+dashboard, registry and target mapping, a server-side refinement harness
+that claims a committed human turn, and durable completion and recovery
+callbacks. Advertise `overview_reviews` on the verified owner record only.
+A custom adapter passes that hint as `advisor.overviewReviews`. The server
+rechecks scope and eligibility regardless of the hint. See
+[ADR 0031](../adr/0031-overview-recovery.md) for the supported route and
+persistence requirements.
 
 A host supplying `app.state.list_studio_app_bindings` must set `app.state.studio_dashboard_advisor_workflow` to the workflow that persists its verified dashboard ID in `project_registry_id`. An absent or ambiguous binding blocks history. Neither the workflow nor the authenticated owner comes from the history query.
 

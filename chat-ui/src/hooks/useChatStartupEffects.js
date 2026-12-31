@@ -57,7 +57,6 @@ export function useChatStartupEffects({
   isSidePanelOpen,
   layoutMode,
   activeGeneralChatId,
-  setActiveGeneralChatId,
   generalHydrationPendingRef,
   hydrateGeneralTranscript,
   workflowMessagesCacheRef,
@@ -113,13 +112,15 @@ export function useChatStartupEffects({
 
     if (queryMode === 'ask') {
       setConversationMode('ask');
-      // Preserve both parts of an explicit workflow link during catalog discovery.
+      // Preserve saved Ask links on reload and both parts of an explicit workflow link.
       // Removing mode alone would let route resume switch out of Ask.
-      if (!linkedAskChat) {
+      if (!linkedAskChat && !queryGeneralChatId) {
         consumeNavigationQueryParams(['mode', 'resume', 'chat_id', 'force_ask', 'general_chat_id', 'generalChatId']);
       }
       if (queryGeneralChatId) {
-        setActiveGeneralChatId?.(queryGeneralChatId);
+        // Only the bound transcript response can promote a link to the stored selection.
+        generalMessagesCacheRef.current = [];
+        setMessagesWithLogging([]);
         generalHydrationPendingRef.current = true;
         Promise.resolve(hydrateGeneralTranscript(queryGeneralChatId)).finally(() => {
           generalHydrationPendingRef.current = false;
@@ -305,19 +306,19 @@ export function useChatStartupEffects({
     if (conversationMode !== 'ask') return;
     if (connectionStatus !== 'connected') return;
     if (!currentChatId) return;
-    if (askModeSyncedChatRef.current === currentChatId) return;
-
     const activeWs = wsRef.current;
     if (!activeWs || typeof activeWs.send !== 'function') return;
 
-    const preferredGeneralChatId = getStoredActiveGeneralChatId();
+    const syncKey = activeWs.generalChatId ? activeWs : currentChatId;
+    if (askModeSyncedChatRef.current === syncKey) return;
+    const preferredGeneralChatId = activeWs.generalChatId || getStoredActiveGeneralChatId();
     const sent = activeWs.send({
       type: 'chat.enter_general_mode',
       chat_id: currentChatId,
       ...(preferredGeneralChatId ? { general_chat_id: preferredGeneralChatId } : {}),
     });
     if (sent) {
-      askModeSyncedChatRef.current = currentChatId;
+      askModeSyncedChatRef.current = syncKey;
     }
   }, [askModeSyncedChatRef, connectionStatus, conversationMode, currentChatId, wsRef]);
 
@@ -342,7 +343,7 @@ export function useChatStartupEffects({
     if ((!generalMessagesCacheRef.current || generalMessagesCacheRef.current.length === 0) && messagesRef.current.length > 0) {
       setMessagesWithLogging([]);
     }
-    if (!activeGeneralChatId || generalHydrationPendingRef.current) {
+    if (!activeGeneralChatId || generalHydrationPendingRef.current || queryGeneralChatId) {
       return;
     }
     generalHydrationPendingRef.current = true;
@@ -354,6 +355,7 @@ export function useChatStartupEffects({
     conversationMode,
     generalHydrationPendingRef,
     generalMessagesCacheRef,
+    queryGeneralChatId,
     hydrateGeneralTranscript,
     messagesRef,
     sanitizeVisibleWorkflowMessages,

@@ -323,8 +323,9 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
       '  window.updateOwner = setState',
       '  window.changeApp = setProject',
       '  const saved = new URLSearchParams(location.search).get("restore")',
+      '  const protect = new URLSearchParams(location.search).has("review")',
       '  if (saved) return <PrivateAppOverview actorId="owner" dashboardAppId="lesson-ledger"',
-      '    advisor={{ workflow: "StudioAdvisor", appId: "studio", projectRegistryId: "build" }}',
+      '    advisor={{ workflow: "StudioAdvisor", appId: "studio", projectRegistryId: "build", overviewReviews: protect }}',
       '    mentions={{initialConversationId:saved === "draft" ? null : saved,',
       '      load: () => { window.lookedUp = true }, send: () => { window.delivered = true },',
       '      onConversationChange: change => { window.selection = change },',
@@ -381,6 +382,10 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
         { id: 'brief?2', app_id: 'lesson-ledger', build_family: 'concept', version_number: 2 },
         { id: 'internal', app_id: 'lesson-ledger', build_family: 'source_context_bundle' },
       ],
+    } })
+    if (url.pathname === '/api/studio/apps/lesson-ledger/advisor/prior/review') return route.fulfill({ json: {
+      state: 'pending', type: 'workflow', action_id: 'revise', version: 'a'.repeat(64),
+      requires_confirmation: true, label: 'Review design', message: 'Review?',
     } })
     if (url.pathname === '/api/studio/apps/lesson-ledger/advisor/sessions') return route.fulfill({ json: {
       sessions: revoked ? [] : [
@@ -601,5 +606,149 @@ test('private Overview keeps chat scoped across Docs, history, and project chang
   await expect(saved).toHaveCount(0)
   assert.deepEqual(requests, Array.from({ length: 3 }, () =>
     ['/api/studio/apps/lesson-ledger/advisor/sessions', 'Bearer fixture-owner']))
+
+  // A host restoring a saved conversation must not adopt a different tab-local review.
+  requests.length = 0
+  revoked = false
+  await page.evaluate(() => sessionStorage.setItem(
+    JSON.stringify(['overview-review', 'owner', 'studio', 'lesson-ledger', 'build']), 'current'))
+  await page.goto('https://studio.test/?restore=prior&review')
+  await expect(page.getByRole('button', { name: 'Review design' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'New chat' })).toBeDisabled()
+  const pending = JSON.parse(await workflow.innerText())
+  assert.equal(pending.existingChatId, 'prior')
+  assert.equal(pending.mentions.messages[0].conversationId, 'prior')
+  assert.equal(pending.inputBlocked, true)
+  assert.deepEqual(requests, [
+    ['/api/studio/apps/lesson-ledger/advisor/sessions', 'Bearer fixture-owner'],
+    ['/api/studio/apps/lesson-ledger/advisor/prior/review', 'Bearer fixture-owner'],
+  ])
+  requests.length = 0
+  await page.goto('https://studio.test/?restore=draft&review')
+  await expect(saved).toHaveCount(1)
+  await expect(workflow).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Review design' })).toHaveCount(0)
+  assert.deepEqual(await page.evaluate(() => [!!window.lookedUp, !!window.delivered]), [false, false])
+  assert.deepEqual(requests, [])
   assert.deepEqual(errors, [])
+})
+
+test('Overview waits for a verified receipt and never resubmits an ambiguous confirmation', async t => {
+  const hook = path.join(pages, 'OverviewReview.jsx')
+  const bundle = await build({
+    stdin: { loader: 'jsx', resolveDir: shell, contents: [
+      "import { createRoot } from 'react-dom/client'",
+      'import { useOverviewReview } from ' + JSON.stringify(hook),
+      'window.mozaiksAuth = { getAccessToken: () => "fixture-owner" }',
+      'function View() {',
+      '  const advisor = { appId: "host", projectRegistryId: "project", overviewReviews: true }',
+      '  const review = useOverviewReview({ advisor, actorId: "owner", dashboardAppId: "one" })',
+      '  return <><button onClick={() => review.select("advisor")}>Select</button>',
+      '    <button disabled={review.awaiting} onClick={() => review.select(null)}>New chat</button>',
+      '    <textarea disabled={review.blocked}/>{review.controls}</>',
+      '}',
+      'createRoot(document.getElementById("root")).render(<View />)',
+    ].join('\n') },
+    bundle: true, write: false, jsx: 'automatic', format: 'esm',
+    nodePaths: [path.join(shell, 'node_modules')], alias: reactAlias,
+  })
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  let ended = false
+  let interruptedCancel
+  const pathPrefix = '/api/studio/apps/one/advisor/advisor/review'
+  const choice = { action_id: 'confirm_recommended_workflow', version: 'a'.repeat(64) }
+  const requests = []
+  await page.route('**/*', route => {
+    const request = route.request()
+    const pathname = new URL(request.url()).pathname
+    if (pathname === '/') return route.fulfill({ contentType: 'text/html',
+      body: '<div id="root"></div><script type="module" src="/entry.js"></script>' })
+    if (pathname === '/entry.js') return route.fulfill({ contentType: 'text/javascript', body: bundle.outputFiles[0].text })
+    requests.push([request.method(), pathname, request.headers().authorization, request.postDataJSON()])
+    if (interruptedCancel && pathname === pathPrefix + '/cancel') {
+      interruptedCancel.sent = true
+      return route.abort('failed')
+    }
+    if (interruptedCancel && pathname === pathPrefix) {
+      return route.fulfill({ json: interruptedCancel.sent ? interruptedCancel.after : {
+        ...choice, state: 'pending', type: 'workflow_sequence', requires_confirmation: true,
+        label: 'Review design', message: 'Review?',
+      } })
+    }
+    if (ended && pathname === pathPrefix) return route.fulfill({ json: { state: 'closed' } })
+    if (pathname === pathPrefix + '/cancel') return route.fulfill({ json: { state: 'idle' } })
+    if (pathname === pathPrefix && requests.length > 4) return route.fulfill({ json: {
+      ...choice, state: requests.length === 5 ? 'dismiss_only' : 'abortable',
+    } })
+    if (pathname === pathPrefix && requests.length === 1) return route.fulfill({ json: {
+      ...choice, state: 'pending', type: 'workflow', requires_confirmation: true, label: 'Review design', message: 'Review?',
+    } })
+    if (pathname === pathPrefix + '/confirm') return route.abort('failed')
+    if (pathname === pathPrefix + '/reconcile') return route.fulfill({ status: 409, json: {} })
+    if (pathname === pathPrefix) return route.fulfill({ json: { ...choice, state: 'uncertain' } })
+    return route.abort()
+  })
+  await page.goto('http://studio.test/')
+  const button = name => page.getByRole('button', { name, exact: true })
+  await button('Select').click()
+  await button('Review design').click()
+  await expect(page.getByRole('alert')).toBeVisible()
+  await button('Check status').click()
+  await expect(page.getByRole('alert')).toBeVisible()
+  await button('Check status').click()
+  await expect(page.getByText(/Workflow status unconfirmed/)).toBeVisible()
+  await expect(button('New chat')).toBeDisabled()
+  await expect(button('Resume workflow')).toHaveCount(0)
+  await expect(button('Review design')).toHaveCount(0)
+  await expect(page.getByRole('textbox')).toBeDisabled()
+  assert.deepEqual(requests, [
+    ['GET', pathPrefix, 'Bearer fixture-owner', null],
+    ['POST', pathPrefix + '/confirm', 'Bearer fixture-owner', choice],
+    ['POST', pathPrefix + '/reconcile', 'Bearer fixture-owner', choice],
+    ['GET', pathPrefix, 'Bearer fixture-owner', null],
+  ])
+  for (const label of ['Dismiss review', 'Cancel before launch']) {
+    await button('Select').click()
+    await expect(button(label)).toBeVisible()
+    await expect(button('Review design')).toHaveCount(0)
+    await expect(page.getByRole('textbox')).toBeDisabled()
+    await button(label).click()
+    await expect(page.getByRole('textbox')).toBeEnabled()
+    assert.deepEqual(requests.at(-1), ['POST', pathPrefix + '/cancel', 'Bearer fixture-owner', choice])
+  }
+  assert.equal(requests.filter(row => row[1].endsWith('/confirm')).length, 1)
+  ended = true
+  await page.reload()
+  await expect(page.getByText(/This conversation has ended/)).toBeVisible()
+  await expect(page.getByRole('textbox')).toBeDisabled()
+  const count = requests.length
+  await button('New chat').click()
+  await expect(page.getByRole('textbox')).toBeEnabled()
+  await page.reload()
+  await expect(page.getByRole('textbox')).toBeEnabled()
+  assert.equal(requests.length, count)
+
+  // A lost cancellation can mean the decision is still pending, dismissed,
+  // or already confirmed in another tab. Reading must never enter a workflow.
+  for (const after of [{ state: 'idle' }, { state: 'check', ...choice },
+    { state: 'pending', ...choice, type: 'workflow_sequence', requires_confirmation: true,
+      label: 'Review design', message: 'Review?' }]) {
+    interruptedCancel = { after, sent: false }
+    await button('Select').click()
+    await expect(button('Cancel')).toBeVisible()
+    const first = requests.length
+    await button('Cancel').click()
+    await expect(page.getByRole('alert')).toBeVisible()
+    await expect(button('New chat')).toBeDisabled()
+    await button('Check status').click()
+    await expect.poll(() => requests.slice(first)).toEqual([
+      ['POST', pathPrefix + '/cancel', 'Bearer fixture-owner', choice],
+      ['GET', pathPrefix, 'Bearer fixture-owner', null],
+    ])
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await expect(button('Resume workflow')).toHaveCount(after.state === 'check' ? 1 : 0)
+    await expect(button('Review design')).toHaveCount(after.state === 'pending' ? 1 : 0)
+  }
 })

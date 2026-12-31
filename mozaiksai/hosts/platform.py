@@ -2628,6 +2628,10 @@ async def websocket_endpoint(
     # Ask-mode carrier connections declare intent at connect time and never
     # bind to a workflow session. Mirrors the runtime host's ask-carrier branch.
     transport_purpose = str(websocket.query_params.get("transport_purpose", "")).strip().lower()
+    saved_ask = "general_chat_id" in websocket.query_params or chat_id.startswith("ask-saved-")
+    if saved_ask and transport_purpose != "ask_carrier":
+        await websocket.close(code=WS_CLOSE_POLICY_VIOLATION, reason="Invalid Ask attachment")
+        return
     if transport_purpose == "ask_carrier":
         from mozaiksai.core.transport.session_registry import (
             session_registry as _ask_session_registry,
@@ -2641,7 +2645,16 @@ async def websocket_endpoint(
             if ask_existing and ask_existing.get("user_id") != user_id:
                 await websocket.close(code=WS_CLOSE_POLICY_VIOLATION, reason="Chat not found")
                 return
-            if ask_existing is None:
+            if saved_ask:
+                from mozaiksai.core.transport.general_mode import can_reopen_saved_ask
+
+                if ask_existing or not await can_reopen_saved_ask(
+                    websocket, persistence=persistence_manager, principal=ws_user,
+                    app_id=app_id, chat_id=chat_id, workflow_name=workflow_name,
+                ):
+                    await websocket.close(code=WS_CLOSE_POLICY_VIOLATION, reason="Chat not found")
+                    return
+            elif ask_existing is None:
                 await persistence_manager.create_chat_session(
                     chat_id,
                     app_id,
@@ -2661,6 +2674,7 @@ async def websocket_endpoint(
                 workflow_name="",
                 app_id=app_id,
                 ws_id=ask_ws_id,
+                token_exp=int((ws_user.raw_claims or {}).get('exp') or 0),
                 suppress_history_replay=True,
             )
         except Exception as ask_err:

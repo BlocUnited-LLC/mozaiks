@@ -7,7 +7,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("mode", ["refinement", "same", "fresh", "removed", "runtime_handoff"])
+@pytest.mark.parametrize("mode", ["refinement", "same", "fresh", "removed", "runtime_handoff", "saved_ask"])
 def test_explicit_navigation_adopts_new_chat_without_rewinding_runtime_handoffs(mode):
     source = (ROOT / "chat-ui/src/pages/ChatPage.js").read_text(encoding="utf-8")
     effect = source.split("// A routed refinement can change the chat", 1)[1].split(
@@ -18,7 +18,8 @@ def test_explicit_navigation_adopts_new_chat_without_rewinding_runtime_handoffs(
     script = r"""
 const assert = require('node:assert/strict');
 const { effect, mode } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
-const queryChatId = mode === 'removed' ? null : mode === 'refinement' ? 'new-chat' : 'old-chat';
+const openingSavedAsk = mode === 'saved_ask';
+const queryChatId = mode === 'removed' || openingSavedAsk ? null : mode === 'refinement' ? 'new-chat' : 'old-chat';
 const currentChatId = mode === 'runtime_handoff' ? 'runtime-new-chat' : 'old-chat';
 const queryFreshStart = mode === 'fresh';
 const navigationChatIdRef = { current: 'old-chat' };
@@ -51,6 +52,8 @@ if (mode === 'refinement') {
   apply();
   assert.equal(changes.length, count);
 } else assert.deepEqual(changes, []);
+if (openingSavedAsk) assert.equal(navigationChatIdRef.current, 'old-chat');
+if (mode === 'removed') assert.equal(navigationChatIdRef.current, null);
 """
     result = subprocess.run(
         ["node", "--eval", script], cwd=ROOT, capture_output=True, text=True,

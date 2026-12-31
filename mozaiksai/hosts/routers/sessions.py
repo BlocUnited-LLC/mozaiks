@@ -18,6 +18,8 @@ from logs.logging_config import get_workflow_logger
 from mozaiksai.core.auth import UserPrincipal, require_user_scope
 from mozaiksai.core.auth.dependencies import (
     is_shared_development_identity,
+    validate_path_app_id,
+    validate_path_chat_id,
     validate_path_id,
     validate_user_id_against_principal,
 )
@@ -272,6 +274,8 @@ async def general_chat_transcript_fallback(
 ):
     validate_path_id(app_id, "app_id")
     validate_path_id(general_chat_id, "general_chat_id")
+    validate_path_app_id(principal, app_id)
+    validate_path_chat_id(principal, general_chat_id)
     bounded_limit = max(1, min(int(limit or 200), 2000))
     try:
         transcript = await persistence_manager.fetch_general_chat_transcript(
@@ -282,7 +286,10 @@ async def general_chat_transcript_fallback(
         )
         if transcript:
             owner = str(transcript.get("user_id") or "")
-            if not is_shared_development_identity(principal) and owner and owner != principal.user_id:
+            if not is_shared_development_identity(principal) and (
+                not owner or owner != principal.user_id or transcript.get("app_id") != app_id
+                or transcript.get("chat_id") != general_chat_id
+            ):
                 raise HTTPException(status_code=403, detail="Forbidden")
             payload = dict(transcript)
             payload["created_at"] = _json_timestamp(payload.get("created_at"))

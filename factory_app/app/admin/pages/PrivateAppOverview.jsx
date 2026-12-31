@@ -139,7 +139,7 @@ export function PrivateAppOverview(props) {
   const { actorId, dashboardAppId, targetAppId, buildRegistryId, advisor } = props
   if (!actorId || !dashboardAppId) return null
   const scope = JSON.stringify([actorId, dashboardAppId, targetAppId, buildRegistryId,
-    advisor?.workflow, advisor?.appId, advisor?.projectRegistryId, advisor?.replyAgent])
+    advisor?.workflow, advisor?.appId, advisor?.projectRegistryId, advisor?.replyAgent, advisor?.overviewReviews])
   return <PrivatePanels key={scope} {...props} />
 }
 
@@ -150,6 +150,6 @@ export function StudioPrivateOverview({ dashboardAppId, registeredApp, name, lif
     (registeredApp.owner_user_id && registeredApp.owner_user_id !== actorId)) return null
   return <PrivateAppOverview {...{ dashboardAppId, actorId, name, lifecycle }}
     targetAppId={registeredApp.app_id} buildRegistryId={registeredApp.build_registry_id}
-    advisor={{ workflow: 'StudioAdvisor', replyAgent: 'AdvisorAgent', appId: registeredApp.chat_app_id,
+    advisor={{ overviewReviews: registeredApp.overview_reviews === true, workflow: 'StudioAdvisor', replyAgent: 'AdvisorAgent', appId: registeredApp.chat_app_id,
       projectRegistryId: registeredApp.build_registry_id, getAccessToken: getStudioAccessToken }} />
 }

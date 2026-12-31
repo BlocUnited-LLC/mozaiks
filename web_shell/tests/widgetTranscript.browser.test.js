@@ -602,3 +602,18 @@ test('generated support submits to the app module and opens its profile ticket',
   assert.equal(submitted.params.conversation_transcript,undefined);
   assert.deepEqual(await submissions(page),[]);
 });
+
+test('a refused saved attachment can start fresh only by explicit choice with no queued input', async t => {
+  const page = await fixture(t, 390);
+  await page.evaluate(() => window.connections[0].callbacks.onClose());
+  const start = page.getByRole('button', { name: /New conversation/ });
+  await expect(start).toBeEnabled();
+  assert.equal(await page.evaluate(() => window.connections.length), 1);
+  await start.click();
+  await expect.poll(() => page.evaluate(() => window.connections.length)).toBe(2);
+  await page.evaluate(() => window.connections[1].callbacks.onOpen());
+  assert.equal(await page.evaluate(() => window.sent.at(-1).type), 'chat.start_general_chat');
+  await ack(page, 'new-server-id', 1, 'chat.general_session_created');
+  await expect.poll(() => page.evaluate(() => window.current.activeGeneralChatId)).toBe('new-server-id');
+  assert.deepEqual(await submissions(page), []);
+});

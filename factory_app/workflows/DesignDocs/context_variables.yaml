@@ -1,4 +1,12 @@
 definitions:
+  concept_artifact_version_id:
+    type: string
+    authority_class: closed_writer_routing_state
+    writer_ids: [transition_router]
+    persisted: true
+    model_visible: false
+    description: Exact approved ValueEngine summary for this build.
+    source: {type: state, default: null}
   app_contract_concept:
     type: object
     authority_class: closed_writer_routing_state

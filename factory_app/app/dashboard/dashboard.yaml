@@ -71,6 +71,12 @@ app:
       route: /apps/:appId/overview
       icon: dashboard
       order: 0
+      actions:
+        - id: confirm_recommended_workflow
+          label: Review full rebuild
+          type: workflow_sequence
+          target: full_rebuild
+          requires_confirmation: true
 
     - id: revenue
       label: Revenue

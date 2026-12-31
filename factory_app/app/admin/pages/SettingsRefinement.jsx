@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { matchRoutes } from 'react-router-dom'
 import { useStudioWorkflowStart } from '../../ui/components/useStudioWorkflowStart.jsx'
+import { useChatUI } from '@mozaiks/chat-ui/context/ChatUIContext'
 import { NavigationContext } from '@mozaiks/chat-ui/providers/NavigationProvider'
 import { getShellRoutes } from '@mozaiks/chat-ui/navigation/shellRoutes.js'
 import HarnessDecisionCard from '../../ui/components/HarnessDecisionCard.jsx'
@@ -63,10 +64,32 @@ export function SettingsResume({ resume, appId, onReturned }) {
   </div>
 }
 
+// Only existing settings decisions belong to these controls. A projected
+// Overview action is neither a settings decision nor a launch credential.
+function settingsSession(state, descriptor, appId, actor) {
+  const proposal = state?.pending_harness_decision
+  const saved = proposal?.metadata?.settings_selection
+  if (!state?.session_id || !state.target_app_id || !actor || state.user_id !== actor
+      || state.app_id !== descriptor.app_id || appId !== descriptor.selection.dashboard_app_id
+      || saved?.dashboard_app_id !== appId || saved.build_registry_id !== descriptor.selection.build_registry_id
+      || saved.kind !== descriptor.selection.kind || !proposal.decision_id || proposal.trigger_source !== 'refinement'
+      || !['workflow_reentry', 'auto_patch', 'clarify_scope', 'core_restart', 'fallback_workflow', 'targeted_regeneration'].includes(proposal.decision_type)
+      || state.lifecycle_state !== 'awaiting_decision' || !proposal.revision_id || proposal.revision_id !== state.active_revision_id
+      || proposal.change_request_id !== state.active_change_request_id) {
+    throw new Error('The pending edit does not match these settings. Reload before continuing.')
+  }
+  const { session_id, app_id, target_app_id, user_id } = state
+  return { session_id, app_id, target_app_id, user_id, pending_harness_decision: proposal }
+}
+
 export default function SettingsRefinement({ descriptor, appId }) {
+  const { user } = useChatUI()
+  const actor = user?.id || user?.user_id
   const [open, setOpen] = useState(false)
   const [request, setRequest] = useState('')
-  const [pending, setPending] = useState(null)
+  const [session, setSession] = useState(null)
+  const pending = session?.pending_harness_decision
+  const cancelRequest = useRef(null)
   const [result, setResult] = useState(null)
   const [error, setError] = useState(null)
   const [cancelling, setCancelling] = useState(false)
@@ -83,7 +106,8 @@ export default function SettingsRefinement({ descriptor, appId }) {
   useEffect(() => {
     const controller = new AbortController()
     active.current = controller
-    setOpen(false); setPending(null); setResult(null); setError(null); setRequest(''); setCancelling(false); setStateReady(false); setOtherPending(null)
+    cancelRequest.current = null
+    setOpen(false); setSession(null); setResult(null); setError(null); setRequest(''); setCancelling(false); setStateReady(false); setOtherPending(null)
     if (selection) {
       studioFetch('/api/session/state?build_registry_id=' + encodeURIComponent(selection.build_registry_id), { signal: controller.signal })
         .then(async response => {
@@ -94,7 +118,7 @@ export default function SettingsRefinement({ descriptor, appId }) {
           if (proposal) {
             const savedSelection = proposal.metadata?.settings_selection
             if (savedSelection?.build_registry_id === selection.build_registry_id && savedSelection.kind === selection.kind) {
-              setPending(proposal)
+              setSession(settingsSession(state, descriptor, appId, actor))
               setRequest(proposal.trigger_payload?.refinement_request?.raw_user_request || '')
               setOpen(true)
               setStateReady(true)
@@ -105,7 +129,7 @@ export default function SettingsRefinement({ descriptor, appId }) {
         }).catch(err => { if (!controller.signal.aborted) setError(err.message) })
     }
     return () => controller.abort()
-  }, [key])
+  }, [key, appId, actor, descriptor?.app_id])
 
   if (!descriptor || !selection) return null
   const busy = starting || cancelling
@@ -115,7 +139,7 @@ export default function SettingsRefinement({ descriptor, appId }) {
   async function submit(action = null) {
     const controller = active.current
     const isCurrent = () => active.current === controller && !controller.signal.aborted
-    if (busy || !stateReady || !request.trim() || !controller || !isCurrent()) return
+    if (cancelRequest.current || busy || !stateReady || !request.trim() || !controller || !isCurrent()) return
     setError(null)
     const triggerPayload = action ? {
       ...pending.trigger_payload,
@@ -141,17 +165,24 @@ export default function SettingsRefinement({ descriptor, appId }) {
         // The persisted decision owns confirmation and atomic cancellation.
         const saved = await studioFetch('/api/session/state?build_registry_id=' + encodeURIComponent(selection.build_registry_id), { signal: controller.signal })
         if (!saved.ok) throw new Error('The proposed edit could not be reloaded. Reload these settings.')
-        const proposal = (await saved.json()).session_state?.pending_harness_decision
+        const state = (await saved.json()).session_state
         if (!isCurrent()) return
-        if (proposal?.metadata?.settings_selection?.build_registry_id !== selection.build_registry_id
-            || proposal.metadata.settings_selection.kind !== selection.kind) {
-          throw new Error('The proposed edit was not saved for these settings. Reload before continuing.')
+        const verified = settingsSession(state, descriptor, appId, actor)
+        const proposal = verified.pending_harness_decision
+        if (response.build_registry_id !== selection.build_registry_id || response.revision_id !== proposal.revision_id
+            || response.change_request_id !== proposal.change_request_id
+            || JSON.stringify(proposal.metadata.settings_selection) !== key) {
+          throw new Error('The pending edit changed. Reload these settings before continuing.')
         }
-        setPending(proposal)
+        setSession(verified)
       } else if (!response.chat_id) {
-        setPending(null); setResult(response)
+        setSession(null); setResult(response)
       }
-    } catch (err) { if (isCurrent()) setError(err.message) }
+    } catch (err) {
+      if (isCurrent()) {
+        setStateReady(false); setSession(null); setOpen(false); setError(err.message)
+      }
+    }
   }
 
   async function cancel() {
@@ -160,17 +191,35 @@ export default function SettingsRefinement({ descriptor, appId }) {
     if (busy || !controller || !isCurrent()) return
     setError(null)
     if (!pending) { setOpen(false); setRequest(''); return }
+    if (cancelRequest.current) return
+    cancelRequest.current = controller
     setCancelling(true)
+    const sameSession = state => ['session_id', 'app_id', 'user_id', 'target_app_id'].every(key => state?.[key] === session[key])
+    const cleared = state => sameSession(state) && state.pending_harness_decision === null
     try {
       const response = await studioFetch('/api/session/decisions/resolve', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ decision_id: pending.decision_id, accepted: false, build_registry_id: selection.build_registry_id }),
         signal: controller.signal,
-      })
-      if (!response.ok) throw new Error('The proposal could not be cancelled. Reload these settings to check its state.')
-      if (isCurrent()) { setPending(null); setOpen(false); setRequest('') }
-    } catch (err) { if (isCurrent()) setError(err.message) }
-    finally { if (isCurrent()) setCancelling(false) }
+      }).catch(() => null)
+      if (!isCurrent()) return
+      if (response?.status === 401 || response?.status === 403) throw new Error()
+      const receipt = response?.ok ? (await response.json().catch(() => null))?.session_state : null
+      if (!isCurrent()) return
+      // Another tab can consume or replace this decision. A missing decision
+      // after a lost acknowledgement does not prove this caller cancelled it.
+      const reload = await studioFetch('/api/session/state?build_registry_id=' + encodeURIComponent(selection.build_registry_id), { signal: controller.signal })
+      const current = reload.ok ? (await reload.json()).session_state : null
+      if (!isCurrent()) return
+      if (!cleared(receipt) || receipt.accepted !== false || !cleared(current)) throw new Error()
+      setSession(null); setOpen(false); setRequest('')
+    } catch {
+      if (!isCurrent()) return
+      setSession(null); setOpen(false); setStateReady(false)
+      setError('Cancellation could not be confirmed. Reload these settings to check the current edit.')
+    } finally {
+      if (isCurrent()) { cancelRequest.current = null; setCancelling(false) }
+    }
   }
 
   const decision = pending ? { ...pending, actions: currentProposal ? (pending.actions || []).filter(action =>

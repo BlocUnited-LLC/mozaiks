@@ -552,7 +552,10 @@ export function useConversationModeController({
         return !cached || cached.toolCall.payload?.review_id !== expected.reviewId
           || (cached.toolCall.response_available !== false) !== expected.available;
       });
-    const suppressConnectReplay = !replayOnSwitch && !missingReview && !missingSocketReview;
+    // A standalone Ask attachment has no workflow transcript or review hints.
+    // Only the verified target socket may replay this workflow.
+    const separateAsk = Boolean(connection?.generalChatId);
+    const suppressConnectReplay = !separateAsk && !replayOnSwitch && !missingReview && !missingSocketReview;
 
     setCurrentChatId(targetChatId);
     setActiveChatId(targetChatId);
@@ -577,7 +580,7 @@ export function useConversationModeController({
       suppressConnectReplay,
     });
 
-    const sent = sendWsMessage({
+    const sent = separateAsk || sendWsMessage({
       type: 'chat.switch_workflow',
       chat_id: targetChatId,
       replay_on_switch: !suppressConnectReplay,
@@ -591,7 +594,7 @@ export function useConversationModeController({
       setConversationMode('workflow');
       generalMessagesCacheRef.current = messagesRef.current;
       // URL synchronization must not submit a second switch on Ask return.
-      if (!replayOnSwitch && queryResumeHandledRef) queryResumeHandledRef.current = `${targetChatId}:${resolvedWorkflow}`;
+      if ((separateAsk || !replayOnSwitch) && queryResumeHandledRef) queryResumeHandledRef.current = `${targetChatId}:${resolvedWorkflow}`;
       if (suppressConnectReplay) {
         const restoredWorkflowMessages = [...selectedWorkflowMessages];
         workflowReplayPendingRef.current = false;

@@ -40,7 +40,11 @@ from typing import TYPE_CHECKING, Any, cast
 
 from logs.logging_config import get_workflow_logger
 from mozaiksai.core.audit.audit_logger import AuditLogger, get_audit_logger
-from mozaiksai.core.ports.entitlement import EntitlementPort, NoOpEntitlementAdapter
+from mozaiksai.core.ports.entitlement import (
+    EntitlementPort,
+    EntitlementResult,
+    NoOpEntitlementAdapter,
+)
 from mozaiksai.core.runtime.app.entitlements import ConfiguredEntitlementAdapter
 from mozaiksai.core.runtime.app.module_loader import (
     ModuleReaction,
@@ -497,9 +501,47 @@ class ModuleExecutor:
             result = replace(result, rejected_events=tuple(rejected_events))
         return result
 
-    async def check_access(self, request: ModuleRequest) -> ModuleResult:
-        """Check permission and plan gates only. A real dispatch still applies every policy."""
-        return await self._dispatch(request, None, [], access_only=True)
+    async def check_access(
+        self, request: ModuleRequest, *, expected_capability: str | None = None,
+    ) -> ModuleResult:
+        """Check access only. An exact paid preview must never enter dispatch or touch descriptors."""
+        if expected_capability is None:
+            return await self._dispatch(request, None, [], access_only=True)
+
+        handler = self._modules.get(request.module)
+        method = self._action_methods.get(request.module, {}).get(request.action)
+        if (
+            not expected_capability or request.authority.permission_mode != "enforce"
+            or handler is None or not method
+            or not self._build_permission_check(request, request.authority).allowed
+            or not callable(inspect.getattr_static(handler, method, None))
+        ):
+            return ModuleResult(success=False, error_code="PERMISSION_DENIED")
+        schemas = self._action_schemas.get(request.module, {}).get(request.action, {})
+        if _validate_schema(request.params, schemas.get("input")) is not None:
+            return ModuleResult(success=False, error_code="INVALID_PARAMS")
+        gate = await self._action_gate(request)
+        if gate is None or gate[0] != expected_capability or gate[1].reason == "not_configured":
+            return ModuleResult(success=False, error_code="ENTITLEMENT_UNAVAILABLE")
+        if not gate[1].granted:
+            return ModuleResult(success=False, error_code="ENTITLEMENT_REQUIRED")
+        return ModuleResult(success=True, capability_id=gate[0])
+
+    async def _action_gate(self, request: ModuleRequest) -> tuple[str, EntitlementResult] | None:
+        # A previously shared action can become paid without a manifest change.
+        capability_id = self._action_entitlements.get(request.module, {}).get(request.action)
+        if capability_id is None and isinstance(self._entitlement_checker, ConfiguredEntitlementAdapter):
+            capability_id = self._entitlement_checker.feature_for_action(request.module, request.action)
+        if not capability_id:
+            return None
+        identity = request.persistence_principal
+        return capability_id, await self._entitlement_checker.check(
+            capability_id,
+            app_id=request.app_id,
+            user_id=identity.user_id if identity else None,
+            tenant_id=identity.tenant_id if identity else None,
+            workspace_id=identity.workspace_id if identity else None,
+        )
 
     async def _dispatch(
         self,
@@ -624,18 +666,9 @@ class ModuleExecutor:
         # workspace scope never select a plan, and a dispatch without a
         # verified identity holds only what the app grants everyone.
         if dispatch_authority.permission_mode == "enforce":
-            capability_id = self._action_entitlements.get(request.module, {}).get(request.action)
-            if capability_id is None and isinstance(self._entitlement_checker, ConfiguredEntitlementAdapter):
-                capability_id = self._entitlement_checker.feature_for_action(request.module, request.action)
-            if capability_id:
-                identity = request.persistence_principal
-                ent_result = await self._entitlement_checker.check(
-                    capability_id,
-                    app_id=request.app_id,
-                    user_id=identity.user_id if identity else None,
-                    tenant_id=identity.tenant_id if identity else None,
-                    workspace_id=identity.workspace_id if identity else None,
-                )
+            gate = await self._action_gate(request)
+            if gate is not None:
+                capability_id, ent_result = gate
                 entitlement_check = ModuleEntitlementCheck(
                     checked=True,
                     status="granted" if ent_result.granted else "denied",

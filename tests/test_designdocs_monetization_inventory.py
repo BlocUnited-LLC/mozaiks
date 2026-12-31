@@ -134,7 +134,12 @@ def _save(context: ContextVariablesBridge, bundle: dict) -> dict:
     result = asyncio.run(wrapped(context_variables=StructuredOutputOverlay(context, bundle)))
     if result.get("outcome") == "saved":
         # This storage fixture records the same immutable summary downstream launch loads.
-        summary = deepcopy(save_design_doc.persist_summary_artifact.await_args.kwargs["summary_payload"])
+        saved = save_design_doc.persist_summary_artifact.await_args.kwargs
+        if pin := context.get("concept_artifact_version_id"):
+            assert saved["canonical_inputs_version"] == {"concept": pin}
+            assert saved["input_artifact_kinds"] == ()
+            assert saved["build_binding"].target_app_id == context.get("run_build_binding")["target_app_id"]
+        summary = deepcopy(saved["summary_payload"])
         context.set("design_docs_artifact", {
             "app_id": context.get("run_build_binding")["target_app_id"],
             "build_family": "design_docs", "build_key": "design_docs", "source_workflow": "DesignDocs",
@@ -157,6 +162,43 @@ def persistence(monkeypatch):
     monkeypatch.setattr(save_design_doc, "BuilderArtifactStore", store_factory)
     monkeypatch.setattr(save_design_doc, "persist_summary_artifact", summary)
     return store, store_factory, summary
+
+
+@pytest.fixture
+def approve_replay_concept(monkeypatch, persistence):
+    """Give these stock-build fixtures a new, scripted review. No historical approval is inferred."""
+    from factory_app.workflows.ValueEngine.tools import manifest
+    from mozaiksai.core import artifacts
+    from mozaiksai.core.artifacts import summary_artifacts
+    from tests.test_dependency_graph_harness_cycle import MemoryBuildRecords
+
+    records = MemoryBuildRecords()
+    store = persistence[0]
+    store.save_concept = AsyncMock()
+    store.finish_concept_review = AsyncMock(return_value=True)
+    monkeypatch.setattr(summary_artifacts, "get_artifact_store", lambda: records)
+    monkeypatch.setattr(artifacts, "get_artifact_store", lambda: records)
+    monkeypatch.setattr(manifest, "BuilderArtifactStore", lambda: store)
+    monkeypatch.setattr(manifest.AppRegistryService, "apply_approved_concept_identity",
+                        AsyncMock(return_value={"success": True}))
+
+    async def approve(_tool, payload, **kwargs):
+        return {"action": "approve", "approved": True, "review_id": payload["review_id"]}
+
+    monkeypatch.setattr(manifest, "use_ui_tool", approve)
+
+    def review(inputs):
+        value = {key: inputs[key] for key in ("app_id", "user_id", "run_build_binding")}
+        value.update(workflow_name="ValueEngine", chat_id="replay-value", structured_output=inputs["concept_blueprint"])
+        result = asyncio.run(manifest.save_value_manifest(value))
+        assert result["outcome"] == "approved", result
+        projected = store.save_concept.await_args.kwargs["concept_record"]
+        review = store.finish_concept_review.await_args.kwargs
+        assert projected["review_id"] == review["review_id"]
+        store.get_concept = AsyncMock(return_value={**projected, **review})
+        return value["concept_artifact_version_id"]
+
+    return review
 
 
 def test_design_prompt_delegates_facades_using_projected_monetization_signals():

@@ -11,8 +11,8 @@ import json
 import logging
 import os
 import re
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -138,7 +138,7 @@ async def _http_exception_handler(request: Request, exc: HTTPException) -> JSONR
 
 def register_app_lifespan(
     target_app: FastAPI,
-    lifespan_factory: Callable[[FastAPI], AsyncIterator[None]],
+    lifespan_factory: Callable[[FastAPI], AbstractAsyncContextManager[None]],
 ) -> None:
     existing_lifespan = target_app.router.lifespan_context
 
@@ -883,6 +883,10 @@ async def websocket_endpoint(
     # and no run-history replay. The connection exists purely to carry
     # general-mode (ask) exchanges keyed to its own carrier chat_id.
     transport_purpose = str(websocket.query_params.get("transport_purpose", "")).strip().lower()
+    saved_ask = "general_chat_id" in websocket.query_params or chat_id.startswith("ask-saved-")
+    if saved_ask and transport_purpose != "ask_carrier":
+        await websocket.close(code=WS_CLOSE_POLICY_VIOLATION, reason="Invalid Ask attachment")
+        return
     if transport_purpose == "ask_carrier":
         from mozaiksai.core.transport.session_registry import session_registry
 
@@ -894,7 +898,16 @@ async def websocket_endpoint(
             if existing and existing.get("user_id") != user_id:
                 await websocket.close(code=WS_CLOSE_POLICY_VIOLATION, reason="Chat not found")
                 return
-            if existing is None:
+            if saved_ask:
+                from mozaiksai.core.transport.general_mode import can_reopen_saved_ask
+
+                if existing or not await can_reopen_saved_ask(
+                    websocket, persistence=persistence_manager, principal=ws_user,
+                    app_id=app_id, chat_id=chat_id, workflow_name=workflow_name,
+                ):
+                    await websocket.close(code=WS_CLOSE_POLICY_VIOLATION, reason="Chat not found")
+                    return
+            elif existing is None:
                 await persistence_manager.create_chat_session(
                     chat_id,
                     app_id,

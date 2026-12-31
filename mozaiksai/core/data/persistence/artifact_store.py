@@ -351,10 +351,15 @@ class BuilderArtifactStore:
             upsert=True,
         )
 
+    async def has_theme_capture(self, *, app_id: str) -> bool:
+        """Distinguish no capture from an unpinned capture or a failed projection read."""
+        coll = await self._collection(BuilderCollections.THEME_CAPTURES)
+        return await coll.find_one({"app_id": str(app_id)}, {"_id": 1}) is not None
+
     async def pin_theme_capture_asset(
         self, *, app_id: str, chat_id: str, theme_config: dict[str, Any], artifact_version_id: str,
     ) -> None:
-        """Pin background bytes only while this exact capture still owns the projection."""
+        """Pin the summary only while this exact capture still owns the projection."""
         coll = await self._collection(BuilderCollections.THEME_CAPTURES)
         result = await coll.update_one(
             {"app_id": str(app_id), "chat_id": str(chat_id), "theme_config": theme_config},

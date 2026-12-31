@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from logs.logging_config import get_core_logger
 from mozaiksai.core.data.models import WorkflowStatus
@@ -40,6 +40,11 @@ from .trigger_routing import (
     TriggerRoutingContribution,
 )
 from .workflow_inputs import INPUT_ROOT, resolve_workflow_inputs
+
+if TYPE_CHECKING:
+    from mozaiksai.core.dashboard.actions import OverviewScope
+
+    from .overview import OverviewTurn
 
 logger = get_core_logger("session_router")
 
@@ -198,7 +203,11 @@ class SessionRouter:
         if persist:
             await self._persist_state(
                 trigger=trigger, decision=decision,
-                fresh_entry=trigger.trigger_source not in {"run_complete", "transition"} and route_contribution is None,
+                fresh_entry=trigger.trigger_source not in {"run_complete", "transition"} and (
+                    route_contribution is None
+                    or (trigger.trigger_source == "refinement" and decision.is_full_restart
+                        and isinstance(getattr(self._store, "_overview_writer", None), str))
+                ),
             )
         return decision
 
@@ -785,6 +794,8 @@ class SessionRouter:
         trigger: TriggerInput,
         decision: RoutingDecision,
         pending_harness_decision: PendingHarnessDecision | None = None,
+        overview_scope: OverviewScope | None = None,
+        overview_turn: OverviewTurn | None = None,
     ) -> dict[str, Any]:
         """Persist revision lineage for a harness decision before launch."""
 
@@ -795,6 +806,28 @@ class SessionRouter:
 
         now = datetime.now(UTC)
         state = await self._load_or_create_state(app_id=app_id, user_id=user_id)
+        if overview_turn is not None and overview_scope is None:
+            raise ValueError("A committed proposal requires a protected review")
+        if overview_scope is not None:
+            # The launcher applies revision lineage only after admission. Keep
+            # the accepted cursor recoverable until allocation is fenced.
+            if pending_harness_decision is None or state.pending_harness_decision or state.pending_transition_id:
+                raise ValueError("Protected review requires a free session")
+            prior = {
+                "active_revision_id": state.active_revision_id,
+                "active_change_request_id": state.active_change_request_id,
+                "lifecycle_state": state.lifecycle_state.value,
+            }
+            state.active_revision_id = pending_harness_decision.revision_id
+            state.active_change_request_id = pending_harness_decision.change_request_id
+            state.lifecycle_state = SessionLifecycle.AWAITING_DECISION
+            state.pending_harness_decision = pending_harness_decision
+            state.updated_at = now
+            await self._store.upsert(
+                state, overview_scope=overview_scope, overview_route=decision, overview_prior=prior,
+                overview_turn=overview_turn,
+            )
+            return self._serialize_state(state)
         prior_sequence_status = state.sequence_status
         prior_artifact_refs = dict(state.artifact_version_refs)
         self._apply_revision_state(
