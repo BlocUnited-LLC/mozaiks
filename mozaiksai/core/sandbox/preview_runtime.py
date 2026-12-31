@@ -14,12 +14,11 @@ import signal
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 
-from mozaiksai.core.runtime.app.auth_contract import load_app_auth_contract
 from mozaiksai.resources import (
     resolve_chat_ui_root,
     resolve_factory_app_root,
@@ -33,6 +32,8 @@ _START_ERROR_PATH = _STATE_ROOT / "start-error.txt"
 # ``check`` exits with this code when ``start`` stopped on a configuration error;
 # the manager then fails at once with that message instead of waiting out readiness.
 REPORTED_START_ERROR_EXIT = 3
+# A generic exit 1 can also mean the provider lost the command.
+NOT_READY_EXIT = 4
 
 
 class PreviewConfigurationError(ValueError):
@@ -40,6 +41,8 @@ class PreviewConfigurationError(ValueError):
 
 
 def preview_environment(app_root: Path, *, preview_url: str) -> dict[str, str]:
+    from mozaiksai.core.runtime.app.auth_contract import load_app_auth_contract
+
     manifest = json.loads((app_root / "app.json").read_text(encoding="utf-8"))
     app_id = manifest.get("appId")
     if not isinstance(app_id, str) or not app_id:
@@ -112,14 +115,14 @@ def check_ready(*, port: int = 3000, app_root: Path = Path("/workspace/app")) ->
             with urllib.request.urlopen(url, timeout=2) as response:
                 if response.status != 200:
                     return False
-        except (OSError, urllib.error.URLError):
+        except (OSError, HTTPException):
             return False
     try:
         expected_app_id = json.loads((app_root / "app.json").read_text(encoding="utf-8"))["appId"]
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/shell-config", timeout=2) as response:
             shell_config = json.load(response)
             return response.status == 200 and isinstance(shell_config, dict) and shell_config.get("appId") == expected_app_id
-    except (OSError, ValueError, KeyError, urllib.error.URLError):
+    except (OSError, ValueError, KeyError, HTTPException):
         return False
 
 
@@ -218,7 +221,7 @@ def main() -> int:
         if _START_ERROR_PATH.is_file():
             print(_START_ERROR_PATH.read_text(encoding="utf-8")[:500])
             return REPORTED_START_ERROR_EXIT
-        return 0 if check_ready(port=args.port, app_root=args.app_root) else 1
+        return 0 if check_ready(port=args.port, app_root=args.app_root) else NOT_READY_EXIT
     if args.action == "stop":
         stop_runtime()
         return 0

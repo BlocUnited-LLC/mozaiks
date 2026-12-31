@@ -83,7 +83,7 @@ def _store(db=None):
 
 def _manager(adapter, *, store=None, provider="docker"):
     manager = ArtifactPreviewSessionManager(
-        provider_resolver=lambda: (provider, adapter), startup_timeout_seconds=0,
+        provider_resolver=lambda: (provider, adapter),
         store=store if store is not None else _store(),
     )
     manager._queue_seconds = 0.05
@@ -893,7 +893,7 @@ async def test_start_uses_canonical_runtime_and_real_health_check():
     assert commands[3].endswith("preview_runtime check --port 3000 --app-root /workspace/app")
 
 
-@pytest.mark.parametrize("fragment,message", [("pip install", "dependency"), ("preview_runtime start", "process"), ("preview_runtime check", "healthy")])
+@pytest.mark.parametrize("fragment,message", [("pip install", "dependency"), ("preview_runtime start", "process"), ("preview_runtime check", "health check failed")])
 @pytest.mark.asyncio
 async def test_failed_runtime_stage_never_reports_a_preview(fragment, message):
     adapter = FakeSandboxAdapter()
@@ -927,6 +927,75 @@ async def test_a_reported_configuration_error_fails_start_at_once_with_its_messa
     )
     checks = [call for name, call in adapter.calls if name == "run_command" and "preview_runtime check" in call["command"]]
     assert len(checks) == 1
+
+
+@pytest.mark.asyncio
+async def test_cold_checks_share_remaining_time_and_retry_only_pending(monkeypatch):
+    adapter = FakeSandboxAdapter()
+    manager = _manager(adapter)
+    manager._startup_timeout_seconds = 120
+    state = await _create(manager)
+    await _sync_manifest(manager, state)
+    clock = 0.0
+    budgets = []
+    original = adapter.run_command
+
+    async def command(**kwargs):
+        nonlocal clock
+        if "preview_runtime check" not in kwargs["command"]:
+            return await original(**kwargs)
+        budgets.append(kwargs["timeout_seconds"])
+        clock += 15  # One cold probe takes longer than the old ten-second cap.
+        if len(budgets) == 1:
+            return SandboxRunResult(success=False, exit_code=4)
+        return SandboxRunResult(success=True)
+
+    monkeypatch.setattr(adapter, "run_command", command)
+    monkeypatch.setattr(preview_sessions, "time", SimpleNamespace(monotonic=lambda: clock))
+    result = await manager.start(state.sandbox_id)
+    assert result.status == "running"
+    assert budgets == [120, 105]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [None, "sandbox_error", "sandbox_timeout", "unconfirmed remote execution"])
+async def test_failed_probe_cannot_launch_another_check(error):
+    adapter = FakeSandboxAdapter()
+    manager = _manager(adapter)
+    manager._startup_timeout_seconds = 1
+    state = await _create(manager)
+    await _sync_manifest(manager, state)
+    adapter.command_results["preview_runtime check"] = SandboxRunResult(success=False, exit_code=1, error=error)
+    result = await manager.start(state.sandbox_id)
+    assert result.status == "error" and result.preview_url is None and result.session_id is None
+    assert sum("preview_runtime check" in call.get("command", "") for _, call in adapter.calls) == 1
+    assert adapter.calls[-1][0] == "terminate_session"
+
+
+@pytest.mark.asyncio
+async def test_probe_timeout_cancels_unresponsive_command_and_cleans_up(monkeypatch):
+    adapter = FakeSandboxAdapter()
+    manager = _manager(adapter)
+    manager._startup_timeout_seconds = 0.1
+    state = await _create(manager)
+    await _sync_manifest(manager, state)
+    original = adapter.run_command
+    cancelled = []
+
+    async def command(**kwargs):
+        if "preview_runtime check" not in kwargs["command"]:
+            return await original(**kwargs)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(kwargs["session_id"])
+            raise
+
+    monkeypatch.setattr(adapter, "run_command", command)
+    result = await asyncio.wait_for(manager.start(state.sandbox_id), timeout=5)
+    assert result.status == "error" and result.preview_url is None and result.session_id is None
+    assert len(cancelled) == 1
+    assert adapter.calls[-1][0] == "terminate_session"
 
 
 @pytest.mark.asyncio
