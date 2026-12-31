@@ -167,14 +167,16 @@ domains:
     description: Content creation, editorial workflow, publishing, and distribution.
     common_app_types:
     - blog
+    - portfolio
+    - case studies
+    - digital magazine
     - newsletter
     - news site
     - documentation platform
-    - digital magazine
+    pack_recipe:
+      pack_id: content
+      when: Editors manage drafts and publication of articles, portfolio entries or case studies.
     modules:
-      posts:
-        description: "Article and post authoring \u2014 drafts, revisions, metadata."
-        recommended_module_type: standard
       editorial_workflow:
         description: Review and approval flow for content before publication.
         recommended_module_type: workflow
@@ -386,10 +388,10 @@ domains:
     - support ticket system
     - live chat support
     - customer success platform
+    pack_recipe:
+      pack_id: support
+      when: Customers open tickets and staff reply or change their status.
     modules:
-      tickets:
-        description: "Support ticket lifecycle \u2014 creation, assignment, resolution, closure."
-        recommended_module_type: standard
       queues:
         description: "Agent work queues \u2014 routing rules, load balancing, priority."
         recommended_module_type: workflow

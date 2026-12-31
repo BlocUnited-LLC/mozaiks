@@ -28,16 +28,28 @@ listed above; selections pinned to previous pack identities require review.
 
 ## How the Factory uses a pack
 
-Four app-type recipes help the selection agent compare the approved requirements
+Six app-type recipes help the selection agent compare the approved requirements
 with available packs. A store with a cart and orders can use `commerce`. A
 community with member posts or friendships can use `social`. Direct and group
 conversations can use `messaging`. The SaaS billing recipe applies when the app
 explicitly chooses operator-enabled `mozaikspay` for paid subscriptions.
+An editorial site or portfolio can use `content` when editors manage drafts
+and publish entries. A help desk can use `support` for customer requests and
+staff replies. A static portfolio can skip packs entirely.
+
+The selector sees required pack IDs from each verified pack's declared contract.
+For example, `support` requires `messaging`. The agent returns both IDs in
+`pack_ids`. An incomplete selection returns for correction before design.
+The owner still reviews the selected packs and their permission grants.
 
 Each recipe pairs a pack ID with the behavior it supplies. The agent can select
 multiple packs or none. The app owns its brand, navigation, and pages outside
 the selected pack's declared outputs. For example, a store can add shipment
-tracking to an order, and a community can add an appeals workflow for moderators.
+tracking to an order, a portfolio can feature an interactive project gallery,
+and a help desk can define its own escalation queues. Keep the pack's entries
+and requests in their existing modules. DesignDocs chooses each page's interaction,
+hierarchy and responsive behavior. AppGenerator can implement the approved design
+with shipped primitives or app-owned React.
 The recipes live in `factory_app/build_context/AppGenerator/domain_catalogs.yaml`.
 
 DesignDocs first asks `DesignPackSelectionAgent` for a list of pack IDs. That

@@ -151,6 +151,17 @@ class TestInjectDomainCatalogContext:
         assert agent.system_message == ""
         assert agent._update_calls == []
 
+    @pytest.mark.parametrize(("brief", "domain", "custom", "duplicate"), [
+        ("Portfolio of case studies", "content_publishing", "editorial_workflow", "posts"),
+        ("Customer support help desk", "customer_support", "queues", "tickets"),
+    ])
+    def test_pack_recipes_keep_distinct_app_work_without_a_second_record_owner(self, brief, domain, custom, duplicate):
+        agent = _FakeAgent(name="AppPlanAgent", context_variables={"concept_overview": brief})
+        self.mod.inject_domain_catalog_context(agent, [])
+        excerpt = agent.system_message.split(f"Domain: {domain} ", 1)[1].split("Domain:", 1)[0]
+        assert f"  {custom} [workflow]" in excerpt
+        assert f"  {duplicate} [" not in excerpt
+
     def test_appends_header_to_system_message(self):
         agent = _FakeAgent(
             name="AppPlanAgent",
