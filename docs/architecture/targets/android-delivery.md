@@ -218,9 +218,14 @@ This command does not change AppBuildPlan, DownloadRequest, or deployment target
 taxonomies, and does not create a second runtime or persistence authority.
 
 The package catalog keeps its Capacitor pins and Node `>=22.12.0` contract.
-The Capacitor CLI alone uses the `tar` `8.1.6` override. This includes fixes for
-[archive extraction](https://github.com/advisories/GHSA-7c32-79xj-j3jp) and
-[header parsing](https://github.com/advisories/GHSA-2h56-6pjq-xv8m).
+The Capacitor CLI alone uses the `tar` `8.2.3` override. This includes fixes for
+[archive extraction](https://github.com/advisories/GHSA-7c32-79xj-j3jp),
+[header parsing](https://github.com/advisories/GHSA-2h56-6pjq-xv8m),
+[symlink handling](https://github.com/advisories/GHSA-4fq2-59rh-c7cw) and
+[Windows paths](https://github.com/advisories/GHSA-q375-c72j-q2hj).
+The lockfile resolves the CLI's existing `rimraf` dependency to `6.1.7` for
+[glob](https://github.com/advisories/GHSA-ph72-6qx5-m2gq) `15.0.20` and
+[minimatch](https://github.com/advisories/GHSA-p9q2-3w37-w9wr) `11.0.31`.
 Both CLI archive consumers use the retained awaited `extract({file, cwd})` API.
 Changes to this override require a fresh install and audit, both archive-consumer
 checks, and the Node 22 Android build checks.
