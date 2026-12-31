@@ -212,6 +212,30 @@ This project follows a practical pre-1.0 changelog format:
 
 ### Fixed
 
+- A failed action check on a generated app names the error again when the app
+  runs in its own container. Since Docker validation became the default, the
+  app and the check run in separate containers, so every failed action reported
+  only "Action failed", and in a live build six automatic repair rounds could
+  not see what to fix. The check now tags each call, and the app container
+  keeps the error its runtime logged for that call, so a failed check again
+  names the exception and the generated file it was raised in. The app is
+  untrusted: its answer is cut to one line of 500 characters, only adds text to
+  a check that already failed, and names a file only when it is a relative path
+  inside the app. A call that times out no longer names the file an earlier
+  failed call named.
+  [Results](docs/architecture/app/generated-app-functional-acceptance.md).
+
+- When a generated app cannot read back a record its own user just created
+  and listed, repair now goes to the code that looks the record up. In a live
+  maintenance-request build the user's own list showed the record, but reading
+  it by its key returned "not found", and the check asked for test data (a
+  fixture) instead. A fixture for that read must send the same key, so the
+  test-data repair was refused, and the build ended. The check now names the
+  implementation only when the read takes nothing but that key and has no
+  fixture, the stored record names that user as its owner, and the user's own
+  list, sent without a fixture as the same user with the same roles and scopes,
+  had just returned it. Anything less still asks for a fixture.
+
 - Getting Started, Local Setup and the README now say that app builds need
   Docker and the app test image. `quickstart` does not build that image, so
   Getting Started now builds it and sets `MOZAIKS_APP_RUNTIME_IMAGE_ID`;

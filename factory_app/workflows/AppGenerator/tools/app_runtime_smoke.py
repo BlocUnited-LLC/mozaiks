@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import hashlib
 import json
 import logging
@@ -42,6 +43,7 @@ import tempfile
 import threading
 import time
 import traceback
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
@@ -52,7 +54,7 @@ from uuid import uuid4
 
 from anyio import CancelScope
 from fastapi import FastAPI, Request
-from httpx import TimeoutException
+from httpx import HTTPError, TimeoutException
 
 from mozaiksai.core.adapters.local_docker_cli import _docker_cli_env, _docker_prefix
 
@@ -80,6 +82,16 @@ _STEP_TIMEOUT_SECONDS = 20.0
 _REQUEST_TIMEOUT_SECONDS = 10.0
 _UNREACHABLE_SURFACES = frozenset({"internal", "admin_internal"})
 _RUNTIME_LOGGER = "mozaiks.workflow"
+# Contained mode: the probe tags each call, and the app container keeps the
+# action exception its runtime logged for that call, so a failed check can
+# name the error as it does in-process. The app is untrusted: its answer is
+# bounded, and a path is kept only when it names a bundle file.
+_SMOKE_CALL_HEADER = "x-mozaiks-smoke-call"
+_SMOKE_CALL_ID = re.compile(r"[0-9a-f]{32}")
+_SMOKE_CALL: contextvars.ContextVar[str | None] = contextvars.ContextVar("mozaiks_smoke_call", default=None)
+_SERVED_EXCEPTION_CALLS = 256
+_SERVED_EXCEPTION_LIMIT = 500
+_BUNDLE_FILE_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,255}")
 # The child's environment: what a Python process needs to start on this OS. No
 # other host variable (secrets, provider keys, MONGO_URI, MOZAIKS_*) is passed.
 _CHILD_ENVIRONMENT = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR",
@@ -1050,6 +1062,65 @@ class _Entity:
         return read_lookup_field(self.collection)
 
 
+def _describe_exception(record: logging.LogRecord, app_root: Path) -> tuple[str | None, str | None]:
+    """A captured exception as text plus the bundle-relative file it was raised in."""
+    if not record.exc_info or not record.exc_info[1]:
+        return None, None
+    exc = record.exc_info[1]
+    text = f"{type(exc).__name__}: {exc}"
+    path = None
+    root = str(app_root.resolve())
+    for frame in reversed(traceback.extract_tb(record.exc_info[2])):
+        filename = str(Path(frame.filename).resolve())
+        if filename.startswith(root):
+            path = PurePosixPath(Path(filename).relative_to(root)).as_posix()
+            text += f" (at {path}:{frame.lineno})"
+            break
+    return text, path
+
+
+class _SmokeCallMiddleware:
+    """Contained app: bind the probe's call ID to the request while it runs."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        call = None
+        if scope.get("type") == "http":
+            for key, value in scope.get("headers") or ():
+                if key == _SMOKE_CALL_HEADER.encode("ascii"):
+                    candidate = value.decode("latin-1")
+                    call = candidate if _SMOKE_CALL_ID.fullmatch(candidate) else None
+                    break
+        token = _SMOKE_CALL.set(call)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _SMOKE_CALL.reset(token)
+
+
+class _ServedExceptionCapture(logging.Handler):
+    """Contained app: the latest action exception per probe call, bounded."""
+
+    def __init__(self, app_root: Path) -> None:
+        super().__init__(logging.WARNING)
+        self.app_root = app_root
+        self.by_call: OrderedDict[str, tuple[str, str | None]] = OrderedDict()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        call = _SMOKE_CALL.get()
+        if call is None:
+            return
+        text, path = _describe_exception(record, self.app_root)
+        if text is None:
+            return
+        self.by_call[call] = (text, path)
+        self.by_call.move_to_end(call)
+        while len(self.by_call) > _SERVED_EXCEPTION_CALLS:
+            self.by_call.popitem(last=False)
+
+
 class _RunLogCapture(logging.Handler):
     """Keep the runtime's warning and error records (the child runs one smoke)."""
 
@@ -1114,7 +1185,10 @@ class _SmokeRun:
         self.events: list[str] = []
         self.http: Any = None
         self.workspace_claims = False
+        # The latest request's attribution: the exception file a 5xx named, and
+        # the principal the request was sent as after role and scope selection.
         self.last_exception_path: str | None = None
+        self.last_principal: _Principal | None = None
         self.permission_denials: set[tuple[str, str]] = set()
         self.role_denials_checked: set[tuple[str, str]] = set()
         self.role_successes: set[tuple[str, str]] = set()
@@ -1124,6 +1198,7 @@ class _SmokeRun:
         self.rejected_events: list[tuple[str, str, Any]] = []
         self.reported_rejections: set[tuple[str, str, str, str, str]] = set()
         self.external_server = False
+        self.served_exceptions: _ServedExceptionCapture | None = None
         self.external_probe = False
         self.probe_nonce = ""
 
@@ -1139,10 +1214,16 @@ class _SmokeRun:
 
     def record_positive_failure(
         self, check: str, message: str, *, module: str, action: str, status: int | None, path: str,
+        fixture_can_change: bool = True,
     ) -> None:
-        """Resolve unproven inputs before asking implementation repair to alter behavior."""
+        """Resolve unproven inputs before asking implementation repair to alter behavior.
+
+        ``fixture_can_change`` is False only when this probe's own evidence
+        shows that no fixture or setup could change the request (see
+        _owner_get_miss). It never carries over to another probe or actor.
+        """
         declared = (module, action) in self.fixtures
-        needs_inputs = not declared and status in {400, 403, 404}
+        needs_inputs = not declared and status in {400, 403, 404} and fixture_can_change
         fixture_path = f"modules/{module}/contracts/fixtures.yaml"
         if needs_inputs:
             message += (
@@ -1185,20 +1266,33 @@ class _SmokeRun:
     def _exception_detail(self, since: int) -> tuple[str | None, str | None]:
         """The last captured action exception after ``since``: text and bundle-relative file."""
         for record in reversed(self.capture.records[since:]):
-            if not record.exc_info or not record.exc_info[1]:
-                continue
-            exc = record.exc_info[1]
-            text = f"{type(exc).__name__}: {exc}"
-            path = None
-            root = str(self.app_root.resolve())
-            for frame in reversed(traceback.extract_tb(record.exc_info[2])):
-                filename = str(Path(frame.filename).resolve())
-                if filename.startswith(root):
-                    path = PurePosixPath(Path(filename).relative_to(root)).as_posix()
-                    text += f" (at {path}:{frame.lineno})"
-                    break
-            return text, path
+            text, path = _describe_exception(record, self.app_root)
+            if text is not None:
+                return text, path
         return None, None
+
+    async def _served_exception_detail(self, call: str) -> tuple[str | None, str | None]:
+        """Ask the contained app which exception its runtime logged for this call.
+
+        In contained mode the app's logs stay in its own container, so the probe
+        cannot read them directly; the call ID it sent identifies the request.
+        """
+        try:
+            response = await asyncio.wait_for(
+                self.http.get("/__mozaiks_smoke_exception", params={"call": call}),
+                timeout=_REQUEST_TIMEOUT_SECONDS,
+            )
+            body = response.json() if response.status_code == 200 else None
+        except (HTTPError, OSError, TimeoutError, TimeoutException, ValueError):
+            return None, None
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str) or not body["text"].strip():
+            return None, None
+        exception = " ".join(body["text"].split())[:_SERVED_EXCEPTION_LIMIT]
+        path = body.get("path")
+        if (not isinstance(path, str) or not _BUNDLE_FILE_PATH.fullmatch(path)
+                or ".." in PurePosixPath(path).parts):
+            path = None
+        return exception, path
 
     def _with_scopes(self, principal: _Principal, scopes: list[str]) -> _Principal:
         label = f"{principal.label} +{','.join(scopes)}"
@@ -1344,12 +1438,18 @@ class _SmokeRun:
     async def _request(
         self, method: str, module: str, action: str, principal: _Principal, params: dict[str, Any],
     ) -> tuple[int, Any, str]:
+        # Attribution belongs to this request alone. A timeout returns before any
+        # exception lookup, and must not inherit the file an earlier 5xx named.
+        self.last_exception_path = None
+        self.last_principal = principal
         since = len(self.capture.records)
         rejected_since = len(self.rejected_events)
         self.emit("calling", module=module, action=action, principal=principal.label, method=method)
         url = f"/api/modules/{module}/{action}"
         headers = {"Authorization": f"Bearer {principal.token}"}
+        call = uuid4().hex
         if self.external_probe:
+            headers[_SMOKE_CALL_HEADER] = call
             assertion = {
                 "nonce": self.probe_nonce, "user_id": principal.user_id,
                 "workspace_id": principal.workspace_id, "label": principal.label,
@@ -1382,9 +1482,11 @@ class _SmokeRun:
             summary += f": {detail}"
         elif isinstance(detail, list) and detail and isinstance(detail[0], Mapping):
             summary += f": {detail[0].get('msg')} at {detail[0].get('loc')}"
-        self.last_exception_path = None
         if response.status_code >= 500:
-            exception, self.last_exception_path = self._exception_detail(since)
+            if self.external_probe:
+                exception, self.last_exception_path = await self._served_exception_detail(call)
+            else:
+                exception, self.last_exception_path = self._exception_detail(since)
             if exception:
                 summary += f"; {exception}"
         return response.status_code, body, summary
@@ -1565,6 +1667,8 @@ async def _boot(run: _SmokeRun, initial_environment: set[str]) -> bool:
     registry.register(executor)
 
     app = FastAPI()
+    if run.external_server:
+        app.add_middleware(_SmokeCallMiddleware)
     app.state.loaded_app_id = run.app_id
     app.state.executor_registry = registry
     app.state.module_action_surfaces = {module.name: module.action_api_surface_map for module in load.modules}
@@ -1635,6 +1739,12 @@ async def _boot(run: _SmokeRun, initial_environment: set[str]) -> bool:
                 "modules": sorted(module.name for module in load.modules),
                 "failed_modules": sorted(load.failed_module_names),
             }
+
+        @app.get("/__mozaiks_smoke_exception")
+        async def smoke_exception(call: str) -> dict[str, Any]:
+            served = run.served_exceptions
+            detail = served.by_call.get(call) if served is not None and _SMOKE_CALL_ID.fullmatch(call) else None
+            return {"text": detail[0], "path": detail[1]} if detail else {"text": None, "path": None}
 
     declared_routers = _declared_extensions(load.modules, "api_router")
     if declared_routers:
@@ -2200,6 +2310,42 @@ def _canonical_get_key_note(entity: _Entity, action: str, lookup_value: Any) -> 
             + (", accepting the string and its ObjectId form." if lookup == "_id" else "."))
 
 
+def _read_scope(principal: _Principal) -> tuple[Any, ...]:
+    """What the runtime authorizes a call by: the actor, its workspace, held roles and extra token scopes."""
+    return principal.user_id, principal.workspace_id, frozenset(principal.roles), frozenset(principal.extra_scopes)
+
+
+def _owner_get_miss(
+    run: _SmokeRun, module: Any, action: str, status: int | None, *,
+    listed_by: _Principal | None, read_by: _Principal | None,
+) -> bool:
+    """Whether A's canonical get of its own record missed where no fixture or setup could change the request.
+
+    A get fixture must bind its key to the tested row (fixture_record_identity)
+    and may supply only declared inputs, so a get declaring no input besides
+    'id' can differ only in actor and setup. This probe's own evidence must rule
+    both out, or the fixture rule stands:
+
+    - the get returned 404, so the runtime admitted its actor (a refused actor
+      gets 403, a rejected input 400), and no get fixture was declared;
+    - ``listed_by`` is set only when the stored record carries A as its owner and
+      A's own list, called without a list fixture (so no setup, inputs or roles
+      of its own), returned that record;
+    - the list ran as the same user and workspace, with the same roles and token
+      scopes, as the get (``read_by``), so A can read the record under the scope
+      the get ran with. A fixture's actor keeps A's user ID with other roles, so
+      a matching user ID alone proves nothing.
+
+    The get's lookup then did not find a record its owner can read (live run 53,
+    mozaiks#1198: an authored lookup by the string '_id' without its ObjectId
+    form, routed to a fixture the contract task was then refused for).
+    """
+    return (status == 404 and listed_by is not None and read_by is not None
+            and _read_scope(listed_by) == _read_scope(read_by)
+            and (module.name, action) not in getattr(run, "fixtures", {})
+            and set(_properties(_input_schema(module, action))) <= {"id"})
+
+
 async def _missing_get_lookup(run: _SmokeRun, module: Any, entity: _Entity) -> Any:
     """Find a bounded schema-valid absent key, without changing app data."""
     from jsonschema import Draft7Validator
@@ -2355,6 +2501,12 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
     else:
         run.record(f"{tag}.a_create", True, f"A created {entity.entity} {entity.id_field}={record_id!r}.")
     has_record = stored is not None
+    # Evidence for _owner_get_miss: the stored record carries A as its owner. A
+    # failed owner check leaves has_record true for the checks below, but never
+    # counts as proof that the record is A's to read.
+    owner = _owner_value(entity, a)
+    owner_stored = bool(stored is not None and owned and entity.owner_field and owner is not None
+                        and stored.get(entity.owner_field) == owner)
     get_fixture = getattr(run, "fixtures", {}).get((module.name, actions.get("get")))
     lookup_value = _lookup_value(entity, stored, fixture=get_fixture)
     no_lookup = f"the stored record has no value for canonical get lookup {entity.lookup_field!r}"
@@ -2363,10 +2515,14 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
         items = _items(body, _output_schema(module, actions["list"]))
         return None if items is None else [item.get(entity.id_field) for item in items if isinstance(item, Mapping)]
 
+    # The principal whose own list returned A's owned record, when that list had
+    # no fixture: no setup, inputs or roles of its own (see _owner_get_miss).
+    listed_by: _Principal | None = None
     if "list" in actions and (prepared := await _prepare_action_inputs(run, module, actions["list"], a, {})) is not None:
         status, body, summary = await run.call(
             _read_request_method(module, actions["list"], prepared[1]), entity.module, actions["list"], prepared[0], prepared[1],
         )
+        list_actor = run.last_principal
         listed = listed_ids(body)
         if not 200 <= status < 300 or listed is None:
             run.record_positive_failure(f"{tag}.a_list",
@@ -2377,6 +2533,9 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
                        f"{describe(actions['list'], 'A')} did not list A's own record {record_id!r} "
                        f"(listed {entity.id_field} values: {listed[:5]}).", path=path_repo)
         else:
+            if (owner_stored and record_id in listed
+                    and (module.name, actions["list"]) not in getattr(run, "fixtures", {})):
+                listed_by = list_actor
             run.record(f"{tag}.a_list", True,
                        f"A lists {len(listed)} record(s)" + (", including its own." if has_record else "."))
     get_schema = _output_schema(module, actions["get"]) if "get" in actions else {}
@@ -2418,10 +2577,19 @@ async def _crud(run: _SmokeRun, entity: _Entity) -> None:
                            f"{describe(actions['get'], 'A')}(id={lookup_value!r}) returned {status}, but "
                            f"{undeclared_get}, so A's record cannot be read from it.", path=path_manifest)
             elif not 200 <= status < 300 or not isinstance(record, Mapping) or record.get(entity.id_field) != record_id:
+                note = _canonical_get_key_note(entity, actions['get'], lookup_value)
+                lookup_miss = _owner_get_miss(run, module, actions["get"], status,
+                                              listed_by=listed_by, read_by=run.last_principal)
+                if lookup_miss:
+                    note += (f" {actions['get']} declares no input besides 'id', the runtime admitted A, and A's own"
+                             f" {actions['list']}, sent as the same user with the same roles and scopes, had just"
+                             " returned this record, which stores A as its owner. So A can read it and no fixture"
+                             " or setup can change this request: the get's lookup did not find it.")
                 run.record_positive_failure(f"{tag}.a_get",
                            f"{describe(actions['get'], 'A')}(id={lookup_value!r}): expected 2xx with A's record, got {summary}."
-                           + _canonical_get_key_note(entity, actions['get'], lookup_value),
-                           module=entity.module, action=actions["get"], status=status, path=failure_path())
+                           + note,
+                           module=entity.module, action=actions["get"], status=status, path=failure_path(),
+                           fixture_can_change=not lookup_miss)
             else:
                 run.record(f"{tag}.a_get", True, "A reads its own record by id.")
     if owned and "list" in actions:
@@ -3079,6 +3247,9 @@ async def _serve_imported_app(database_name: str, observer_nonce: str, mongo_uri
     run = _SmokeRun(Path(_CONTAINED_APP_ROOT), client, database_name, lambda *_args, **_kwargs: None)
     run.external_server = True
     run.probe_nonce = observer_nonce
+    run.served_exceptions = _ServedExceptionCapture(run.app_root)
+    runtime_logger = logging.getLogger(_RUNTIME_LOGGER)
+    runtime_logger.addHandler(run.served_exceptions)
     try:
         booted = await _boot(run, set(os.environ))
         if not booted or any(outcome.passed is False for outcome in run.outcomes):
@@ -3090,6 +3261,7 @@ async def _serve_imported_app(database_name: str, observer_nonce: str, mongo_uri
         await server.serve()
         return 0
     finally:
+        runtime_logger.removeHandler(run.served_exceptions)
         if run.http is not None:
             await run.http.aclose()
         client.close()
