@@ -218,8 +218,9 @@ This command does not change AppBuildPlan, DownloadRequest, or deployment target
 taxonomies, and does not create a second runtime or persistence authority.
 
 The package catalog keeps its Capacitor pins and Node `>=22.12.0` contract.
-It scopes a `tar` `8.0.2` override to the Capacitor CLI to address
-[the archive-extraction advisories](https://github.com/advisories/GHSA-7c32-79xj-j3jp).
+The Capacitor CLI alone uses the `tar` `8.1.6` override. This includes fixes for
+[archive extraction](https://github.com/advisories/GHSA-7c32-79xj-j3jp) and
+[header parsing](https://github.com/advisories/GHSA-2h56-6pjq-xv8m).
 Both CLI archive consumers use the retained awaited `extract({file, cwd})` API.
 Changes to this override require a fresh install and audit, both archive-consumer
 checks, and the Node 22 Android build checks.
