@@ -308,6 +308,19 @@ shell-config proxy pass health and target-identity checks. Status checks clear
 the URL after failure or expiry. A health check is not functional acceptance:
 exercise the generated screens, actions, permissions, and persistence too.
 
+For both sealed and editable previews, readiness checks share a deadline
+of 120 seconds by default, capped by the remaining session lifetime. The
+manager gives each probe the remaining time, rejects late results and retries
+only a completed `check` reporting that startup is still in progress (exit 4).
+Exit 0 signals readiness and exit 3 reports a configuration error. A timeout
+or other command failure triggers cleanup without launching another probe.
+This avoids overlapping checks when a provider disconnects.
+
+Rebuild the Docker preview image or E2B template with the matching runtime
+before adopting the manager. The probe now skips Studio and app startup
+imports. Older probes return exit 1 while starting, which the manager treats
+as a command failure because it can also indicate a lost connection.
+
 Preview pins both `MOZAIKS_APP_DATABASE_NAME` and
 `MOZAIKS_APP_DATA_DATABASE_NAME` to `mozaiks_preview` inside its private Mongo.
 Generated module `ctx.persistence` reads the first setting; account export and

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from mozaiksai.core.adapters.docker_sandbox import DockerSandboxAdapter
+from mozaiksai.core.sandbox import preview_sessions
 from mozaiksai.core.sandbox.preview_sessions import ArtifactPreviewSessionManager
 from mozaiksai.core.semantics.archive import (
     ArchiveEntry,
@@ -44,7 +46,7 @@ async def test_sealed_cleanup_after_restart_uses_stored_docker_provider(monkeypa
     monkeypatch.setattr(docker_sandbox, "get_docker_sandbox", lambda: adapter)
     monkeypatch.setenv("MOZAIKS_PREVIEW_PROVIDER", "docker")
     store = _store()
-    first = ArtifactPreviewSessionManager(store=store, startup_timeout_seconds=0)
+    first = ArtifactPreviewSessionManager(store=store)
     data = _archive(**{"app/app.json": APP_JSON})
     state = await first.create_sealed_candidate(
         **IDENTITY, archive_bytes=data, archive_sha256=archive_digest(data), image_id=IMAGE_ID,
@@ -59,6 +61,32 @@ async def test_sealed_cleanup_after_restart_uses_stored_docker_provider(monkeypa
 
     assert await store.get(state.sandbox_id) is None
     assert [name for name, _ in adapter.calls].count("terminate_session") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("elapsed, ttl_minutes", [(120, 30), (121, 30), (60, 1)])
+async def test_late_sealed_check_cannot_publish_success(monkeypatch, elapsed, ttl_minutes):
+    clock = 0
+    adapter = _SealedAdapter()
+    original = adapter.run_command
+
+    async def run(**kwargs):
+        nonlocal clock
+        if "preview_runtime check" in kwargs["command"]:
+            clock += elapsed
+        return await original(**kwargs)
+
+    monkeypatch.setattr(adapter, "run_command", run)
+    monkeypatch.setattr(preview_sessions, "time", SimpleNamespace(monotonic=lambda: clock))
+    manager = _manager(adapter)
+    manager._startup_timeout_seconds = 120
+    manager._ttl_minutes = ttl_minutes
+    data = _archive(**{"app/app.json": APP_JSON})
+    with pytest.raises(RuntimeError, match="did not become healthy"):
+        await manager.create_sealed_candidate(
+            **IDENTITY, archive_bytes=data, archive_sha256=archive_digest(data), image_id=IMAGE_ID,
+        )
+    assert adapter.calls[-1][0] == "terminate_session"
 
 
 @pytest.mark.asyncio

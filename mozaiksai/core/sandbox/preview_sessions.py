@@ -38,6 +38,7 @@ from mozaiksai.core.sandbox.keycloak_registration import (
     keycloak_preview_registration_configured,
     resolve_keycloak_preview_registrar,
 )
+from mozaiksai.core.sandbox.preview_runtime import NOT_READY_EXIT, REPORTED_START_ERROR_EXIT
 from mozaiksai.core.sandbox.preview_store import (
     MongoPreviewStore,
     PreviewCapacityError,
@@ -55,8 +56,6 @@ logger = get_core_logger("artifact_preview_sessions")
 _ARTIFACT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
 _SANDBOX_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
 _RUNTIME = "python -m mozaiksai.core.sandbox.preview_runtime"
-# Mirrors preview_runtime.REPORTED_START_ERROR_EXIT, which runs inside the sandbox image.
-_REPORTED_START_ERROR_EXIT = 3
 
 
 def _reported_start_error(result: SandboxRunResult) -> str | None:
@@ -65,9 +64,11 @@ def _reported_start_error(result: SandboxRunResult) -> str | None:
     Without this the manager waited out the whole readiness deadline after the
     runtime had already exited, and reported only that nothing became healthy.
     """
-    if result.success or result.exit_code != _REPORTED_START_ERROR_EXIT:
+    if result.success or result.exit_code != REPORTED_START_ERROR_EXIT:
         return None
     return " ".join((result.stdout or "").split())[:300] or "the preview runtime reported a configuration error"
+
+
 _PREVIEW_PORT = 3000
 _ENV_PREFIX = "MOZAIKS_PREVIEW_ENV_"
 _SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -584,22 +585,18 @@ class ArtifactPreviewSessionManager:
                 )
                 if not result.success:
                     raise RuntimeError("Sealed preview runtime failed to start")
-                deadline = time.monotonic() + self._startup_timeout_seconds
-                while True:
-                    result = await adapter.run_command(
-                        session_id=info.session_id, command=f"{_RUNTIME} check --app-root /workspace/app",
-                        timeout_seconds=10,
-                    )
-                    if result.success:
-                        break
-                    if (reason := _reported_start_error(result)) is not None:
-                        raise RuntimeError(f"Sealed preview runtime could not start: {reason}")
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError("Sealed preview runtime did not become healthy")
-                    await asyncio.sleep(1)
+                failure = await self._startup_failure(
+                    adapter, info.session_id, "--app-root /workspace/app",
+                    session_deadline=started + self._ttl_minutes * 60, sealed=True,
+                )
+                if failure:
+                    raise RuntimeError(failure)
                 state.status = "running"
                 state.health_checked_at = _utcnow()
-            state.expires_at = _utcnow() + timedelta(seconds=self._ttl_minutes * 60 - (time.monotonic() - started))
+            remaining_ttl = self._ttl_minutes * 60 - (time.monotonic() - started)
+            if remaining_ttl <= 0:
+                raise RuntimeError("Preview expired during allocation")
+            state.expires_at = _utcnow() + timedelta(seconds=remaining_ttl)
             saved = await self._store.attach_session(sandbox_id, token, state.payload(), expires_at=state.expires_at)
         except (Exception, asyncio.CancelledError):
             try:
@@ -962,22 +959,44 @@ class ArtifactPreviewSessionManager:
                 logger.warning("preview_start_failed sandbox=%s exception=%s", sandbox_id, type(exc).__name__)
                 return await self._fail(state, "Preview startup failed; inspect the sandbox runtime logs", token)
 
-    async def _finish_start(self, state: PreviewSessionState, port: int, url: str, token: str) -> PreviewSessionState:
-        adapter = self._adapter(state.provider)
-        deadline = time.monotonic() + self._startup_timeout_seconds
-        while True:
-            result = await adapter.run_command(
-                session_id=self._session_id(state),
-                command=f"{_RUNTIME} check --port {port} --app-root {shlex.quote(self._workdir(state.provider) + '/app')}",
-                timeout_seconds=10,
-            )
-            if result.success:
+    async def _startup_failure(
+        self, adapter: SandboxPort, session_id: str, arguments: str, *, session_deadline: float, sealed: bool = False,
+    ) -> str | None:
+        """Wait for one confirmed probe at a time within the original startup budget."""
+        label = "Sealed preview runtime" if sealed else "Preview runtime"
+        deadline = min(time.monotonic() + self._startup_timeout_seconds, session_deadline)
+        while (remaining := deadline - time.monotonic()) > 0:
+            # Cancelling docker exec does not guarantee its in-container process
+            # exited. Only a completed not-ready probe can safely be repeated.
+            try:
+                async with asyncio.timeout(remaining):
+                    result = await adapter.run_command(
+                        session_id=session_id, command=f"{_RUNTIME} check {arguments}", timeout_seconds=remaining,
+                    )
+            except TimeoutError:
                 break
             if (reason := _reported_start_error(result)) is not None:
-                return await self._fail(state, f"Preview runtime could not start: {reason}", token)
-            if time.monotonic() >= deadline:
-                return await self._fail(state, "Preview backend or frontend did not become healthy", token)
-            await asyncio.sleep(1)
+                return f"{label} could not start: {reason}"
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if result.success:
+                return None
+            if result.exit_code != NOT_READY_EXIT:
+                return f"{label} health check failed"
+            await asyncio.sleep(min(1, remaining))
+        return "Sealed preview runtime did not become healthy" if sealed else "Preview backend or frontend did not become healthy"
+
+    async def _finish_start(self, state: PreviewSessionState, port: int, url: str, token: str) -> PreviewSessionState:
+        failure = await self._startup_failure(
+            self._adapter(state.provider), self._session_id(state),
+            f"--port {port} --app-root {shlex.quote(self._workdir(state.provider) + '/app')}",
+            session_deadline=time.monotonic() + (state.expires_at - _utcnow()).total_seconds(),
+        )
+        if failure:
+            return await self._fail(state, failure, token)
+        if self._is_expired(state):
+            return await self._fail(state, "Preview expired during startup", token)
         state.preview_url, state.status, state.last_error = url, "running", None
         state.health_checked_at = _utcnow()
         return await self._save(state, token)

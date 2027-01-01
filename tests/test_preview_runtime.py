@@ -1,6 +1,9 @@
 import io
 import json
+import subprocess
+import sys
 from collections import defaultdict
+from http.client import BadStatusLine, IncompleteRead
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -10,6 +13,25 @@ import yaml
 
 from mozaiksai.core.runtime.app.auth_contract import AppAuthContractError
 from mozaiksai.core.sandbox import preview_runtime as runtime
+
+
+def test_preview_check_runs_without_importing_studio_or_app_startup(tmp_path):
+    # Use a cold interpreter without site packages to catch eager imports.
+    probe = """
+import sys
+from pathlib import Path
+from mozaiksai.core.sandbox import preview_runtime
+assert 'mozaiksai.core.sandbox.preview_sessions' not in sys.modules
+assert 'mozaiksai.core.runtime.app.auth_contract' not in sys.modules
+preview_runtime.check_ready = lambda **kwargs: True
+preview_runtime._START_ERROR_PATH = Path(sys.argv[1]) / 'start-error.txt'
+sys.argv = ['preview_runtime', 'check']
+raise SystemExit(preview_runtime.main())
+"""
+    subprocess.run(
+        [sys.executable, "-B", "-S", "-E", "-c", probe, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1], check=True, timeout=15,
+    )
 
 
 def _response(status, body=""):
@@ -272,7 +294,7 @@ def test_start_reports_its_configuration_error_through_check(app_root, monkeypat
     monkeypatch.setattr(runtime, "_START_ERROR_PATH", tmp_path / "state" / "start-error.txt")
     monkeypatch.setattr(runtime, "check_ready", lambda **_kwargs: False)
     monkeypatch.setattr(runtime.sys, "argv", ["preview_runtime", "check", "--app-root", str(app_root)])
-    assert runtime.main() == 1
+    assert runtime.main() == runtime.NOT_READY_EXIT == 4
 
     monkeypatch.setattr(runtime.sys, "argv", ["preview_runtime", "start", "--app-root", str(app_root)])
     with pytest.raises(runtime.PreviewConfigurationError, match="VITE_OIDC_AUTHORITY"):
@@ -286,7 +308,7 @@ def test_start_reports_its_configuration_error_through_check(app_root, monkeypat
     monkeypatch.setattr(runtime.sys, "argv", ["preview_runtime", "start", "--app-root", str(app_root)])
     assert runtime.main() == 0
     monkeypatch.setattr(runtime.sys, "argv", ["preview_runtime", "check", "--app-root", str(app_root)])
-    assert runtime.main() == 1
+    assert runtime.main() == runtime.NOT_READY_EXIT
 
 
 @pytest.mark.parametrize("app_id", [None, "", 123])
@@ -340,10 +362,21 @@ def test_readiness_uses_selected_app_root_and_proxy_port(app_root, monkeypatch):
 
 
 @pytest.mark.parametrize("failed_step", [0, 1, 2])
-def test_readiness_connection_error_is_not_success(app_root, monkeypatch, failed_step):
-    responses = [_response(200) for _ in range(failed_step)] + [OSError("connection refused")]
+@pytest.mark.parametrize("failure", [OSError("connection refused"), BadStatusLine("incomplete response")])
+def test_readiness_connection_error_is_not_success(app_root, monkeypatch, failed_step, failure):
+    responses = [_response(200) for _ in range(failed_step)] + [failure]
     monkeypatch.setattr(runtime.urllib.request, "urlopen", Mock(side_effect=responses))
     assert not runtime.check_ready(app_root=app_root)
+
+
+def test_interrupted_shell_response_reports_pending(app_root, monkeypatch):
+    response = _response(200)
+    monkeypatch.setattr(response, "read", Mock(side_effect=IncompleteRead(b'{', 1)))
+    responses = [_response(200), _response(200), response]
+    monkeypatch.setattr(runtime.urllib.request, "urlopen", Mock(side_effect=responses))
+    monkeypatch.setattr(runtime, "_START_ERROR_PATH", app_root / "start-error.txt")
+    monkeypatch.setattr(runtime.sys, "argv", ["preview_runtime", "check", "--app-root", str(app_root)])
+    assert runtime.main() == runtime.NOT_READY_EXIT
 
 
 def test_preview_image_has_runtime_frontend_database_and_no_host_mounts():
