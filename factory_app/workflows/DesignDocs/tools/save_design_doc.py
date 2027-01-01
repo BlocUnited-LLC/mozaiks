@@ -8,10 +8,7 @@ from uuid import uuid4
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
-from factory_app.workflows._shared.document_revision import (
-    document_revision_baseline,
-    document_revision_context,
-)
+from factory_app.workflows._shared.document_revision import document_revision_baseline
 from factory_app.workflows._shared.platform.build_target import require_build_binding, stock_export
 from factory_app.workflows._shared.revision_app_source import (
     design_revision_source,
@@ -1404,7 +1401,17 @@ async def save_design_docs_bundle(
     concept_id = _cv_get(context_variables, "concept_artifact_version_id")
     if stock_export(context_variables) and not concept_id:
         raise ValueError("DesignDocs requires the approved concept pin")
-    if concept_id:
+    try:
+        document_baseline = document_revision_baseline(context_variables)
+        # Studio relays the selected design's concept into a new refinement run.
+        # Only its admitted snapshot can establish that cross-build reference.
+        if (document_baseline is not None and concept_id is not None
+                and concept_id != document_baseline.inputs["concept"].id):
+            raise ValueError("Concept pin differs from the selected design's input")
+    except ValueError as err:
+        return _refused(context_variables, "invalid_document_baseline", str(err), outcome="blocked")
+
+    if concept_id and document_baseline is None:
         from factory_app.workflows._shared.rebuild_provenance import approved_concept
         from mozaiksai.core.artifacts import get_artifact_store
 
@@ -1417,11 +1424,6 @@ async def save_design_docs_bundle(
                 or projection.get("ConceptOverview") != approved.get("concept_overview")
                 or concept_build_input(projection["Blueprint"]) != detach(_cv_get(context_variables, "concept_blueprint"))):
             raise ValueError("DesignDocs concept projection differs from the reviewed input")
-    try:
-        document_baseline = document_revision_baseline(context_variables)
-        selected_context = document_revision_context(context_variables)
-    except ValueError as err:
-        return _refused(context_variables, "invalid_document_baseline", str(err), outcome="blocked")
 
     if not app_id or not isinstance(app_id, str):
         # Nothing the agent writes can bind a target app, so this is terminal.
@@ -1460,7 +1462,7 @@ async def save_design_docs_bundle(
         realized_surfaces = _realize_undeclared_workflow_surfaces(
             surface_map,
             bundle.get("data_contract"),
-            selected_context["concept_blueprint"] if selected_context else detach(_cv_get(context_variables, "concept_blueprint")),
+            document_baseline.context["concept_blueprint"] if document_baseline else _cv_get(context_variables, "concept_blueprint"),
         )
         experience_spec = _canonical_experience_spec(
             bundle.get("experience_spec"),
