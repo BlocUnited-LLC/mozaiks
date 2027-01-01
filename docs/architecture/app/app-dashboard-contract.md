@@ -243,7 +243,11 @@ records before invalidation. The persisted, exclusively router-owned
 contract to supply concept and theme inputs before model prompts are assembled.
 Missing selected snapshots fail rather than reading current input records. The
 saved revision records the selected document as its parent and retains those
-input references. Historical branching also checks the registered current build
+input references. When Studio passes a concept ID into a revision, it must
+match the concept in that verified snapshot. The new draft belongs to the
+refinement run even when its concept came from an earlier build. Initial builds
+and full rebuilds still require a concept approved for their own build.
+Historical branching also checks the registered current build
 at proposal, confirmation, and allocation; it stages a draft for normal review.
 
 The admitted snapshot establishes the selected summary's owned-session binding.

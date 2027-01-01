@@ -292,6 +292,73 @@ def test_save_revision_pins_parent_and_inputs_instead_of_current(monkeypatch):
     assert saved["revision_mode"] is True
 
 
+@pytest.mark.parametrize("sequence", ["design_patch", "design_revision"])
+def test_routed_concept_belongs_to_the_selected_design_not_the_new_run(monkeypatch, sequence):
+    from pathlib import Path
+
+    from factory_app.workflows._shared import revision_app_source
+    from mozaiksai.core.artifacts import summary_artifacts
+    from mozaiksai.core.workflow.pack.journey_orchestrator import _project_launch_context
+    from mozaiksai.core.workflow.workflow_manager import workflow_manager
+    from tests.test_dependency_graph_harness_cycle import MemoryBuildRecords
+    from tests.test_design_docs_bundle_persistence import (
+        _bundle,
+        _context,
+        _FakeClient,
+        _FakePersistenceManager,
+        design_docs_module,
+    )
+
+    initial, design, concept, _ = _fixture()
+    root = Path(__file__).resolve().parents[1] / "factory_app/workflows/DesignDocs"
+    config = {part: yaml.safe_load((root / f"{part}.yaml").read_text(encoding="utf-8"))
+              for part in ("context_variables", "transition_graph")}
+    monkeypatch.setattr(workflow_manager, "get_config", lambda _: config)
+    seed = _project_launch_context({"concept_artifact_version_id": concept.id}, "DesignDocs")
+    assert seed == {"concept_artifact_version_id": concept.id}
+    initial.update(seed, workflow_sequence=sequence, build_mode="revision", artifact_kind="design_docs",
+                   artifact_version_id=design.id, chat_id="revision_chat", structured_output=_bundle())
+    store = MemoryBuildRecords()
+    store.records[design.id] = design
+    monkeypatch.setattr(revision_app_source, "get_artifact_store", lambda: store)
+    monkeypatch.setattr(summary_artifacts, "get_artifact_store", lambda: store)
+    monkeypatch.setattr("mozaiksai.core.artifacts.get_artifact_store", lambda: store)
+    monkeypatch.setattr(design_docs_module, "AG2PersistenceManager", _FakePersistenceManager)
+    monkeypatch.setattr(_FakePersistenceManager, "client", _FakeClient())
+
+    result = asyncio.run(design_docs_module.save_design_docs_bundle(context_variables=_context(initial)))
+    assert result["ok"], result
+    saved, = store.writes
+    assert saved.lifecycle_status == BuildRecordStatus.DRAFT
+    assert saved.parent_build_record_id == design.id
+    assert saved.canonical_inputs_version == {"concept": concept.id}
+    assert saved.commit_metadata.metadata["build_id"] == "revision_1"
+    assert saved.commit_metadata.metadata["phase"] == "refinement"
+    assert (design.app_id, concept.id) not in store.reads
+
+
+@pytest.mark.parametrize("fault", ["pin", "owner", "missing_snapshot", "changed_snapshot"])
+def test_routed_concept_cannot_replace_the_admitted_revision(monkeypatch, fault):
+    from tests.test_design_docs_bundle_persistence import _bundle, _context, design_docs_module
+
+    initial, design, concept, _ = _fixture()
+    initial.update(concept_artifact_version_id=concept.id, structured_output=_bundle())
+    initial["refinement_request_meta"]["extra"] = {"document_origin": {"artifact_version_id": design.id}}
+    if fault == "pin":
+        initial["concept_artifact_version_id"] = "another_concept"
+    elif fault == "owner":
+        initial["user_id"] = "another_user"
+    elif fault == "missing_snapshot":
+        del initial["document_revision_baseline"]
+    else:
+        initial["document_revision_baseline"]["document"]["version_number"] += 1
+    monkeypatch.setattr("mozaiksai.core.artifacts.get_artifact_store", lambda: pytest.fail("Unexpected rebuild lookup"))
+    monkeypatch.setattr(design_docs_module, "BuilderArtifactStore", lambda **kw: pytest.fail("Unexpected write"))
+    result = asyncio.run(design_docs_module.save_design_docs_bundle(context_variables=_context(initial)))
+    assert result["outcome"] == "blocked"
+    assert result["reason"] == "invalid_document_baseline"
+
+
 def test_design_continuation_accepts_canonical_summary_with_admitted_identity(monkeypatch):
     from factory_app.workflows._shared import revision_app_source
 
