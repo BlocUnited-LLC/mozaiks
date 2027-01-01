@@ -53,19 +53,25 @@ def inject_pack_selection_context(agent: Any, messages: list[dict[str, Any]]) ->
     if context is None:
         return
     assignment_enabled = context.get("monetization_enabled") is True
-    available = available_pack_rows(context, exclude_assignment_writers=not assignment_enabled)
-    catalog: dict[str, dict[str, Any]] = {pack_id: {
-        "pack_id": pack_id, "capability_source": row.get("capability_source"),
-        "description": row.get("description") or "",
-        "capabilities": [
-            {key: capability[key] for key in ("capability_id", "description") if key in capability}
-            for capability in row.get("capabilities") or [] if isinstance(capability, Mapping)
-        ],
-        "providers": [
-            {key: integration[key] for key in ("service", "provider") if key in integration}
-            for integration in row.get("required_integrations") or [] if isinstance(integration, Mapping)
-        ],
-    } for pack_id, row in available.items()}
+    available = available_pack_rows(
+        context, exclude_assignment_writers=not assignment_enabled, include_required_pack_ids=True,
+    )
+    catalog: dict[str, dict[str, Any]] = {}
+    for offered_id, row in available.items():
+        offer = {
+            "pack_id": offered_id, "capability_source": row.get("capability_source"),
+            "description": row.get("description"),
+            "required_pack_ids": row.get("required_pack_ids"),
+            "capabilities": [
+                {key: capability[key] for key in ("capability_id", "description") if key in capability}
+                for capability in row.get("capabilities") or [] if isinstance(capability, Mapping)
+            ],
+            "providers": [
+                {key: integration[key] for key in ("service", "provider") if key in integration}
+                for integration in row.get("required_integrations") or [] if isinstance(integration, Mapping)
+            ],
+        }
+        catalog[offered_id] = {key: value for key, value in offer.items() if value}
     domains = load_catalog(workflow_context_path("AppGenerator", "domain_catalogs.yaml")).get("domains", {})
     if not isinstance(domains, dict):
         domains = {}
@@ -104,7 +110,7 @@ def inject_pack_selection_context(agent: Any, messages: list[dict[str, Any]]) ->
         agent, "[AVAILABLE PACK CATALOG]",
         "These verified offerings are available, not selected. " + selection_rule + "Return DesignPackSelection "
         "with the exact reusable pack_ids this app needs; [] explicitly selects none. "
-        "Include declared dependencies; repair any missing dependency named in selection feedback. "
+        "Include each chosen pack's required_pack_ids in pack_ids. Repair omissions from feedback. "
         "A domain label alone does not select a pack. Leave missing app-owned pieces to the design. "
         "Capability-family hints are not pack IDs. "
         "Do not select managed billing for a free/non-monetized app or treat an available provider "

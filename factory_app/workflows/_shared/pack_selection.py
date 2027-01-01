@@ -11,6 +11,8 @@ from typing import Any, TypeVar, cast
 
 from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templates import (
     PackIntegrityError,
+    _extract_requires,
+    _read_pack_contract,
     claims_pack,
     selected_pack_id,
     verified_pack_selection,
@@ -19,10 +21,12 @@ from factory_app.workflows.AppGenerator.tools.resolve_managed_capability_templat
 from mozaiksai.core.session.build_context import (
     discover_build_context_files,
     discover_pack_descriptors,
+    iter_context_assets,
     load_build_context,
     load_contract_descriptors,
     load_trusted_build_context,
     resolve_build_context_root,
+    resolve_context_asset_path,
     reuse_build_context_parses,
 )
 from mozaiksai.core.workflow.context.frozen import detach
@@ -123,6 +127,7 @@ def _writes_subscriptions(root: Path, source: Mapping[str, Any]) -> bool:
 
 def available_pack_rows(
     context: Any, *, pack_ids: set[str] | None = None, exclude_assignment_writers: bool = False,
+    include_required_pack_ids: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Read verified shipped packs and operator-enabled offerings, never caller paths."""
     result: dict[str, dict[str, Any]] = {}
@@ -140,6 +145,13 @@ def available_pack_rows(
             continue
         result[pack_id] = {**row, "capability_source": verified["capability_source"],
                            "version": verified["version"], "digest": verified["digest"]}
+        if include_required_pack_ids:
+            declared = any(
+                resolve_context_asset_path(root, asset) == root / "contract.yaml"
+                for asset in iter_context_assets(source, kind="contract")
+            )
+            required, _ = _extract_requires(_read_pack_contract(root) if declared else {})
+            result[pack_id]["required_pack_ids"] = sorted({item["pack_id"] for item in required})
     return result
 
 
