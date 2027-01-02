@@ -64,7 +64,7 @@ test('chat status stays between the feed and composer on desktop and mobile', as
       builder.onLoad({ filter: /.*/, namespace: 'fixture-stub' }, args => ({ contents: stubs[args.path], loader: 'js' }));
     } }],
   });
-  const sources = ['ChatInterface.jsx', 'ChatStatusBar.jsx']
+  const sources = ['ChatInterface.jsx', 'ChatStatusBar.jsx', 'BuildTaskList.jsx']
     .map(name => `@source "${path.join(ui, 'components/chat', name).replaceAll('\\', '/')}";`)
     .join('\n');
   const styles = await postcss([tailwindcss()]).process(
@@ -86,7 +86,7 @@ test('chat status stays between the feed and composer on desktop and mobile', as
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
 
-  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {
     const page = await browser.newPage({ viewport });
     t.after(() => page.close());
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
@@ -112,7 +112,41 @@ test('chat status stays between the feed and composer on desktop and mobile', as
       await fs.mkdir(process.env.CHAT_STATUS_SCREENSHOT_DIR, { recursive: true });
       await page.screenshot({ path: path.join(process.env.CHAT_STATUS_SCREENSHOT_DIR, `chat-status-${viewport.width}.png`) });
     }
+    const tasks = bar.getByText('Build tasks', { exact: true });
+    await expect(tasks).toHaveCount(0);
+    await page.evaluate(() => {
+      window.taskUpdate = (sequence, id, replay = false) => window.progressEvent({
+        type:'chat.tool_progress', chat_id:'chat-1', workflow_name:'AppGenerator', sequence, replay,
+        stage_id:'building_app', stage_label:'Building your app', tool_name:'app_build_tasks',
+        unit:'tasks', completed:1, total:3,
+        task_graph:{
+          workflow_name:'AppGenerator',stage_id:'building_app',tool_name:'app_build_tasks',
+          graph_id:id.repeat(64),tasks:[
+            {task_id:'catalog', status:'completed', depends_on:[]},
+            {task_id:'home_page', status:'running', depends_on:['catalog']},
+            {task_id:'review', status:'waiting', depends_on:['home_page']},
+          ],
+        },
+      });
+      window.taskUpdate(5, 'a');
+    });
+    await tasks.click();
+    const list = bar.getByRole('list', { name:'Build tasks' });
+    await expect(list.getByRole('listitem')).toHaveCount(3);
+    await expect(list.getByText('Completed', { exact:true })).toHaveCount(1);
+    await expect(list.getByText('Waiting for Home page')).toBeVisible();
+    await expect(list.getByRole('button')).toHaveCount(0);
+    await expect(page.getByText(/Queue change|Back to Auto/)).toHaveCount(0);
+    await expect(bar.getByLabel('Run tokens: 1,248')).toBeVisible();
+    await page.evaluate(() => window.taskUpdate(6, 'b', true));
+    await expect(list).toBeVisible();
+    await page.evaluate(() => window.taskUpdate(6, 'b'));
+    await expect(list).toBeHidden();
+    await tasks.click();
+    await expect(list).toBeVisible();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     await page.evaluate(() => window.setChatStatus({ phase: 'waiting', detail: 'Reply to continue', totalTokens: 1248 }));
+    await expect(tasks).toHaveCount(0);
     await expect(bar).toContainText('Waiting for you');
     await expect(bar).not.toContainText('Reading the selected');
     await expect(bar).not.toContainText('12 of 40');
@@ -126,6 +160,7 @@ test('chat status stays between the feed and composer on desktop and mobile', as
       window.setConnectionStatus('disconnected');
     });
     await expect(bar).toContainText('Disconnected');
+    await expect(tasks).toHaveCount(0);
     await expect(bar).not.toContainText('Reading the selected');
     await page.evaluate(() => {
       window.reconnectProgress();

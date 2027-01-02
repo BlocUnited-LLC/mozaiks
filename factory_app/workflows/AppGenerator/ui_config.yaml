@@ -7,5 +7,5 @@ visual_agents:
 - DownloadAgent
 progress:
   stages:
-  - {id: building_app, label: Building your app, unit: tasks}
+  - {id: building_app, label: Building your app, unit: tasks, task_graph: true}
   - {id: journey_failed, label: A preview check failed. Finishing validation.}

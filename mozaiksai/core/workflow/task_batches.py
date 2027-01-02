@@ -5,6 +5,7 @@ import copy
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -700,6 +701,53 @@ def task_evidence_digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
+def task_graph_id(metadata: Mapping[str, Any]) -> str | None:
+    """Bind a display snapshot to its batch inputs without exposing the recovery key."""
+    fingerprint = metadata.get("input_fingerprint")
+    if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        return None
+    return task_evidence_digest(["steering", fingerprint])
+
+
+def public_task_ids(tasks: list[dict[str, Any]]) -> bool:
+    if not 0 < len(tasks) <= 128:
+        return False
+    ids = [item.get("task_id") for item in tasks]
+    return all(isinstance(key, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", key)
+               for key in ids) and len(set(ids)) == len(ids)
+
+
+def _task_graph_snapshot(
+    tasks: list[dict[str, Any]], dependency_field: str, metadata: dict[str, Any],
+    completed: dict[str, Any], failed: dict[str, Any],
+) -> dict[str, Any] | None:
+    graph_id = task_graph_id(metadata)
+    if not graph_id or not public_task_ids(tasks):
+        return None
+    ids = {row["task_id"] for row in tasks}
+    if set(metadata.get("accepted_output_digests", {})) != set(completed):
+        return None
+    rows = []
+    edges = 0
+    for item in tasks:
+        key = item["task_id"]
+        dependencies = _task_dependencies(item, dependency_field)
+        edges += len(dependencies)
+        if (edges > 512 or len(set(dependencies)) != len(dependencies)
+                or key in dependencies or not ids.issuperset(dependencies)):
+            return None
+        if key in completed:
+            status = "completed"
+        elif key in failed:
+            status = "blocked" if failed[key].get("failure_kind") == "dependency_blocked" else "failed"
+        elif key in metadata["in_flight"]:
+            status = "running"
+        else:
+            status = "waiting"
+        rows.append({"task_id": key, "depends_on": dependencies, "status": status})
+    return {"graph_id": graph_id, "tasks": rows}
+
+
 def task_inventory_digest(task_items: list[dict[str, Any]]) -> str:
     """Bind final acceptance to the original normalized execution inventory."""
     return task_evidence_digest(_normalize_task_items(task_items))
@@ -1025,23 +1073,33 @@ async def _execute_one_batch(
 
     state_lock = asyncio.Lock()
 
-    async def report_progress() -> None:
+    async def report_progress(*, graph_only: bool = False) -> None:
         if batch.progress_stage is None or not chat_id or not task_items:
             return
         from .ui_tools import emit_tool_progress_event
 
+        def snapshot() -> dict[str, Any] | None:
+            if not batch.recovery:
+                return None
+            return _task_graph_snapshot(task_items, batch.execution.dependency_field, metadata, completed, failed)
+
         try:
-            await emit_tool_progress_event(
-                batch.id,
-                stage_id=batch.progress_stage,
-                context_variables={
-                    "chat_id": chat_id,
-                    "app_id": app_id,
-                    "workflow_name": workflow_name,
-                },
-                completed=len(completed),
-                total=len(task_items),
-            )
+            # An optional live update runs under the checkpoint lock. Never let
+            # a stalled socket strand a reserved attempt before dispatch.
+            async with asyncio.timeout(0.5 if graph_only else None):
+                await emit_tool_progress_event(
+                    batch.id,
+                    stage_id=batch.progress_stage,
+                    context_variables={
+                        "chat_id": chat_id,
+                        "app_id": app_id,
+                        "workflow_name": workflow_name,
+                    },
+                    completed=len(completed),
+                    total=len(task_items),
+                    _task_snapshot=snapshot,
+                    live_only=graph_only,
+                )
         except Exception:
             # Presentation failure (including a socket scope change) must not
             # invalidate accepted task output or repeat completed model calls.
@@ -1068,6 +1126,7 @@ async def _execute_one_batch(
             metadata["task_attempts"][task_id] = attempt
             metadata["in_flight"][task_id] = {"attempt": attempt, "request_id": metadata.get("request_id")}
             await persist()
+            await report_progress(graph_only=True)
 
     async def execute_task(
         item: dict[str, Any], semaphore: asyncio.Semaphore, outputs: dict[str, Any],
@@ -1136,8 +1195,8 @@ async def _execute_one_batch(
             if batch.recovery:
                 metadata["in_flight"].pop(task_id, None)
                 await persist()
-            if not isinstance(outcome, Exception):
-                await report_progress()
+            if batch.recovery or not isinstance(outcome, Exception):
+                await report_progress(graph_only=isinstance(outcome, Exception))
         return outcome
 
     if batch.recovery:
@@ -1257,6 +1316,8 @@ async def _execute_one_batch(
             "partial" if remaining and outcome["recovered_tasks"] else outcome["status"]
         )
     await persist(status)
+    if batch.recovery and any(record.get("failure_kind") == "dependency_blocked" for record in failed.values()):
+        await report_progress(graph_only=True)
     outputs = _build_batch_outputs(
         batch=batch,
         completed=completed,

@@ -24,8 +24,13 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
     stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {BrowserRouter,Routes,Route} from 'react-router-dom';
       import Billing from ${JSON.stringify(path.join(pages, 'AppBillingPage.jsx'))};
       import Branding from ${JSON.stringify(path.join(pages, 'AppBrandingPage.jsx'))};
+      import AppIntegrations from ${JSON.stringify(path.join(pages, 'AppIntegrationsPage.jsx'))};
+      import WorkspaceIntegrations from ${JSON.stringify(path.join(pages, 'WorkspaceIntegrationsPage.jsx'))};
       import { FixtureSession } from '@mozaiks/chat-ui/context/ChatUIContext';
-      createRoot(document.getElementById('root')).render(<FixtureSession><BrowserRouter><Routes><Route path="/apps/:appId/billing" element={<Billing/>}/><Route path="/apps/:appId/branding" element={<Branding/>}/><Route path="/chat" element={<h1>Saved workflow session</h1>}/></Routes></BrowserRouter></FixtureSession>);`, resolveDir: shell, loader: 'jsx' },
+      createRoot(document.getElementById('root')).render(<FixtureSession><BrowserRouter><Routes>
+        <Route path="/apps/:appId/integrations" element={<AppIntegrations/>}/>
+        <Route path="/integrations" element={<WorkspaceIntegrations/>}/>
+        <Route path="/apps/:appId/billing" element={<Billing/>}/><Route path="/apps/:appId/branding" element={<Branding/>}/><Route path="/chat" element={<h1>Saved workflow session</h1>}/></Routes></BrowserRouter></FixtureSession>);`, resolveDir: shell, loader: 'jsx' },
     define: { 'process.env': '{}', 'process.env.NODE_ENV': '"test"', 'import.meta.env': '{}' },
     bundle: true, write: false, format: 'esm', jsx: 'automatic', loader: { '.js': 'jsx', '.png': 'dataurl' },
     nodePaths: [path.join(shell, 'node_modules')], alias: {
@@ -291,18 +296,56 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       await expect(page.getByRole('link', { name: 'Open pending edit', exact: true })).toHaveAttribute('href', '/apps/first-dashboard/subscriptions');
       await page.evaluate(() => localStorage.removeItem('fixtureHostPages'));
       await expect(page.getByRole('button', { name: 'Cancel edit', exact: true })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^(Edit theme|Design a logo)$/ })).toHaveCount(0);
       pending = null;outcome = 'staged';
       await page.reload();
       await expect(page.getByText('#123456', { exact: true })).toBeVisible();
       await expect(page.getByText('Initials stand in for a logo.', { exact: true })).toBeVisible();
       await expect(page.getByRole('link', { name: 'Open Project' })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toBeInViewport();
-      await page.getByRole('button', { name: 'Edit branding', exact: true }).click();
-      await page.getByRole('textbox').fill('Use a darker primary color.');
+      const theme = page.getByRole('button', { name: 'Edit theme', exact: true });
+      const logo = page.getByRole('button', { name: 'Design a logo', exact: true });
+      await expect(theme).toBeInViewport();
+      await expect(logo).toBeInViewport();
+      const beforeBrandEdit = posts.length;
+      await logo.click();
+      const logoRequest = page.getByRole('textbox', { name: 'Design a logo' });
+      await expect(logoRequest).toHaveValue('');
+      await expect(page.getByRole('button', { name: 'Prepare edit' })).toBeDisabled();
+      await logoRequest.fill('A leaf inside a green circle');
+      await page.route('**/api/workflows/trigger', route => route.fulfill({ status: 422, json: { detail: {
+        code: 'studio_model_choice_required', message: 'Choose an available model.',
+        models: [{ id: 'openai', label: 'OpenAI' }],
+      } } }), { times: 1 });
+      await page.getByRole('button', { name: 'Prepare edit' }).click();
+      const modelPrompt = page.getByText('Choose an available model.', { exact: true });
+      const modelPicker = page.getByRole('combobox', { name: 'AI model' });
+      await expect(modelPrompt).toBeVisible();
+      await expect(modelPicker).toBeVisible();
+      await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await theme.click();
+      const themeRequest = page.getByRole('textbox', { name: 'Edit theme' });
+      await expect(themeRequest).toHaveValue('');
+      await expect(modelPrompt).toHaveCount(0);
+      await expect(modelPicker).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Prepare edit' })).toBeDisabled();
+      await themeRequest.fill('Use a darker primary color.');
+      assert.equal(posts.length, beforeBrandEdit);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await chooseOpenAIForStart(page, page.getByRole('button', { name: 'Prepare edit', exact: true }));
       await expect(page.getByRole('link', { name: 'Review saved builds', exact: true })).toHaveAttribute('href', '/apps/first-dashboard/activity');
+      assert.equal(posts.length, beforeBrandEdit + 1);
       assert.equal(posts.at(-1).body.settings_selection.artifact_version_id, 'selected-bundle');
+      assert.equal(posts.at(-1).body.trigger_payload.refinement_request.raw_user_request, 'Use a darker primary color.');
+      await page.reload();
+      await logo.click();
+      await logoRequest.fill('A leaf inside a green circle');
+      await chooseOpenAIForStart(page, page.getByRole('button', { name: 'Prepare edit' }));
+      await expect(page.getByRole('link', { name: 'Review saved builds' })).toBeVisible();
+      assert.equal(posts.length, beforeBrandEdit + 2);
+      const { settings_selection, trigger_payload } = posts.at(-1).body;
+      assert.deepEqual(settings_selection, payload.settings_refinement.selection);
+      assert.equal(trigger_payload.refinement_request.raw_user_request, 'Design a logo for my app. A leaf inside a green circle');
+      assert.equal(trigger_payload.refinement_request.source_surface, 'branding_settings');
       assert.ok(posts.every(post => !/accept|promote|publish|activate/.test(post.path)));
       const savedBranding = payload;
       payload = { status: 'edit_failed', dashboard_app_id: 'first-dashboard', app_name: 'First app', resume: { ...failedSession, workflow_id: 'ThemeCapture', kind: 'branding' } };
@@ -314,7 +357,8 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       const beforeBrandReturn = posts.length;
       returnedPayload = savedBranding;
       await page.getByRole('button', { name: 'Return to saved settings', exact: true }).click();
-      await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toBeVisible();
+      await expect(theme).toBeVisible();
+      await expect(logo).toBeVisible();
       await expect(page.getByText('#123456', { exact: true })).toBeVisible();
       await expect(page).toHaveURL(/first-dashboard\/branding$/);
       assert.equal(posts.length, beforeBrandReturn + 1);
@@ -324,7 +368,7 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       await page.reload();
       await expect(page.getByText(payload.settings_refinement_unavailable, { exact: true })).toBeVisible();
       await expect(page.getByRole('link', { name: 'Open Project' })).toHaveAttribute('href', '/apps/first-dashboard/building');
-      await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^(Edit theme|Design a logo)$/ })).toHaveCount(0);
       assert.deepEqual(errors, []);
     } catch (error) { throw new Error(error.message + "\nBrowser errors: " + JSON.stringify(errors) + "\nPage: " + (await page.locator('body').innerText())); } finally { await page.close(); }
   });
@@ -374,7 +418,7 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       await expect.poll(() => page.getByRole('img', { name: 'Logo', exact: true }).evaluate(image => image.naturalWidth)).toBe(32);
       await expect(page.getByRole('img', { name: 'Banner', exact: true })).toHaveCount(0);
       await expect(page.getByText(/example\.invalid/)).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^(Edit theme|Design a logo)$/ })).toHaveCount(0);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       // A damaged PNG can have the right signature. Keep the saved palette and use initials.
       payload = { ...payload, preview_images: { logo: 'data:image/png;base64,iVBORw0KGgoA' } };
@@ -391,14 +435,14 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
       await expect(page.getByText(/Saved Look & feel preview/)).toHaveCount(0);
       await expect(page.getByText('#24b5ac', { exact: true })).toHaveCount(0);
       await expect(page.getByRole('img', { name: 'Logo', exact: true })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^(Edit theme|Design a logo)$/ })).toHaveCount(0);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       payload = { ...app, status: 'validation_required' };
       await page.reload();
       await expect(page.getByText('No editable Factory build', { exact: true })).toBeVisible();
       await expect(project).toHaveAttribute('href', '/apps/first-dashboard/building');
       await expect(welcome).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^(Edit theme|Design a logo)$/ })).toHaveCount(0);
       payload = { ...app, dashboard_app_id: 'another-app', status: 'configured', theme: { theme: { primary: '#24b5ac' } } };
       await page.reload();
       await expect(page.getByRole('alert')).toContainText('The branding response does not match this app.');
@@ -449,6 +493,78 @@ test('app settings reuse exact-build refinement, cancellation, saved resume and 
     } finally { cancellation='normal';pending=null;await page.close(); }
   });
   assert.ok(auth.length > 0 && auth.every(value => value === 'Bearer fixture-token'));
+  for (const scope of ['app', 'workspace']) await t.test(scope + ' integration editor belongs to its signed-in session', async t => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    t.after(() => page.close());
+    page.setDefaultTimeout(5000);
+    const app = scope === 'app';
+    let removed;
+    const calls = [];
+    await page.route('**/api/**', async route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const action = url.pathname.split('/').at(-1);
+      const second = req.headers().authorization === 'Bearer second-fixture';
+      const name = second ? 'New mail' : 'Original mail';
+      calls.push({ action, method: req.method(), second });
+      const reply = json => route.fulfill({ json });
+      if (action === 'portfolio') return reply({ apps: [] });
+      if (action === 'list_integrations') return reply({ integrations: [
+        { id: 'mailer', category: 'email', name, status: 'missing', secrets: [{ name: 'MAIL_KEY', present: false }] },
+      ] });
+      if (action === 'list_workspace_connectors') return reply({ connectors: [] });
+      if (action === 'save_workspace_connector') return reply({ success: true, health_check_supported: true });
+      if (action === 'connectors') return reply({
+        app_id: 'target', credential_storage_available: true, catalog: [],
+        connectors: [{ service: 'mail_relay', display_name: name, ready: true, secret_available: true }],
+        declarations: second || removed ? [{ service: 'mail_relay', removable: false }] : [
+          { service: 'mail_relay', removable: false }, { service: 'Mail Relay', removable: true, optional: true },
+        ],
+      });
+      if (action === 'delete_app_integration_need') {
+        removed = req.postDataJSON();
+        return reply({ deleted: true });
+      }
+      if (action === 'mail_relay' && req.method() === 'PATCH') return reply({ success: true });
+      return route.fulfill({ status: 400, json: {} });
+    });
+    await page.goto(origin + (app ? '/apps/first-dashboard/integrations' : '/integrations'));
+    const open = page.getByRole('button', { name: app ? 'Manage' : 'Connect', exact: true });
+    const dialog = page.getByRole('dialog');
+    const input = app ? dialog.getByLabel('API key or secret') : dialog.getByPlaceholder('MAIL_KEY');
+    await expect(page.getByRole('heading', { name: 'Original mail' })).toBeVisible();
+    await open.click();
+    if (app) {
+      page.once('dialog', prompt => prompt.accept());
+      const reloaded = page.waitForResponse('**/connectors?dashboard_app_id=first-dashboard');
+      await dialog.getByRole('button', { name: 'Remove requirement for Mail Relay' }).click();
+      await reloaded;
+      assert.deepEqual(removed, { app_id: 'target', service: 'Mail Relay' });
+      await open.click();
+      await expect(dialog.getByRole('button', { name: /Remove requirement/ })).toHaveCount(0);
+    }
+    await input.fill('fixture input');
+    // Hold the already-parsed response so abort alone cannot hide an obsolete follow-up.
+    await page.evaluate(() => window.fixtureHoldJson('fixture-token'));
+    await dialog.getByRole('button', { name: app ? 'Save integration' : 'Save & connect' }).click();
+    await page.waitForFunction(() => window.fixtureJsonGates['fixture-token'].parsed);
+    const openAfterSwitch = await page.evaluate(() => {
+      window.fixtureReplaceSession({ id: 'another-owner' }, 'second-fixture');
+      return Boolean(document.querySelector('[role="dialog"]'));
+    });
+    assert.equal(openAfterSwitch, false);
+    await expect(page.getByRole('heading', { name: 'New mail' })).toBeVisible();
+    await page.evaluate(() => window.fixtureReleaseJson('fixture-token'));
+    await page.waitForFunction(() => window.fixturePending === 0);
+    await open.click();
+    await expect(input).toHaveValue('');
+    await expect(dialog.getByRole('button', { name: 'Remove requirement' })).toHaveCount(0);
+    assert.deepEqual(calls.filter(c => c.second).map(c => c.action).sort(),
+      app ? ['connectors'] : ['list_integrations', 'list_workspace_connectors', 'portfolio']);
+    assert.equal(calls.filter(c => c.action === (app ? 'mail_relay' : 'save_workspace_connector')).length, 1);
+    assert.ok(!calls.some(c => c.action === 'check_workspace_connector_health'));
+  });
+
   // These are controlled trusted-context and API fixtures, not a real authentication service.
   for (const width of [390, 1280]) for (const kind of ['billing', 'branding']) await t.test(kind + ' authenticated replacement ' + width + 'px', async () => {
     identityMode = true;identityFixtures.clear();identityRequests.length = 0;unexpectedIdentityRequests.length = 0;

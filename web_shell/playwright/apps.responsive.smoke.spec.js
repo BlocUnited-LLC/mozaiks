@@ -2418,14 +2418,25 @@ test('app integrations route stays responsive across desktop and mobile widths',
   const main = page.locator('main');
 
   await expect(main.getByRole('heading', { name: 'Integrations', exact: true })).toBeVisible();
-  await expect(main.getByRole('heading', { name: 'App connections' })).toBeVisible();
-  await expect(main.getByRole('heading', { name: 'Build requirements' })).toBeVisible();
-  for (const name of ['Mozaiks Pay', 'Postmark', 'Internal Search API', 'Payments connection']) {
+  await expect(main.getByRole('heading', { name: 'Needs attention' })).toBeVisible();
+  await expect(main.getByRole('heading', { name: 'Connected' })).toBeVisible();
+  await expect(main.getByRole('heading', { name: 'Integrations by app' })).toHaveCount(0);
+  await expect(main.getByText('Build requirements', { exact: true })).toBeVisible();
+  for (const name of ['Postmark', 'Internal Search API', 'Payments connection']) {
     await expect(main.getByRole('heading', { name, exact: true })).toBeVisible();
   }
   await expect(main.getByText('Ready', { exact: true })).toBeVisible();
-  await expect(main.getByRole('button', { name: 'Remove requirement' })).toBeVisible();
   const connections = main.getByRole('listitem');
+  const payments = connections.filter({ hasText: 'Payments connection' });
+  await expect(payments.getByText('Mozaiks Pay', { exact: true })).toBeVisible();
+  await payments.getByRole('button', { name: 'Manage' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit integration' });
+  await expect(editor.getByRole('button', { name: 'Remove requirement' })).toBeVisible();
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  await main.getByRole('button', { name: 'Email', exact: true }).click();
+  await expect(main.getByRole('heading', { name: 'Postmark', exact: true })).toBeVisible();
+  await expect(payments).toHaveCount(0);
+  await main.getByRole('button', { name: 'All', exact: true }).click();
   await expect(connections.filter({ hasText: 'Payments connection' }).getByRole('button', { name: 'Check status' })).toBeVisible();
   await expect(connections.filter({ hasText: 'Search connection' }).getByRole('button', { name: 'Check status' })).toHaveCount(0);
   // Each connection shows the verdict the app Health page gives it.
@@ -3264,7 +3275,7 @@ test('app branding route stays responsive across desktop and mobile widths', asy
   await page.goto(`/apps/${APP_ID}/branding`);
   await expect(page.getByRole('heading', { name: 'Branding', exact: true })).toBeVisible();
   await expect(page.getByText('#2F9C95', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Edit branding', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^(Edit theme|Design a logo)$/ })).toHaveCount(0);
   await expectNoHorizontalOverflow(page);
   if (isMobile) await page.getByRole('button', { name: 'Open Studio navigation' }).click();
   await expect(page.getByRole('navigation').getByRole('link', { name: 'Branding', exact: true }).filter({ visible: true })).toHaveAttribute('aria-current', 'page');

@@ -107,6 +107,7 @@ export function useChatSessionHistory({
     if (!api || typeof api.deleteGeneralChat !== 'function' || !currentAppId || !currentUserId || !chatId) {
       return;
     }
+    if (typeof window === 'undefined' || !window.confirm('Delete this Ask conversation?')) return;
     try {
       await api.deleteGeneralChat(currentAppId, currentUserId, chatId);
       setGeneralChatSessions((prev) => (Array.isArray(prev) ? prev.filter((s) => s?.chat_id !== chatId) : []));

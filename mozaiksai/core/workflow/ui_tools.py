@@ -12,6 +12,7 @@ import asyncio
 import datetime as _dt
 import logging
 import uuid
+from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
 
@@ -497,6 +498,7 @@ async def emit_tool_progress_event(
     total: int | None = None,
     correlation_id: str | None = None,
     live_only: bool = False,
+    _task_snapshot: Callable[[], dict[str, Any] | None] | None = None,
 ) -> None:
     """Report a declared workflow stage to the shared chat status bar.
 
@@ -521,6 +523,11 @@ async def emit_tool_progress_event(
     stage = next((entry for entry in stages if entry["id"] == stage_id), None)
     if stage is None:
         raise ValueError(f"Workflow {workflow_name!r} has no declared progress stage {stage_id!r}")
+    # The runner supplies a lazy projection. Ordinary workflows keep their
+    # aggregate events and never materialize or transmit the task inventory.
+    task_graph = _task_snapshot() if _task_snapshot and stage.get("task_graph") is True else None
+    if live_only and _task_snapshot and task_graph is None:
+        return
     if completed is not None or total is not None:
         if type(completed) is not int or type(total) is not int:
             raise ValueError("Progress completed and total must both be integers or both omitted")
@@ -559,6 +566,14 @@ async def emit_tool_progress_event(
     }
     if correlation_id:
         normalized["corr"] = correlation_id
+    if task_graph is not None:
+        # Bind public detail to the same declared stage as its aggregate.
+        normalized["task_graph"] = {
+            **task_graph,
+            "workflow_name": workflow_name,
+            "tool_name": tool_name,
+            "stage_id": stage["id"],
+        }
 
     try:
         await transport.send_event_to_ui(normalized, chat_id)

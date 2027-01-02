@@ -73,7 +73,7 @@ class WorkspaceSupportModule:
         *,
         request_id: str,
         message: str,
-        sender_role: str = "user",
+        sender_role: str | None = None,
         **_: object,
     ) -> dict:
         return await self.service.add_support_message(

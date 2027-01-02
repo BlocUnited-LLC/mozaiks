@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import fs from 'node:fs/promises';
+import postcss from 'postcss';
+import tailwindcss from '@tailwindcss/postcss';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect } from '@playwright/test';
@@ -706,6 +709,35 @@ test('saved general Ask reopens once through its own socket, even with a stored 
     await expect(page.getByText('Earlier Ask answer',{exact:true})).toBeVisible();
     await expect(draft).toHaveValue('Unsent saved question');
     await expect(page.getByRole('button', {name:'Send message', exact:true})).toBeEnabled();
+    if (width === 1440) {
+      // Use the shell's real breakpoints. Unstyled markup hides a gap between
+      // the mobile history trigger and the tablet sidebar.
+      const from = path.join(shell, 'styles.css');
+      const sources = ['pages/ChatPage.js', 'pages/ChatPageHistoryPanels.js',
+        'components/chat/ChatInterface.jsx', 'components/chat/FluidChatLayout.jsx']
+        .map(file => '\n@source ' + src(file) + ';').join('');
+      const styles = await postcss([tailwindcss()]).process(await fs.readFile(from, 'utf8') + sources, {from});
+      await page.addStyleTag({content: styles.css});
+      const recent = page.getByRole('button', {name:'Show recent chats', exact:true});
+      const sidebar = page.getByRole('heading', {name:'Recent Conversations', exact:true});
+      const createChat = page.getByRole('button', {name:'New Chat', exact:true});
+      for (const boundary of [390, 767, 768, 788, 820, 1023, 1024, 1280, width]) {
+        await page.setViewportSize({width:boundary, height:842});
+        if (boundary < 768) {
+          await expect(sidebar).toBeHidden();
+          await expect(recent).toBeVisible();
+          if (boundary === 767) await recent.click();
+        } else {
+          await expect(recent).toBeHidden();
+          await expect(sidebar).toBeVisible();
+          const panel = sidebar.locator('xpath=ancestor::aside');
+          assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth), 'history fits at ' + boundary);
+          await expect(page.getByRole('button', {name:'Refresh', exact:true})).toBeInViewport();
+        }
+        if (boundary !== 390) await expect(createChat).toBeVisible();
+        await expect(draft).toHaveValue('Unsent saved question');
+      }
+    }
     assert.equal(new URL(page.url()).searchParams.get('general_chat_id'), 'saved-general');
     assert.equal(sockets.length, 1);
     const url = sockets[0];
@@ -820,4 +852,118 @@ test('a denied Ask link cannot replace the stored selection or fall through to a
     assert.deepEqual(unexpected, []);
     await page.close();
   }
+});
+
+test('tablet history selects the saved Ask carrier and live build tasks yield to a single approval', async t => {
+  const script = await chatBundle();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 820, height: 1000 }, hasTouch: true });
+  const approvals = [], unexpected = [], attachments = [], deleted = [];
+  const workflow = 'AppGenerator';
+  const identity = { chat_id:'build', workflow_name:workflow, app_id:'sample' };
+  const sessions = [{chat_id:'first', label:'Original chat'}, {chat_id:'second', label:'Saved question'}];
+  await page.route('**/*', route => {
+    const req = route.request();
+    const { pathname } = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({contentType:'text/html',body:'<!doctype html><main></main>'});
+    if (pathname === '/api/workflows') return route.fulfill({json:{workflows:[{name:workflow, startup_mode:'AgentDriven'}]}});
+    if (pathname === '/api/general_chats/list/sample/owner') return route.fulfill({json:{sessions}});
+    if (req.method() === 'DELETE' && pathname === '/api/general_chats/sample/owner/first') {
+      deleted.push(pathname);
+      return route.fulfill({json:{success:true}});
+    }
+    const chat = sessions.find(s => pathname === '/api/general_chats/transcript/sample/' + s.chat_id);
+    if (chat) return route.fulfill({json:{...chat,found:true,app_id:'sample',user_id:'owner',messages:[
+      {role:'assistant',content:'Answer for ' + chat.chat_id,metadata:{source:'general_agent',general_chat_id:chat.chat_id}},
+    ]}});
+    if (pathname === '/api/chats/exists/sample/AppGenerator/build') return route.fulfill({json:{exists:true}});
+    if (pathname === '/api/chats/meta/sample/AppGenerator/build') return route.fulfill({json:{...identity,status:0}});
+    if (pathname === '/api/tool-call/respond') {
+      assert.equal(req.method(), 'POST');
+      approvals.push(req.postDataJSON());
+      return route.fulfill({json:{status:'success'}});
+    }
+    if (req.method() !== 'GET') unexpected.push(pathname);
+    return route.fulfill({json:{sessions:[]}});
+  });
+  let send;
+  await page.routeWebSocket('**/ws/**', socket => {
+    const emit = (type, data) => socket.send(JSON.stringify({type,data}));
+    socket.onMessage(raw => {
+      const frame = JSON.parse(raw);
+      if (frame.type === 'chat.enter_general_mode') {
+        attachments.push(frame.general_chat_id);
+        emit('chat.mode_changed',{chat_id:frame.chat_id,mode:'general',general_chat_id:frame.general_chat_id});
+      } else if (frame.type === 'chat.switch_workflow' && frame.chat_id === 'build') {
+        send = emit;
+        emit('chat.context_switched',{from_chat_id:'build',to_chat_id:'build',...identity});
+        emit('chat.text',{agent:'Builder',content:'Saved app conversation'});
+      } else if (frame.type === 'user.input.submit' || frame.type === 'chat.start_general_chat') unexpected.push(frame.type);
+    });
+    if (new URL(socket.url()).pathname === '/ws/AppGenerator/sample/build/owner') {
+      emit('chat_meta',{...identity,chat_exists:true});
+    }
+  });
+  await page.goto('http://catalog.test/chat?mode=ask&app_id=sample&general_chat_id=first');
+  await page.addScriptTag({type:'module', content:script});
+  await expect(page.getByText('Answer for first',{exact:true})).toBeVisible();
+  await expect.poll(() => attachments).toEqual(['first']);
+  const from = path.join(shell, 'styles.css');
+  const styles = await postcss([tailwindcss()]).process(
+    await fs.readFile(from, 'utf8') + '\n@source ' + src('pages/ChatPageHistoryPanels.js') + ';', {from});
+  await page.addStyleTag({content:styles.css});
+  const history = page.getByRole('complementary', {name:'Chat history'});
+  const remove = history.getByRole('button', {name:'Delete conversation'}).first();
+  await expect(remove).toHaveCSS('position', 'absolute');
+  await expect(remove).toHaveCSS('opacity', '1');
+  const confirmations = [];
+  page.once('dialog', async dialog => {
+    confirmations.push(dialog.type());
+    await dialog.dismiss();
+  });
+  await remove.tap();
+  assert.deepEqual(confirmations, ['confirm']);
+  assert.deepEqual(deleted, []);
+  await expect(history.getByRole('button', {name:/Original chat/})).toBeVisible();
+  await history.getByRole('button', {name:/Saved question/}).tap({timeout:5000});
+  await expect(page.getByText('Answer for second',{exact:true})).toBeVisible();
+  await expect.poll(() => attachments).toEqual(['first','second']);
+  assert.equal(new URL(page.url()).searchParams.get('general_chat_id'), 'second');
+  page.once('dialog', dialog => dialog.accept());
+  await remove.tap();
+  await expect(history.getByRole('button', {name:/Original chat/})).toHaveCount(0);
+  assert.deepEqual(deleted, ['/api/general_chats/sample/owner/first']);
+  await page.reload();
+  await page.addScriptTag({type:'module', content:script});
+  await expect(page.getByText('Answer for second',{exact:true})).toBeVisible();
+  await expect.poll(() => attachments).toEqual(['first','second','second']);
+  await page.goto('http://catalog.test/chat?workflow=AppGenerator&mode=workflow&chat_id=build&appId=sample');
+  await page.addScriptTag({type:'module', content:script});
+  await expect(page.getByText('Saved app conversation',{exact:true})).toBeVisible();
+  const origin = {workflow_name: workflow, stage_id: 'building_app', tool_name: 'app_build_tasks'};
+  const update = {
+    ...identity, ...origin, stage_label: 'Building your app', unit: 'tasks', completed: 1, total: 2,
+    task_graph: {...origin, graph_id: 'c'.repeat(64), tasks: [
+      {task_id:'catalog',status:'completed',depends_on:[]},
+      {task_id:'directory',status:'running',depends_on:['catalog']},
+    ]},
+  };
+  send('chat.tool_progress',{...update,sequence:10});
+  const tasks = page.getByText('Build tasks',{exact:true});
+  await tasks.click({timeout:5000});
+  await expect(page.getByRole('list',{name:'Build tasks'})).toContainText('Directory');
+  send('chat.tool_call',{...identity,sequence:11,component_type:'ApprovalCard',tool_name:'review',
+    tool_call_id:'review-build',display:'inline',awaiting_response:true,response_available:true,
+    payload:{title:'Review the build',review_id:'review-build'}});
+  send('chat.awaiting_reply',{...identity,sequence:12});
+  send('chat.tool_progress',{...update,sequence:13});
+  const approve = page.getByRole('log').getByTestId('approval-action-approve');
+  await expect(approve).toBeVisible();
+  await expect(tasks).toHaveCount(0);
+  assert.deepEqual(approvals, []);
+  await approve.click();
+  await expect.poll(() => approvals.map(body => [body.event_id, body.response_data.action]))
+    .toEqual([['review-build','approve']]);
+  assert.deepEqual(unexpected, []);
 });

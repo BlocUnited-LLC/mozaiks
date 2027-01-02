@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 
 import { WorkspaceLayout } from '@mozaiks/chat-ui/workspace'
-import { ChatThread } from '@mozaiks/chat-ui/ui'
+import { Button, ChatThread } from '@mozaiks/chat-ui/ui'
 import {
   Panel,
   StatusPill,
@@ -11,6 +11,7 @@ import {
 } from '../../ui/components/StudioShared.jsx'
 import { WorkspaceStudioHero, formatCompactNumber } from './AppStudioChrome.jsx'
 import { studioFetch } from './studioApi.js'
+import { useStudioSessionKey } from './useStudioSessionKey.js'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -100,6 +101,7 @@ function SessionListCard({ run, active, onClick }) {
     <button
       type="button"
       onClick={onClick}
+      aria-pressed={active}
       className={[
         'w-full text-left rounded-2xl border px-3 py-3 transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-primary/50',
         active
@@ -116,7 +118,7 @@ function SessionListCard({ run, active, onClick }) {
             <span className="truncate text-xs font-semibold text-foreground/90">{run.subject || run.workflow_name || 'Support request'}</span>
             <span className="shrink-0 text-[10px] text-muted-foreground/50">{relativeTime(run.started_at)}</span>
           </div>
-          <div className="mt-0.5 truncate text-[11px] text-muted-foreground/65">
+          <div className="mt-0.5 truncate text-xs text-muted-foreground">
             {run.user_id || 'Unknown user'} · {run.app_id || 'workspace'}
           </div>
           <div className="mt-1.5">
@@ -130,15 +132,11 @@ function SessionListCard({ run, active, onClick }) {
 
 // ─── Thread detail panel ──────────────────────────────────────────────────────
 
-function ThreadPanel({ run, onMessageSent, onDeleted, onStatusUpdated }) {
-  const [extraMessages, setExtraMessages] = useState([])
-  const [sendError, setSendError] = useState(null)
+function ThreadPanel({ run, reply = {}, onReplyChange, onMessageSent, onDeleted, onStatusUpdated }) {
   const [deleteError, setDeleteError] = useState(null)
   const [statusError, setStatusError] = useState(null)
   const [statusUpdating, setStatusUpdating] = useState(false)
   const [deleting, setDeleting] = useState(false)
-
-  useEffect(() => { setExtraMessages([]) }, [run?.chat_id])
 
   if (!run) {
     return (
@@ -149,32 +147,36 @@ function ThreadPanel({ run, onMessageSent, onDeleted, onStatusUpdated }) {
     )
   }
 
-  const messages = [...(run.messages || []), ...extraMessages]
+  const canManage = Boolean(run.request_id)
   const supportStatus = supportStatusForRun(run)
 
-  async function handleSend(text) {
-    setSendError(null)
-    if (run.request_id) {
-      try {
-        const response = await studioFetch('/api/modules/workspace_support/add_support_message', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ request_id: run.request_id, message: text }),
-        })
-        if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
-        const body = await response.json()
-        if (!body?.success) throw new Error(body?.error || 'Reply could not be sent.')
-        await onMessageSent?.()
-      } catch (err) {
-        setSendError(err?.message || 'Reply could not be sent.')
-      }
-    } else {
-      setExtraMessages((prev) => [...prev, { role: 'operator', content: text, senderLabel: 'Support' }])
+  const canReply = canManage && !run.error && supportStatus.bucket !== 'resolved'
+  const text = reply.text?.trim()
+  const canSend = canReply && !reply.sending && !statusUpdating && !deleting && Boolean(text)
+
+  async function handleSend() {
+    if (!canSend) return
+    const attempt = Symbol()
+    onReplyChange({ sending: true, error: null, attempt })
+    try {
+      const response = await studioFetch('/api/modules/workspace_support/add_support_message', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ request_id: run.request_id, message: text }),
+      })
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
+      const body = await response.json()
+      if (!body?.success) throw new Error(body?.error || 'Reply could not be sent.')
+    } catch (err) {
+      onReplyChange({ sending: false, error: err?.message || 'Reply could not be sent.' }, attempt)
+      return
     }
+    onReplyChange({ sending: false, text: '' }, attempt)
+    await onMessageSent?.({ silent: true })
   }
 
   async function handleStatusChange(nextStatus) {
-    if (!run?.request_id || statusUpdating) return
+    if (!canManage || statusUpdating) return
     setStatusUpdating(true)
     setStatusError(null)
     try {
@@ -195,7 +197,7 @@ function ThreadPanel({ run, onMessageSent, onDeleted, onStatusUpdated }) {
   }
 
   async function handleDelete() {
-    if (!run?.request_id || deleting) return
+    if (!canManage || deleting) return
     const confirmed = window.confirm(`Delete support request "${run.subject || run.request_id}"? This removes the linked thread and messages.`)
     if (!confirmed) return
     setDeleting(true)
@@ -221,7 +223,7 @@ function ThreadPanel({ run, onMessageSent, onDeleted, onStatusUpdated }) {
     <div className="flex flex-1 min-w-0 flex-col overflow-hidden rounded-2xl border border-border/20 bg-card/50">
 
       {/* Header */}
-      <div className="flex items-center justify-between gap-3 border-b border-border/20 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/20 px-4 py-3">
         <div className="flex items-center gap-2 min-w-0">
           <UserAvatar userId={run.user_id} size="sm" />
           <div className="min-w-0">
@@ -231,12 +233,12 @@ function ThreadPanel({ run, onMessageSent, onDeleted, onStatusUpdated }) {
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <StatusPill tone={supportStatus.tone}>{supportStatus.label}</StatusPill>
-          {run.request_id && (
+          {canManage && (
             <>
               <button
                 type="button"
                 onClick={() => handleStatusChange(run.status === 'resolved' ? 'open' : 'resolved')}
-                disabled={statusUpdating}
+                disabled={statusUpdating || reply.sending}
                 className="rounded-lg border border-border/40 bg-card/70 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground disabled:opacity-50"
               >
                 {statusUpdating ? 'Saving…' : run.status === 'resolved' ? 'Reopen' : 'Resolve'}
@@ -244,7 +246,7 @@ function ThreadPanel({ run, onMessageSent, onDeleted, onStatusUpdated }) {
               <button
                 type="button"
                 onClick={handleDelete}
-                disabled={deleting}
+                disabled={deleting || reply.sending}
                 className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1 text-[11px] font-semibold text-destructive transition-colors hover:border-destructive/60 hover:bg-destructive/15 disabled:opacity-50"
                 title="Delete support request"
               >
@@ -260,17 +262,34 @@ function ThreadPanel({ run, onMessageSent, onDeleted, onStatusUpdated }) {
           {run.error}
         </div>
       )}
-      {/* ChatThread primitive handles messages + input */}
       <ChatThread
-        messages={messages}
-        onSend={run.status === 'resolved' || run.error ? undefined : handleSend}
-        inputPlaceholder="Reply to this ticket…"
+        messages={run.messages}
         emptyText={run.error ? 'Support conversation unavailable.' : 'No messages yet.'}
-        className="flex-1 min-h-0"
+        className="min-h-0 max-h-[clamp(7rem,calc(100dvh-38rem),22rem)] flex-1 sm:max-h-[clamp(10rem,calc(100dvh-30rem),24rem)]"
       />
-      {sendError && (
-        <div className="border-t border-destructive/20 px-4 py-2 text-xs text-destructive">
-          {sendError}
+      {canReply && (
+        <div className="shrink-0 space-y-2 border-t border-border bg-card p-3">
+          <div className="flex items-end gap-2">
+            <textarea
+              aria-label={'Reply to ' + run.user_id}
+              placeholder="Reply to this ticket…"
+              rows={2}
+              className="min-h-16 min-w-0 flex-1 resize-y rounded-xl border border-primary/50 bg-background px-3 py-2 text-base text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary sm:text-sm"
+              value={reply.text || ''}
+              disabled={reply.sending}
+              onChange={event => onReplyChange({ text: event.target.value, error: null })}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  handleSend()
+                }
+              }}
+            />
+            <Button type="button" className="min-h-11 shrink-0 rounded-xl" disabled={!canSend} onClick={handleSend}>
+              {reply.sending ? 'Sending…' : 'Send'}
+            </Button>
+          </div>
+          {reply.error && <p role="alert" className="text-sm text-destructive">{reply.error}</p>}
         </div>
       )}
       {deleteError && (
@@ -326,52 +345,69 @@ function supportRequestToRun(req) {
 
 export default function AppSupportPage() {
   const { appId = 'workspace-app' } = useParams()
+  const sessionKey = useStudioSessionKey()
+  return <SupportInbox key={JSON.stringify([sessionKey, appId])} appId={appId} />
+}
+
+function SupportInbox({ appId }) {
   const [effectiveAppId, setEffectiveAppId] = useState(appId)
   const [selectedId, setSelectedId] = useState(null)
+  const [replies, setReplies] = useState(() => new Map())
   const [activeFilter, setActiveFilter] = useState('needs-reply')
   const [supportRequests, setSupportRequests] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
 
+  const refreshId = useRef(0)
+  const reading = useRef(false)
   const loadSupportRequests = useCallback(async (options = {}) => {
+    const request = ++refreshId.current
+    reading.current = true
     const silent = Boolean(options?.silent)
     if (!silent) setLoading(true)
-    setError(null)
     try {
       let targetAppId = appId
       if (!targetAppId || targetAppId === 'default' || targetAppId === 'workspace-app') {
         targetAppId = await fetchCurrentProfileAppId() || targetAppId
       }
-      setEffectiveAppId(targetAppId)
+      if (request !== refreshId.current) return
       const res = await studioFetch('/api/modules/workspace_support/list_support_requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'all', limit: 50, scope: 'app', subject_app_id: targetAppId }),
       })
       if (!res.ok) {
+        if (request === refreshId.current && (res.status === 401 || res.status === 403)) setReplies(new Map())
         throw new Error(`${res.status} ${res.statusText}`)
       }
       const body = await res.json()
+      if (request !== refreshId.current) return
+      setError(null)
+      setEffectiveAppId(targetAppId)
       const nextRuns = (body?.requests || []).map(supportRequestToRun)
       setSupportRequests(nextRuns)
-      setSelectedId((current) => (
-        current && nextRuns.some((run) => run.chat_id === current)
-          ? current
-          : nextRuns[0]?.chat_id || null
-      ))
+      setSelectedId(current => nextRuns.some(run => run.chat_id === current)
+        ? current
+        : nextRuns[0]?.chat_id || null)
     } catch (err) {
+      if (request !== refreshId.current) return
       setSupportRequests([])
       setError(err?.message || 'Support chats could not be loaded.')
     } finally {
-      if (!silent) setLoading(false)
+      if (request === refreshId.current) {
+        reading.current = false
+        setLoading(false)
+      }
     }
   }, [appId])
 
-  useEffect(() => { loadSupportRequests() }, [loadSupportRequests])
-
   useEffect(() => {
+    loadSupportRequests()
     const refresh = () => loadSupportRequests({ silent: true })
-    const intervalId = window.setInterval(refresh, 5000)
+    // A slow request must be able to finish before the next periodic poll.
+    const intervalId = window.setInterval(() => {
+      if (!reading.current) refresh()
+    }, 5000)
     const handleFocus = () => refresh()
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') refresh()
@@ -379,6 +415,7 @@ export default function AppSupportPage() {
     window.addEventListener('focus', handleFocus)
     document.addEventListener('visibilitychange', handleVisibility)
     return () => {
+      refreshId.current++
       window.clearInterval(intervalId)
       window.removeEventListener('focus', handleFocus)
       document.removeEventListener('visibilitychange', handleVisibility)
@@ -393,7 +430,21 @@ export default function AppSupportPage() {
     if (activeFilter === 'all') return true
     return supportStatusForRun(run).bucket === activeFilter
   })
-  const selectedRun = runs.find((r) => r.chat_id === selectedId) || null
+  const selectedRun = runs.find((r) => r.chat_id === selectedId) || runs[0] || null
+  // A late reply belongs to the ticket that started it, even when a poll
+  // reorders the inbox or the operator has moved to another conversation.
+  const replyKey = selectedRun && JSON.stringify([effectiveAppId, selectedRun.app_id, selectedRun.request_id])
+  function updateReply(changes, attempt) {
+    setReplies(previous => {
+      // An access reset may have discarded this pending reply and draft.
+      if (attempt && previous.get(replyKey)?.attempt !== attempt) return previous
+      const next = new Map(previous)
+      const reply = { ...previous.get(replyKey), ...changes }
+      if (reply.text || reply.sending) next.set(replyKey, reply)
+      else next.delete(replyKey)
+      return next
+    })
+  }
 
   const statusBuckets = allRuns.reduce((counts, run) => {
     const bucket = supportStatusForRun(run).bucket
@@ -436,9 +487,10 @@ export default function AppSupportPage() {
                 <button
                   key={filter.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setActiveFilter(filter.id)}
                   className={[
-                    'rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors',
+                    'min-h-11 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors',
                     active
                       ? 'border-primary/60 bg-primary/15 text-foreground'
                       : 'border-border/30 bg-card/50 text-muted-foreground hover:border-border/60 hover:text-foreground',
@@ -451,34 +503,41 @@ export default function AppSupportPage() {
           </div>
 
           {/* Two-pane inbox */}
-          <div className="flex flex-col md:flex-row gap-3" style={{ minHeight: '480px' }}>
+          <div className="flex flex-col lg:flex-row gap-3">
 
             {/* Left: session list */}
-            <div className="flex w-full md:w-64 max-h-64 md:max-h-none shrink-0 flex-col gap-1.5 overflow-y-auto xl:w-72">
+            <div className={(runs.length === 1 ? 'hidden lg:flex' : 'flex') + ' w-full max-h-48 shrink-0 flex-col gap-1.5 overflow-y-auto lg:max-h-[32rem] lg:w-64 xl:w-72'}>
               {runs.length > 0 ? runs.map((run) => (
                 <SessionListCard
                   key={run.chat_id}
                   run={run}
-                  active={run.chat_id === selectedId}
-                  onClick={() => setSelectedId(run.chat_id === selectedId ? null : run.chat_id)}
+                  active={run.chat_id === selectedRun?.chat_id}
+                  onClick={() => setSelectedId(run.chat_id)}
                 />
               )) : (
                 <div className="rounded-2xl border border-dashed border-border/30 bg-card/40 px-4 py-8 text-center text-sm text-muted-foreground/70">
-                  No support chats yet.
+                  {allRuns.length ? 'No conversations in this category.' : 'No support chats yet.'}
                 </div>
               )}
             </div>
 
             {/* Right: thread detail */}
-            <ThreadPanel
+            {selectedRun && <ThreadPanel
+              key={replyKey}
               run={selectedRun}
+              reply={replies.get(replyKey)}
+              onReplyChange={(changes, attempt) => {
+                if (changes.text) setSelectedId(selectedRun.chat_id)
+                updateReply(changes, attempt)
+              }}
               onMessageSent={loadSupportRequests}
               onStatusUpdated={loadSupportRequests}
               onDeleted={async () => {
+                updateReply({ text: '', sending: false })
                 setSelectedId(null)
                 await loadSupportRequests()
               }}
-            />
+            />}
           </div>
         </Panel>
 

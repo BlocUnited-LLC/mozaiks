@@ -10,27 +10,53 @@ const shell = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.dirname(shell);
 
 async function fixture(t, { strict = false, holdRegistry = false, holdDetails = false, view = 'detail', expectedBuildRegistryId = null, noRegistry = false, reviewPage = false } = {}) {
-  const state = { holdRegistry, holdDetails, noRegistry, failOverview: false, revision: 1 };
+  const state = { holdRegistry, holdDetails, noRegistry, failOverview: false, failAnalytics: false, revision: 1 };
+  const performancePage = view === 'performance';
+  const dataView = performancePage ? '<BrowserRouter><Performance/></BrowserRouter>'
+    : ['analytics', 'portfolio'].includes(view) ? '<Analytics appId={appId}/>' : '<Data appId={appId}/>';
   const requests = [];
   const pending = [];
   const bundle = await build({
     stdin: { contents: `
       import React, {useState} from 'react';
       import {createRoot} from 'react-dom/client';
+      import {useAppAnalytics, usePortfolioAnalytics} from ${JSON.stringify(path.join(root, 'factory_app/app/admin/pages/useStudioAnalytics.js'))};
       import {useAppStudioData} from ${JSON.stringify(path.join(root, 'factory_app/app/admin/pages/useAppStudioData.js'))};
       ${reviewPage ? `import {BrowserRouter, Routes, Route, useNavigate} from 'react-router-dom';
       import Review from ${JSON.stringify(path.join(root, 'factory_app/app/admin/pages/AppBuildReviewPage.jsx'))};` : ''}
+      ${performancePage ? `import {BrowserRouter} from 'react-router-dom';
+      import Performance from ${JSON.stringify(path.join(root, 'factory_app/app/admin/pages/WorkspacePerformancePage.jsx'))};` : ''}
       window.fixtureToken = 'fixture-token';
       window.mozaiksAuth = {getAccessToken: () => window.fixtureToken};
       window.calls = [];
       const nativeFetch = window.fetch.bind(window);
       window.fetch = async (url, options = {}) => {
-        const call = {url, aborted: false, settled: false};
+        const call = {url, cache: options.cache, aborted: false, settled: false};
         window.calls.push(call);
         options.signal?.addEventListener('abort', () => { call.aborted = true; });
         try { return await nativeFetch(url, options); }
         finally { call.settled = true; }
       };
+      window.fixtureUser = { id: 'first' };
+      window.analyticsFrames = [];
+      function Analytics({appId}) {
+        const [period, setPeriod] = useState('30d');
+        const [owner, setOwner] = useState('first');
+        const {data, loading, error, dataMode, refresh} = ${view === 'portfolio' ? 'usePortfolioAnalytics(period)' : 'useAppAnalytics(appId, period)'};
+        const snapshot = {appId, period, owner, loading, error, dataMode, data};
+        React.useLayoutEffect(() => { window.analyticsFrames.push(snapshot); });
+        return <>
+          <button onClick={refresh}>Refresh</button>
+          <button onClick={() => setPeriod('7d')}>Last week</button>
+          <button onClick={() => setPeriod('30d')}>Last month</button>
+          <button onClick={() => {
+            window.fixtureToken = 'next-fixture-token';
+            window.fixtureUser = {id: 'next'};
+            setOwner('next');
+          }}>Switch account</button>
+          <output data-testid="state">{JSON.stringify(snapshot)}</output>
+        </>;
+      }
       function Data({appId}) {
         const {data, loading, error, refresh} = useAppStudioData(appId, ${JSON.stringify(expectedBuildRegistryId)}, {view: ${JSON.stringify(view)}});
         return <>
@@ -44,8 +70,13 @@ async function fixture(t, { strict = false, holdRegistry = false, holdDetails = 
         const [mounted, setMounted] = useState(true);
         return <>
           <button onClick={() => { setAppId('app-b'); ${reviewPage ? "navigate('/apps/app-b/activity');" : ''} }}>Open B</button>
+          ${performancePage ? `<button onClick={() => {
+            window.fixtureUser = {id: 'next'};
+            window.fixtureToken = 'next-fixture-token';
+            setAppId('app-b');
+          }}>Switch account</button>` : ''}
           <button onClick={() => setMounted(false)}>Leave</button>
-          {mounted ? ${reviewPage ? '<Routes><Route path="/apps/:appId/activity" element={<Review/>}/></Routes>' : '<Data appId={appId}/>'} : <p>Left</p>}
+          {mounted ? ${reviewPage ? '<Routes><Route path="/apps/:appId/activity" element={<Review/>}/></Routes>' : dataView} : <p>Left</p>}
         </>;
       }
       createRoot(document.getElementById('root')).render(${strict ? '<React.StrictMode>' : ''}${reviewPage ? '<BrowserRouter>' : ''}<App/>${reviewPage ? '</BrowserRouter>' : ''}${strict ? '</React.StrictMode>' : ''});
@@ -56,17 +87,28 @@ async function fixture(t, { strict = false, holdRegistry = false, holdDetails = 
     define: { 'process.env.NODE_ENV': '"development"', 'import.meta.env': '{}' },
     plugins: [{name: 'review-page-boundaries', setup(builder) {
       const stubs = {
+        '@mozaiks/chat-ui/context/ChatUIContext': 'export const useChatUI=()=>({user:window.fixtureUser});',
+        '@mozaiks/chat-ui/providers/NavigationProvider': "import {createContext} from 'react'; export const NavigationContext=createContext(null);",
         '@mozaiks/chat-ui': 'export const UIToolRenderer=({event})=><output data-testid="workbench">{event.payload.target_app_id}:{event.payload.artifact_version_id}</output>;',
         '@mozaiks/chat-ui/hooks/useWorkflowStart.js': 'export const useWorkflowStart=()=>({startWorkflow:()=>{throw Error("No workflow runs in this fixture");},starting:false,error:null});',
+        '@mozaiks/chat-ui/ui': `export const UsageTrendPanel = () => null;
+          export const MetricSummaryStrip = ({items}) => items.map(item => <button key={item.id} onClick={item.onSelect}>{item.label}</button>);
+          export const InsightList = ({items}) => items.map(item => <button key={item.id} onClick={item.onSelect}>{item.headline}</button>);
+          export const ResourceList = ({items}) => <output>{items[0].name}</output>;`,
+        './MetricDetailPanel.jsx': `export default function Detail({open, appName, overrideDetail}) {
+          return open && <div role="dialog">{appName} {overrideDetail?.value?.value}</div>;
+        }`,
         '@mozaiks/chat-ui/workspace': 'export const WorkspaceLayout=({children})=><main>{children}</main>;',
         '../../ui/components/StudioShared.jsx': `export const ActionButton=({children,...props})=><button {...props}>{children}</button>;
+          export const SegmentedControl=({options,onChange})=>options.map(item=><button key={item.value} onClick={()=>onChange(item.value)}>{item.value}</button>);
+          export const StudioSlideOver=()=>null;
           export const StudioErrorState=({title,message})=><p role="alert">{title}: {message}</p>;
           export const StudioInlineEmptyState=({title})=><p>{title}</p>;
           export const StudioLoadingState=({label})=><p>{label}</p>;
           export const Panel=({children})=><section>{children}</section>; export const StatusPill=({children})=><span>{children}</span>;`,
         './CarryForwardReportSummary.jsx': 'export default function Report(){return null;}',
         './GenesisImportReview.jsx': 'export default function Genesis(){throw Error("Unexpected Genesis entry");}',
-        './AppStudioChrome.jsx': 'export const formatDateTimeLabel=value=>value; export default function Hero({title,appId}){return <h1 data-app={appId}>{title}</h1>;}',
+        './AppStudioChrome.jsx': 'export const WorkspaceStudioHero=({children})=><header>{children}</header>; export const formatDateTimeLabel=value=>value; export default function Hero({title,appId}){return <h1 data-app={appId}>{title}</h1>;}',
       };
       builder.onResolve({filter:/.*/}, args => Object.hasOwn(stubs,args.path) ? {path:args.path,namespace:'fixture'} : undefined);
       builder.onLoad({filter:/.*/,namespace:'fixture'}, args => ({contents:stubs[args.path],loader:'jsx',resolveDir:shell}));
@@ -81,17 +123,27 @@ async function fixture(t, { strict = false, holdRegistry = false, holdDetails = 
       return;
     }
     const app = url.searchParams.get('app_id') || url.searchParams.get('build_registry_id')?.replace('registry-', 'app-')
-      || (url.pathname.includes('/app-b/') ? 'app-b' : 'app-a');
+      || (url.pathname.split('/').includes('app-b') ? 'app-b' : 'app-a');
     const request = { path: url.pathname, app, auth: req.headers.authorization, aborted: false };
     requests.push(request);
     res.on('close', () => { if (!res.writableFinished) request.aborted = true; });
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Cache-Control', 'no-store');
+    if (url.pathname.startsWith('/api/studio/analytics/') && state.failAnalytics) res.statusCode = 503;
     if (url.pathname === '/api/studio/overview' && state.failOverview) res.statusCode = 503;
     const reply = () => {
       if (res.destroyed) return;
       if (url.pathname === '/api/studio/apps') {
         res.end(JSON.stringify({ apps: ['a', 'b'].map(id => ({ app_id: `app-${id}`, build_registry_id: state.noRegistry ? null : `registry-${id}` })) }));
+      } else if (performancePage && url.pathname === '/api/studio/analytics/portfolio') {
+        const name = 'Project ' + state.revision;
+        res.end(JSON.stringify({
+          apps: [{app_id: app, name}], portfolio: {mrr: {available:true, value:100 * state.revision}},
+          insights: [{app_id: app, app_name: name, headline: 'Inspect ' + name}],
+        }));
+      } else if (url.pathname.startsWith('/api/studio/analytics/')) {
+        res.end(JSON.stringify({ app, period: url.searchParams.get('period'), revision: state.revision,
+          metrics: {mrr: {value: 0}, active_users: {value: null}} }));
       } else if (url.pathname === '/api/studio/overview') {
         res.end(JSON.stringify({ app: { app_id: app, lifecycle_state: 'review', current_build_run: {artifact_version_id: `${app}-v${state.revision}`} }, revision: state.revision }));
       } else if (url.pathname === '/api/admin/stats') {
@@ -335,3 +387,110 @@ test('Usage cancels old-app reads and keeps the next app bound to its own regist
     ['/api/admin/runs','/api/admin/stats','/api/admin/usage','/api/studio/overview']);
   assert.equal(JSON.parse(await page.getByTestId('state').textContent()).runs.runs[0].app_id,'app-b');
 });
+
+test('switching apps hides the previous metrics before the next paint', async t => {
+  const {page} = await fixture(t, {view: 'analytics'});
+  await page.waitForFunction(() => window.analyticsFrames.at(-1)?.data?.app === 'app-a');
+  await page.getByRole('button', {name: 'Open B'}).click();
+  await page.waitForFunction(() => window.analyticsFrames.at(-1)?.data?.app === 'app-b');
+  assert.ok(await page.evaluate(() => window.analyticsFrames.every(({appId, data}) => !data || data.app === appId)));
+  const {data, dataMode} = JSON.parse(await page.getByTestId('state').textContent());
+  assert.equal(dataMode, 'live');
+  assert.equal(data.metrics.mrr.value, 0);
+  assert.equal(data.metrics.active_users.value, null);
+});
+
+test('switching apps cancels a delayed analytics refresh and keeps the dashboard reference', async t => {
+  const {page, state, pending, requests} = await fixture(t, {view: 'analytics'});
+  await page.waitForFunction(() => window.analyticsFrames.at(-1)?.data?.app === 'app-a');
+  state.holdDetails = true;
+  await page.getByRole('button', {name: 'Refresh'}).click();
+  await page.waitForFunction(() => window.calls[1]?.settled);
+  assert.equal(pending.length, 1);
+  const refreshing = JSON.parse(await page.getByTestId('state').textContent());
+  assert.equal(refreshing.data, null);
+  assert.equal(refreshing.loading, true);
+  await page.getByRole('button', {name: 'Open B'}).click();
+  await page.waitForFunction(() => window.analyticsFrames.at(-1)?.data?.app === 'app-b');
+  pending.forEach(reply => reply());
+  assert.equal(await page.evaluate(() => window.calls[1].aborted), true);
+  assert.ok(await page.evaluate(() => window.analyticsFrames.every(({appId, data}) => !data || data.app === appId)));
+  assert.equal(requests.at(-1).path, '/api/studio/analytics/apps/app-b');
+  assert.equal(await page.evaluate(() => new URL(window.calls.at(-1).url, location.href).searchParams.get('reference')), 'dashboard');
+});
+
+test('the same portfolio reloads without old readings when the signed-in account changes', async t => {
+  const {page, state, requests} = await fixture(t, {view: 'portfolio'});
+  await page.waitForFunction(() => window.analyticsFrames.at(-1)?.data?.revision === 1);
+  state.revision = 2;
+  await page.getByRole('button', {name: 'Switch account'}).click();
+  await page.waitForFunction(() => window.analyticsFrames.at(-1)?.data?.revision === 2);
+  const next = await page.evaluate(() => window.analyticsFrames.filter(frame => frame.owner === 'next'));
+  assert.ok(next[0].loading);
+  assert.ok(next.every(({data}) => !data || data.revision === 2));
+  assert.equal(requests.at(-1).path, '/api/studio/analytics/portfolio');
+  assert.equal(requests.at(-1).auth, 'Bearer next-fixture-token');
+  assert.equal(await page.evaluate(() => window.calls.at(-1).cache), 'no-store');
+});
+
+test('Performance closes the prior portfolio and app details on account and period changes', async t => {
+  const {page, state} = await fixture(t, {view: 'performance'});
+  const detail = page.getByRole('dialog');
+  await page.getByRole('button', {name: 'mrr', exact: true}).click();
+  assert.equal(await detail.textContent(), 'Portfolio 100');
+  state.revision = 2;
+  await page.getByRole('button', {name: 'Switch account'}).click();
+  await page.getByText('Project 2', {exact: true}).waitFor();
+  assert.equal(await detail.count(), 0);
+  await page.getByRole('button', {name: 'Inspect Project 2'}).click();
+  assert.match(await detail.textContent(), /Project 2/);
+  state.revision = 3;
+  await page.getByRole('button', {name: '7d', exact: true}).click();
+  await page.getByText('Project 3', {exact: true}).waitFor();
+  assert.equal(await detail.count(), 0);
+});
+
+test('returning to the same period starts a fresh read even before the intermediate period completes', async t => {
+  const {page, state, pending} = await fixture(t, {view: 'analytics'});
+  await page.waitForFunction(() => window.analyticsFrames.at(-1)?.data?.revision === 1);
+  state.holdDetails = true;
+  await page.getByRole('button', {name: 'Last week'}).click();
+  await page.waitForFunction(() => window.calls[1]?.settled);
+  state.revision = 2;
+  await page.getByRole('button', {name: 'Last month'}).click();
+  await page.waitForFunction(() => window.calls[2]?.settled);
+  assert.equal(pending.length, 2);
+  assert.equal(await page.evaluate(() => window.calls[1].aborted), true);
+  assert.equal(await page.evaluate(() => window.analyticsFrames.at(-1).data), null);
+  pending[1]();
+  await page.waitForFunction(() => window.analyticsFrames.at(-1)?.data?.revision === 2);
+  pending[0]();
+  assert.equal(await page.evaluate(() => window.analyticsFrames.at(-1).data.period), '30d');
+});
+
+for (const view of ['analytics', 'portfolio']) {
+  test(view + ' clears previous periods and failed refreshes, then retries with fresh credentials', async t => {
+    const {page, state, requests} = await fixture(t, {view});
+    await page.waitForFunction(() => window.analyticsFrames.at(-1)?.data?.period === '30d');
+    await page.getByRole('button', {name: 'Last week'}).click();
+    await page.waitForFunction(() => window.analyticsFrames.at(-1)?.data?.period === '7d');
+    assert.ok(await page.evaluate(() => window.analyticsFrames.every(({period, data}) => !data || period === data.period)));
+    state.failAnalytics = true;
+    await page.getByRole('button', {name: 'Refresh'}).click();
+    await page.waitForFunction(() => Boolean(window.analyticsFrames.at(-1)?.error));
+    const failed = JSON.parse(await page.getByTestId('state').textContent());
+    assert.equal(failed.loading, false);
+    assert.equal(failed.data, null);
+    assert.equal(failed.error, view === 'portfolio' ? 'Portfolio analytics unavailable.' : 'App analytics unavailable.');
+    state.failAnalytics = false;
+    state.revision = 2;
+    await page.evaluate(() => {window.fixtureToken = 'new-token';});
+    await page.getByRole('button', {name: 'Refresh'}).click();
+    await page.waitForFunction(() => window.analyticsFrames.at(-1)?.data?.revision === 2);
+    const retried = JSON.parse(await page.getByTestId('state').textContent());
+    assert.equal(retried.error, null);
+    assert.equal(retried.data.period, '7d');
+    assert.equal(requests.at(-1).auth, 'Bearer new-token');
+    assert.equal(requests.length, 4);
+  });
+}

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { InlineEmptyState, ResourceList } from '@mozaiks/chat-ui/ui'
 import { ActionButton, LinkButton, Panel, StudioErrorState, StudioLoadingState } from '../../ui/components/StudioShared.jsx'
 import { requestConnectors } from './appIntegrationsApi.js'
-import { connectorVerdict } from './connectorStatusModel.js'
+import { appAttentionCount } from './appIntegrationCatalog.js'
 import { usePortfolioAnalytics } from './useStudioAnalytics.js'
 import { DEFAULT_ANALYTICS_PERIOD } from './analyticsModel.js'
 
@@ -36,8 +36,10 @@ export default function PortfolioIntegrations() {
     const connectors = result.data?.connectors
     const declarations = result.data?.declarations
     if (!Array.isArray(connectors) || !Array.isArray(declarations)) return 'Unavailable'
-    const attention = connectors.filter(item => connectorVerdict(item).tone !== 'success').length
-    return connectors.length + ' connections · ' + declarations.length + ' build requirements' + (attention ? ' · ' + attention + ' need attention' : '')
+    const attention = appAttentionCount(result.data)
+    const count = (n, label) => n + ' ' + label + (n === 1 ? '' : 's')
+    return count(connectors.length, 'connection') + ' · ' + count(declarations.length, 'build requirement')
+      + (attention ? ' · ' + attention + (attention === 1 ? ' needs attention' : ' need attention') : '')
   }
   const link = app => app.dashboard_app_id ? <LinkButton to={'/apps/' + encodeURIComponent(app.dashboard_app_id) + '/integrations'} size="sm" variant="ghost">{app.name || app.app_id}</LinkButton> : <span>{app.name || app.app_id}</span>
   return <Panel title="Integrations by app" subtitle="Connections and requirements for the apps you manage.">

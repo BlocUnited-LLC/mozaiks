@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from factory_app.app.modules.workspace_support.backend.handler import WorkspaceSupportModule
 from factory_app.app.modules.workspace_support.backend.service import WorkspaceSupportService
 from mozaiksai.core.runtime.app.module_loader import ModuleLoader
 from mozaiksai.core.runtime.composition.module_event_router import ModuleEventRouter
@@ -329,6 +330,57 @@ async def test_user_reply_rejects_unowned_ticket_before_creating_thread():
         )
 
     assert persistence.collections[("messages", "threads")].rows == []
+
+
+@pytest.mark.asyncio
+async def test_role_free_support_payload_reaches_requester_only_from_an_authorized_operator():
+    persistence = _FakePersistence()
+    events = []
+    support = WorkspaceSupportModule()
+
+    def actor(user_id, permissions):
+        scope = SimpleNamespace(
+            collection=persistence.collection,
+            principal=SimpleNamespace(user_id=user_id, workspace_id="ws", tenant_id=None, source="authenticated"),
+        )
+        return SimpleNamespace(
+            app_id="app_1", user_id=user_id, permissions=permissions, persistence=scope,
+            dispatch_authority=SimpleNamespace(kind="authenticated_user", permission_mode="enforce", actor_id=user_id),
+            emit=lambda kind, body: events.append((kind, body)),
+        )
+
+    requester = actor("requester", [])
+    manager = actor("support", ["workspace_support.manage"])
+    ticket = await support.create_support_request(requester, subject_app_id="customer-app", message="Help")
+    payload = {"request_id": ticket["request_id"], "message": "We can help"}
+    stored = persistence.collections[("messages", "messages")].rows
+    persistence.collections[("workspace_support", "requests")].rows[0]["owner_workspace_id"] = "ws"
+    mismatch = actor("wrong-identity", ["workspace_support.manage"])
+    mismatch.dispatch_authority.actor_id = "other-actor"
+    foreign = actor("another-manager", ["workspace_support.manage"])
+    foreign.persistence.principal.workspace_id = "another-workspace"
+    for user in [actor("viewer", ["workspace_support.read"]), actor("outsider", []),
+                 actor("unbound", None), mismatch, foreign]:
+        with pytest.raises(PermissionError):
+            await support.add_support_message(user, **payload)
+    with pytest.raises(PermissionError):
+        await support.add_support_message(manager, **payload, sender_role="user")
+    assert len(stored) == 1
+    result = await support.add_support_message(manager, **payload)
+    assert result["success"], result
+    assert [(msg["sender_role"], msg["body"]) for msg in stored] == [
+        ("user", "Help"), ("operator", "We can help"),
+    ]
+    assert [data["recipient_ids"] for kind, data in events if kind == "domain.messages.message_sent"][-1] == [
+        "requester",
+    ]
+    listed = await support.list_support_requests(requester)
+    assert listed["requests"][0]["last_message_by_role"] == "operator"
+    assert listed["requests"][0]["messages"][-1]["role"] == "operator"
+    # A manager replying from their own Profile still speaks as the requester.
+    requester.permissions = ["workspace_support.manage"]
+    await support.add_support_message(requester, request_id=ticket["request_id"], message="Thank you")
+    assert stored[-1]["sender_role"] == "user"
 
 
 @pytest.mark.asyncio

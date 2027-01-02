@@ -46,6 +46,10 @@ function isScalar(value) {
   return value === null || ['string', 'number', 'boolean'].includes(typeof value)
 }
 
+function visibleFields(value) {
+  return Object.entries(value).filter(([key, item]) => !isHiddenKey(key) && !isEmptyValue(item))
+}
+
 function ValueBlock({ value, depth }) {
   if (isScalar(value)) {
     return <p className="text-sm leading-6 text-muted-foreground"><Scalar value={value} /></p>
@@ -76,8 +80,7 @@ function ValueBlock({ value, depth }) {
   }
   return (
     <div className="space-y-4">
-      {Object.entries(value)
-        .filter(([key, item]) => !isHiddenKey(key) && !isEmptyValue(item))
+      {visibleFields(value)
         .map(([key, item]) => <Section key={key} title={humanizeKey(key)} value={item} depth={depth + 1} />)}
     </div>
   )
@@ -92,14 +95,67 @@ function Section({ title, value, depth }) {
   )
 }
 
+const IDEA_GROUPS = [
+  ['What to build', ['value_proposition', 'core_jobs', 'approved_scope', 'deferred_scope', 'constraints', 'target_users']],
+  ['Evidence and testing', ['comparison', 'opportunity_review', 'market_evidence', 'validation_plan', 'unique_differentiators']],
+  ['Design and implementation', ['brand_intent', 'app_ui_requirements', 'api_endpoints', 'capability_pack_hints', 'surface_candidate_hints', 'agentic_capabilities']],
+]
+
+function Disclosure({ title, children }) {
+  return (
+    <details className="min-w-0 border-t border-border">
+      <summary className="cursor-pointer rounded-sm py-3 text-sm font-semibold leading-5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+        {title}
+      </summary>
+      <div className="space-y-3 pb-3">{children}</div>
+    </details>
+  )
+}
+
+function IdeaSummary({ content }) {
+  const remaining = new Map(visibleFields(content))
+  function take(key) {
+    const value = remaining.get(key)
+    remaining.delete(key)
+    return value
+  }
+  const name = take('app_name')
+  const overview = take('concept_overview') ?? take('value_proposition')
+  const audience = take('target_user')
+  const groups = IDEA_GROUPS.map(([title, keys]) => [
+    title, keys.filter(key => remaining.has(key)).map(key => [key, take(key)]),
+  ])
+  groups.push(['Document details', [...remaining]])
+  return (
+    <div className="space-y-4">
+      {name != null && <Heading depth={1}><Scalar value={name} /></Heading>}
+      {overview != null && <ValueBlock value={overview} depth={1} />}
+      {audience != null && <Section title="Who it’s for" value={audience} depth={2} />}
+      <div>
+        {groups.map(([title, entries]) => entries.length > 0 && (
+          <Disclosure key={title} title={title}>
+            {entries.map(([key, value]) => {
+              const label = humanizeKey(key)
+              const nested = Array.isArray(value) ? value.some(item => !isScalar(item)) : !isScalar(value)
+              return nested
+                ? <Disclosure key={key} title={label}><ValueBlock value={value} depth={2} /></Disclosure>
+                : <Section key={key} title={label} value={value} depth={2} />
+            })}
+          </Disclosure>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 /** A saved JSON document shown as headings, paragraphs and lists. */
-export default function ReadableDocument({ content }) {
+export default function ReadableDocument({ family, content }) {
   const [raw, setRaw] = useState(false)
   if (isEmptyValue(content)) {
     return <p className="text-sm text-muted-foreground">This version has no readable content saved.</p>
   }
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
       <div className="flex justify-end">
         <ActionButton variant="ghost" size="sm" onClick={() => setRaw((value) => !value)}>
           {raw ? 'Show readable' : 'Show raw'}
@@ -109,6 +165,8 @@ export default function ReadableDocument({ content }) {
         <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted/40 p-3 text-xs text-foreground">
           {JSON.stringify(content, null, 2)}
         </pre>
+      ) : family === 'concept' && !Array.isArray(content) && typeof content === 'object' ? (
+        <IdeaSummary content={content} />
       ) : (
         <ValueBlock value={content} depth={0} />
       )}

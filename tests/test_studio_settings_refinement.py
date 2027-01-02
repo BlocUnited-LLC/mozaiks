@@ -179,6 +179,68 @@ async def test_both_subscription_routes_keep_exact_baseline_at_allocation(settin
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("intent", "words", "workflow", "sequence"), [
+    ("visual_redesign", "Use sage green with warm white backgrounds", "ThemeCapture", "app_theme_revision"),
+    ("new_logo", "Design a logo for my app. A leaf inside a green circle", "BrandAssetGeneratorWorkflow", "logo_revision"),
+])
+async def test_branding_settings_keep_saved_theme_and_exact_baseline_at_allocation(
+    settings_trigger, monkeypatch, intent, words, workflow, sequence,
+):
+    from fastapi import HTTPException
+
+    from mozaiksai.hosts import studio
+    from tests.test_refinement_router import (
+        _factory_resolver,
+        _FakeChangeClassifier,
+        _no_saved_build_record,
+    )
+
+    build, harness = settings_trigger
+    theme = {"theme": {"primary": "#2463eb"}}
+    archive = Path(build.bundle.commit_metadata.metadata["artifact_path"])
+    with zipfile.ZipFile(archive, "a") as output:
+        output.writestr("bundle/brand/theme_config.json", json.dumps(theme))
+    build.bundle.files_manifest[0].sha256 = hashlib.sha256(archive.read_bytes()).hexdigest()
+    response = build.portal.client.get("/api/studio/apps/hosted-notes/branding")
+    assert response.status_code == 200, response.text
+    descriptor = response.json()["settings_refinement"]
+    selection = descriptor["selection"]
+    body = {
+        "trigger_source": "refinement", "app_id": descriptor["app_id"],
+        "build_registry_id": selection["build_registry_id"], "settings_selection": selection,
+        "trigger_payload": {"coding_request": {}, "refinement_request": {
+            "artifact_kind": descriptor["artifact_kind"], "artifact_key": descriptor["artifact_key"],
+            "artifact_version_id": selection["artifact_version_id"],
+            "raw_user_request": words, "source_surface": "branding_settings",
+        }},
+    }
+    _no_saved_build_record(monkeypatch)
+    harness.route_refinement_request.side_effect = _factory_resolver(_FakeChangeClassifier(
+        change_class="design", branding_intent=intent, rationale=words,
+    )).route
+    harness.build_harness_decision = lambda _: SimpleNamespace(
+        requires_confirmation=False, decision_type="workflow_reentry", model_dump=lambda **_: {},
+    )
+    prepare = AsyncMock(side_effect=ValueError("Registered build changed before refinement could start"))
+    launch = AsyncMock()
+    monkeypatch.setattr(studio, "prepare_routed_workflow_launch", prepare)
+    monkeypatch.setattr(studio, "launch_prepared_workflow", launch)
+    with pytest.raises(HTTPException) as failure:
+        await studio.trigger_workflow(studio.WorkflowTriggerRequest.model_validate(body), build.principal)
+    assert failure.value.status_code == 409
+    prepare.assert_awaited_once()
+    seen = prepare.await_args.kwargs
+    assert seen["expected_baseline"].model_dump() == {"build_id": "build-one", "artifact_version_id": "version-one"}
+    assert seen["journey_id"] == sequence
+    assert seen["extra_trigger_meta"]["settings_selection"] == selection
+    contribution = seen["routing_contribution"]
+    assert contribution.require_exact_route and contribution.workflow_id == workflow
+    assert contribution.context_seed["parent_theme_config"] == theme
+    assert contribution.context_seed["refinement_request"] == words
+    launch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_forged_unvalidated_baseline_has_no_settings_action(settings_trigger):
     from fastapi import HTTPException
 

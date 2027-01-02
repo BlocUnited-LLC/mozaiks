@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -45,11 +46,24 @@ def progress_transport(monkeypatch):
     {"stages": [{"id": "reading", "label": "Read\nsecret"}]},
     {"stages": [{"id": "reading", "label": "Read", "unit": ""}]},
     {"stages": [{"id": "reading", "label": "Read", "percent": 50}]},
+    {"stages": [{"id": "reading", "label": "Read", "unit": "tasks", "task_graph": "yes"}]},
+    {"stages": [{"id": "reading", "label": "Read", "task_graph": True}]},
+    {"stages": [{"id": "reading", "label": "Read", "unit": "files", "task_graph": True}]},
     {"stages": [{"id": "reading", "label": "Read"}], "enabled": True},
 ])
 def test_ui_config_rejects_invalid_progress(progress):
     with pytest.raises(ValueError, match="ui_config.yaml"):
         parse_ui_config({"visual_agents": [], "progress": progress})
+
+
+def test_appgenerator_opts_its_recoverable_build_stage_into_task_progress():
+    root = Path(__file__).resolve().parents[1] / "factory_app/workflows"
+    batch = task_batches.load_task_batches_config("AppGenerator", workflows_root=root).batches[0]
+    config = parse_ui_config(yaml.safe_load((root / "AppGenerator/ui_config.yaml").read_text(encoding="utf-8")))
+    assert batch.id == "app_build_tasks" and batch.recovery and batch.progress_stage == "building_app"
+    assert [(stage["id"], stage["unit"]) for stage in config["progress"]["stages"] if stage.get("task_graph")] == [
+        ("building_app", "tasks"),
+    ]
 
 
 def test_ui_config_progress_is_optional_and_preserves_declared_public_labels():

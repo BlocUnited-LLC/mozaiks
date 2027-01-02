@@ -25,7 +25,7 @@ const noWorkflow = {
     builder.onResolve({ filter: /^@mozaiks\/chat-ui\/(hooks\/useWorkflowStart\.js|context\/ChatUIContext)$/ },
       args => ({ path: args.path, namespace: 'no-workflow' }))
     builder.onLoad({ filter: /.*/, namespace: 'no-workflow' }, () => ({ contents:
-      'export const useChatUI=()=>({user:{id:"owner"}}); export const useWorkflowStart=()=>({startWorkflow(){throw Error("Unexpected workflow")}})' }))
+      'const user={id:"owner"}; export const useChatUI=()=>({user}); export const useWorkflowStart=()=>({startWorkflow(){throw Error("Unexpected workflow")}})' }))
   },
 }
 const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAN0lEQVR4nO3QQREAMAgDQYokNKGpdstUBZ+Ngcvsqb4vFpebcQcIECBAgAABAgQIECBAgACBLzAE8wJrmpI3GgAAAABJRU5ErkJggg==';
@@ -359,12 +359,15 @@ function privateBundle(workflow = noWorkflow) {
     nodePaths: [path.join(shell, 'node_modules')],
     alias: { ...reactAlias, '@mozaiks/chat-ui/ui': path.resolve(shell, '../chat-ui/src/ui/index.js') },
     plugins: [workflow, { name: 'session-boundary', setup(builder) {
-      builder.onResolve({ filter: /^@mozaiks\/chat-ui(\/workspace)?$/ }, () => ({ path: 'chat', namespace: 'fixture' }))
+      builder.onResolve({ filter: /^@mozaiks\/chat-ui(\/workspace|\/providers\/NavigationProvider)?$/ }, () => ({ path: 'chat', namespace: 'fixture' }))
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
         resolveDir: shell, loader: 'jsx', contents: [
           'export const WorkspaceLayout = ({children}) => children',
           'const setPageHasAssistant = active => { window.assistant = active }',
-          'export const useChatUI = () => ({ user: {id: "owner"}, setPageHasAssistant })',
+          "import { createContext } from 'react'",
+          'export const NavigationContext = createContext(null)',
+          'const user = {id: "owner"}',
+          'export const useChatUI = () => ({ user, setPageHasAssistant })',
           'export const WorkflowChat = props => {',
           '  window.started = props.onSessionChange; window.latest = props.onLatestMessage',
           '  return <><output>{JSON.stringify(props)}</output><input aria-label="Next question" /></>',
@@ -423,7 +426,7 @@ test('private Overview keeps chat scoped across Project, history, and project ch
   const bundle = await privateBundle()
   const browser = await chromium.launch()
   t.after(() => browser.close())
-  for (const width of [390, 1280]) {
+  for (const width of [390, 820, 1280]) {
     await t.test(width + 'px', t => checkPrivateOverview(t, browser, bundle, width))
   }
 })
