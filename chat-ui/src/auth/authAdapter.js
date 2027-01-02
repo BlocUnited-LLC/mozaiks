@@ -146,6 +146,11 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
   let callbackInProgress;
   let authorizationPending = false;
   let sessionRevision = 0;
+  // Only notifications linked by a successful renewal share a UI lifetime.
+  // Keep no credentials or serialized user identifiers in this association.
+  let renewalUsers = new WeakSet();
+  let profileVerified = false;
+  const renewalObservers = new Set();
   let expirationTimer;
   let refreshPromise;
 
@@ -170,38 +175,53 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
     return null;
   }
 
-  async function hydrateAppUser(user, accessToken) {
-    user = { ...user, admin_entry: null, app_id: null, tenant_id: null, workspace_id: null, scopes: [] };
-    if (apiBaseUrl === undefined) return user;
+  function withoutAppScope(user) {
+    return { ...user, admin_entry: null, app_id: null, tenant_id: null, workspace_id: null, scopes: [] };
+  }
+
+  async function hydrateAppUser(user, accessToken, renewalSignal) {
+    // Optional profile data suffices for login. Continuing a draft requires a
+    // positive, complete server projection for the *new* credential.
+    const unavailable = { user: withoutAppScope(user), verified: false };
+    if (apiBaseUrl === undefined) return unavailable;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
+    const abort = () => controller.abort();
+    const timeout = setTimeout(abort, 5000);
+    renewalSignal?.addEventListener('abort', abort, { once: true });
     try {
+      if (renewalSignal?.aborted) return unavailable;
       const response = await fetch(`${apiBaseUrl.replace(/\/$/, '')}/api/me`, {
         headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` },
         signal: controller.signal,
       });
-      if (!response.ok) return user;
+      if (!response.ok) return unavailable;
       const profile = await response.json();
-      if (profile.user_id !== user.id || !Array.isArray(profile.roles)) return user;
+      if (profile.user_id !== user.id || !Array.isArray(profile.roles)) return unavailable;
       const entry = profile.admin_entry;
       const parts = typeof entry === 'string' ? entry.replace(/\/$/, '').split('/') : [];
       const validEntry = /^\/admin(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(entry || '')
         && parts.every(part => part !== '.' && part !== '..');
-      return {
+      const verified = typeof profile.app_id === 'string' && !!profile.app_id.trim()
+        && [profile.workspace_id, profile.tenant_id].every(id => id === null || (typeof id === 'string' && id.trim()))
+        && (entry === null || validEntry) && Array.isArray(profile.scopes)
+        && [...profile.roles, ...profile.scopes].every(value => typeof value === 'string');
+      const projected = {
         ...user, roles: profile.roles.filter(role => typeof role === 'string'), admin_entry: validEntry ? entry : null,
         app_id: typeof profile.app_id === 'string' && profile.app_id ? profile.app_id : null,
         tenant_id: typeof profile.tenant_id === 'string' && profile.tenant_id ? profile.tenant_id : null,
         workspace_id: typeof profile.workspace_id === 'string' && profile.workspace_id ? profile.workspace_id : null,
         scopes: Array.isArray(profile.scopes) ? profile.scopes.filter(scope => typeof scope === 'string') : [],
       };
+      return { user: projected, verified };
     } catch {
-      return user;
+      return unavailable;
     } finally {
+      renewalSignal?.removeEventListener('abort', abort);
       clearTimeout(timeout);
     }
   }
 
-  function notify() {
+  function notify(renewedRevision) {
     clearTimeout(expirationTimer);
     const stored = storedSession();
     // An expired but renewable session is renewed before anyone is told it ended.
@@ -210,6 +230,11 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
       return;
     }
     const session = readSession();
+    // Never anchor a draft to cached claims after an unobserved refresh,
+    // even if a subsequent listener subscribes before the next renewal.
+    if (!session) profileVerified = false;
+    if (!profileVerified || renewedRevision !== sessionRevision) renewalUsers = new WeakSet();
+    if (session && profileVerified) renewalUsers.add(session.user);
     for (const callback of listeners) callback(session?.user || null);
     if (session && listeners.size) {
       const remaining = session.expiresAt - Date.now();
@@ -277,16 +302,17 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
     const data = await requestTokens(document, { grant_type: 'authorization_code', client_id: clientId, redirect_uri: redirectUri, code, code_verifier: transaction.verifier }, 'Token exchange');
     const { claims, expiresAt, refreshToken } = verifyTokenResponse(data, document, { nonce: transaction.nonce });
     const roles = claims.realm_access?.roles || claims.roles;
-    let user = {
+    const identity = {
       id: claims.sub, user_id: claims.sub,
       email: typeof claims.email === 'string' ? claims.email : null,
       name: claims.name || claims.preferred_username || claims.email || claims.sub,
       firstName: claims.given_name || null, lastName: claims.family_name || null,
       roles: Array.isArray(roles) ? roles.filter(role => typeof role === 'string') : [],
     };
-    user = await hydrateAppUser(user, data.access_token);
+    const { user, verified } = await hydrateAppUser(identity, data.access_token);
     if (sessionRevision !== revision) throw new Error('Sign-in was cancelled. Restart sign-in.');
     sessionRevision += 1;
+    profileVerified = verified;
     sessionStorage.setItem(sessionKey, JSON.stringify({
       accessToken: data.access_token, idToken: data.id_token, expiresAt, user, ...(refreshToken ? { refreshToken } : {}),
     }));
@@ -356,20 +382,28 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
           const deadline = new Promise((_, reject) => {
             timer = setTimeout(() => { controller.abort(); reject(new Error('Token refresh timed out')); }, budget);
           });
-          const { document, data } = await Promise.race([(async () => {
+          const { data, expiresAt, refreshToken, profile } = await Promise.race([(async () => {
             const document = await metadata();
             const form = { grant_type: 'refresh_token', client_id: clientId, refresh_token: stored.refreshToken };
-            return { document, data: await requestTokens(document, form, 'Token refresh', controller.signal) };
+            const data = await requestTokens(document, form, 'Token refresh', controller.signal);
+            const verified = verifyTokenResponse(data, document, { subject: stored.user.id });
+            // Only mounted consumers requesting continuity need a scope read.
+            // Finish it inside the renewal deadline, before exposing the token.
+            const profile = renewalObservers.size && sessionRevision === revision
+              ? await hydrateAppUser(stored.user, data.access_token, controller.signal) : undefined;
+            return { data, ...verified, profile };
           })(), deadline]);
-          const { expiresAt, refreshToken } = verifyTokenResponse(data, document, { subject: stored.user.id });
-          // Write onto the session as it is now: profile hydration may have
-          // updated roles or admin entry while the request was in flight.
+          // An ordinary renewal retains any concurrent profile hydration.
           const current = storedSession();
           if (sessionRevision !== revision || current?.refreshToken !== stored.refreshToken) return;
           sessionStorage.setItem(sessionKey, JSON.stringify({
-            ...current, accessToken: data.access_token, idToken: data.id_token ?? current.idToken, expiresAt,
+            ...current,
+            user: !profile ? current.user : profile.verified ? profile.user : withoutAppScope({ ...current.user, roles: [] }),
+            accessToken: data.access_token, idToken: data.id_token ?? current.idToken, expiresAt,
             refreshToken: refreshToken || current.refreshToken,
           }));
+          profileVerified = profile?.verified === true;
+          if (profileVerified) return revision;
         } catch {
           const current = storedSession();
           if (sessionRevision === revision && current?.refreshToken === stored.refreshToken) {
@@ -381,8 +415,8 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
         }
       })().finally(() => { refreshPromise = undefined; });
     }
-    await refreshPromise;
-    notify();
+    const renewedRevision = await refreshPromise;
+    notify(renewedRevision);
   }
 
   function handleCallback(callbackUrl) {
@@ -410,14 +444,23 @@ export function createAuthAdapter({ authConfig, appId = 'mozaiks', env = {}, aut
       const revision = sessionRevision;
       const session = readSession();
       if (!session) return null;
-      const user = await hydrateAppUser(session.user, session.accessToken);
-      // A renewal may replace the tokens meanwhile; keep them. Only a sign-in,
-      // sign-out or another subject invalidates this lookup.
+      const { user, verified } = await hydrateAppUser(session.user, session.accessToken);
+      // Never overwrite a renewed scope with the prior token's late profile.
       const current = readSession();
       if (sessionRevision !== revision || current?.user.id !== session.user.id) return null;
+      if (current.accessToken !== session.accessToken) return current.user;
       sessionStorage.setItem(sessionKey, JSON.stringify({ ...current, user }));
+      profileVerified = verified;
+      if (!verified) renewalUsers = new WeakSet();
       return user;
     },
+    // Presentation continuity only. Route checks still receive every new user.
+    observeSessionRenewals: () => {
+      const observer = {};
+      renewalObservers.add(observer);
+      return () => { renewalObservers.delete(observer); };
+    },
+    isSessionRenewal: (previous, next) => renewalUsers.has(previous) && renewalUsers.has(next),
     getAccessToken: () => readSession()?.accessToken || null,
     onAuthStateChange: callback => {
       listeners.add(callback);

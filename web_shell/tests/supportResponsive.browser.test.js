@@ -1,3 +1,4 @@
+import { installRenewal, renew } from './studioRenewalFixture.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -17,6 +18,8 @@ test('requester and app support inbox retain usable reply fields on mobile and d
   const bundle = await build({
     stdin: { contents: `
       import React from 'react';
+      import { flushSync } from 'react-dom';
+      import { renewableSession } from './tests/studioRenewalFixture.js';
       import {createRoot} from 'react-dom/client';
       import {BrowserRouter, Routes, Route} from 'react-router-dom';
       import UserSupportPanel from ${JSON.stringify(path.join(pages, 'UserSupportPanel.jsx'))};
@@ -25,7 +28,13 @@ test('requester and app support inbox retain usable reply fields on mobile and d
       window.requests=[{request_id:'ticket',subject:'Account issue',subject_app_id:'notes',
         subject_app_name:'Notes',status:'open',message_thread_id:'thread',
         messages:[{role:'user',content:'Please help'}]}];
-      window.owner='owner-1';
+      const login=window.testRenewal && await renewableSession((user,token)=>{
+        window.owner=user;
+        flushSync(()=>window.renderApp());
+        window.fixtureToken=token;
+      });
+      window.mozaiksAuth=login?.adapter;
+      window.owner=login?.initialUser || {id:'owner-1'};
       const appRoot=createRoot(document.getElementById('root'));
       window.renderApp=()=>appRoot.render(<BrowserRouter><Routes>
         <Route path="/me" element={<UserSupportPanel data={{requests:window.requests}}/>}/>
@@ -43,9 +52,10 @@ test('requester and app support inbox retain usable reply fields on mobile and d
       '@mozaiks/chat-ui/ui': path.join(root, 'chat-ui/src/ui/index.js'),
     },
     plugins: [{ name: 'support-boundaries', setup(builder) {
-      builder.onResolve({ filter: /studioApi\.js$|useStudioSessionKey\.js$|StudioShared\.jsx$|AppStudioChrome\.jsx$|^@mozaiks\/chat-ui\/workspace$/ }, args => ({ path: args.path, namespace: 'fixture' }));
+      builder.onResolve({ filter: /studioApi\.js$|ChatUIContext$|NavigationProvider$|StudioShared\.jsx$|AppStudioChrome\.jsx$|^@mozaiks\/chat-ui\/workspace$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ contents:
-        args.path.endsWith('useStudioSessionKey.js') ? 'export const useStudioSessionKey=()=>window.owner;' :
+        args.path.endsWith('ChatUIContext') ? 'export const useChatUI=()=>({user:window.owner,auth:window.mozaiksAuth});' :
+        args.path.endsWith('NavigationProvider') ? "import {createContext} from 'react';export const NavigationContext=createContext(null);" :
         args.path.endsWith('studioApi.js') ? `
           export async function studioModuleAction(module,action,params){
             window.actions.push({module,action,params});
@@ -97,6 +107,31 @@ test('requester and app support inbox retain usable reply fields on mobile and d
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
+  for (const width of [390, 820, 1280]) await t.test(width + 'px silent renewal keeps the draft and in-flight send', async t => {
+    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    t.after(() => page.close());
+    page.setDefaultTimeout(5000);
+    await installRenewal(page);
+    await page.goto('http://127.0.0.1:' + server.address().port + '/apps/notes/support');
+    const input = page.getByRole('textbox', { name: 'Reply to user', exact: true });
+    await input.fill('Continue typing');
+    await page.evaluate(() => { window.originalOwner = window.owner; });
+    await renew(page);
+    assert.equal(await page.evaluate(() => window.originalOwner !== window.owner), true);
+    await expect(input).toHaveValue('Continue typing');
+    await expect(input).toBeFocused();
+    await page.evaluate(() => { window.holdSend = true; });
+    await input.press('Enter');
+    await page.waitForFunction(() => Boolean(window.releaseSend));
+    await renew(page);
+    await expect(input).toBeDisabled();
+    await expect(input).toHaveValue('Continue typing');
+    await page.evaluate(() => window.releaseSend());
+    await page.getByRole('button', { name: 'Responded 1', exact: true }).click();
+    await expect(page.getByText('Continue typing', { exact: true })).toBeVisible();
+    await expect(input).toHaveValue('');
+    assert.equal(await page.evaluate(() => window.actions.filter(a => a.url?.endsWith('add_support_message')).length), 1);
+  });
   await t.test('ticket drafts survive delayed polls and sends, then reset on app or user change', async () => {
     const page = await browser.newPage({ viewport: { width: 820, height: 1000 } });
     page.setDefaultTimeout(5000);
@@ -142,12 +177,12 @@ test('requester and app support inbox retain usable reply fields on mobile and d
     await page.getByRole('button', {name:'Needs reply 1'}).click();
     await expect(second).toHaveValue('Ticket two');
     await page.evaluate(() => {
-      window.owner='owner-2';
+      window.owner={id:'owner-2'};
       window.renderApp();
     });
     await expect(second).toHaveValue('');
-    await second.fill('New user');
-    for (const status of [503, 403]) {
+    for (const status of [503, 401, 403]) {
+      await second.fill('New user');
       await page.evaluate(status => {
         window.failList = status;
         window.dispatchEvent(new Event('focus'));

@@ -795,9 +795,9 @@ const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise(r
 const refreshCalls = () => requests.filter(request => request.method === 'POST'
   && new URLSearchParams(request.body).get('grant_type') === 'refresh_token');
 
-async function signedInWithRefresh(t, { expiresIn = 120 } = {}) {
+async function signedInWithRefresh(t, { expiresIn = 120, adapter } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  const login = await begin();
+  const login = await begin(adapter);
   Object.assign(tokenResponse, { expires_in: expiresIn, refresh_token: 'refresh-one' });
   await login.adapter.handleCallback();
   const users = [];
@@ -832,6 +832,81 @@ test('a refresh token renews the session before expiry without signing the perso
   assert.equal((await adapter.getCurrentUser()).id, 'user-1');
 });
 
+test('renewal continuity is private to issued users and ends on same-account login and logout', async t => {
+  const profile = { user_id: 'user-1', roles: ['user'], admin_entry: null, app_id: 'notes',
+    workspace_id: 'one', tenant_id: null, scopes: ['read'] };
+  const pass = globalThis.fetch;
+  globalThis.fetch = (url, options) => url === '/api/me' ? {ok:true,json:async()=>profile} : pass(url, options);
+  const adapter = createAuthAdapter({authConfig:config(),appId:'app-one',apiBaseUrl:''});
+  const stop = adapter.observeSessionRenewals();
+  const { users } = await signedInWithRefresh(t, {adapter});
+  const first = users.at(-1);
+  t.mock.timers.tick(61000);
+  await settle();
+  const renewed = users.at(-1);
+  assert.notEqual(first, renewed);
+  assert.equal(adapter.isSessionRenewal(first, renewed), true);
+  assert.equal(adapter.isSessionRenewal({ ...first }, renewed), false);
+  assert.equal(adapter.isSessionRenewal(first, { ...renewed }), false);
+  const other = createAuthAdapter({ authConfig: config(), appId: 'app-one' });
+  assert.equal(other.isSessionRenewal(first, renewed), false);
+  await begin(adapter);
+  Object.assign(tokenResponse, { expires_in: 120, refresh_token: 'fixture-next' });
+  await adapter.handleCallback();
+  const replacement = users.at(-1);
+  assert.deepEqual(replacement, first);
+  assert.equal(adapter.isSessionRenewal(renewed, replacement), false);
+  assert.equal(adapter.isSessionRenewal(first, renewed), false);
+  await adapter.logout();
+  assert.equal(users.at(-1), null);
+  assert.equal(adapter.isSessionRenewal(replacement, users.at(-1)), false);
+  stop();
+});
+
+test('only mounted observers recheck scope and an old profile cannot overwrite the renewed workspace', async t => {
+  const adapter = createAuthAdapter({authConfig:config(),appId:'app-one',apiBaseUrl:''});
+  const pass = globalThis.fetch;
+  let reads = 0, release;
+  globalThis.fetch = async (url, options) => {
+    if (url !== '/api/me') return pass(url, options);
+    reads++;
+    if (reads === 2) await new Promise(resolve => { release = resolve; });
+    const renewed = options.headers.Authorization === 'Bearer renewed-access-token';
+    return {ok:true,json:async()=>({user_id:'user-1',roles:['user'],app_id:'notes',
+      workspace_id:renewed?'two':'one',tenant_id:null,scopes:[],admin_entry:null})};
+  };
+  const { users } = await signedInWithRefresh(t, {adapter});
+  const stop = adapter.observeSessionRenewals();
+  const late = adapter.getCurrentUser();
+  t.mock.timers.tick(61000);
+  await settle();
+  assert.equal(users.at(-1).workspace_id,'two');
+  release();
+  assert.equal((await late).workspace_id,'two');
+  assert.equal(sessionOf().user.workspace_id,'two');
+  stop();
+  tokenResponse.access_token = 'off-page';
+  t.mock.timers.tick(61000);
+  await settle();
+  assert.equal(reads, 3);
+  assert.equal(adapter.isSessionRenewal(users.at(-2), users.at(-1)), false);
+  // The cached workspace is still two but the unobserved credential belongs
+  // to one. A later matching projection cannot make this prior user trusted.
+  const observeAgain = adapter.observeSessionRenewals();
+  const unsubscribe = adapter.onAuthStateChange(() => {});
+  const unverified = users.at(-1);
+  tokenResponse.access_token = 'renewed-access-token';
+  t.mock.timers.tick(61000);
+  await settle();
+  assert.deepEqual(unverified, users.at(-1));
+  assert.equal(adapter.isSessionRenewal(unverified, users.at(-1)), false);
+  t.mock.timers.tick(61000);
+  await settle();
+  assert.equal(adapter.isSessionRenewal(users.at(-2), users.at(-1)), true);
+  unsubscribe();
+  observeAgain();
+});
+
 const refusedRenewals = {
   another_subject: ({ renewedClaims }) => { tokenResponse.id_token = jwt({ ...renewedClaims, sub: 'user-2' }); },
   wrong_issuer: ({ renewedClaims }) => { tokenResponse.id_token = jwt({ ...renewedClaims, iss: 'https://other.example' }); },
@@ -847,8 +922,10 @@ for (const [name, refuse] of Object.entries(refusedRenewals)) {
   test(`a refused renewal (${name}) keeps the old token and ends the session at its expiry`, async (t) => {
     const login = await signedInWithRefresh(t);
     refuse(login);
+    const previous = login.users.at(-1);
     t.mock.timers.tick(61 * 1000);
     await settle();
+    assert.equal(login.adapter.isSessionRenewal(previous, login.users.at(-1)), false);
     assert.equal(refreshCalls().length, 1);
     assert.equal(login.adapter.getAccessToken(), 'opaque-access-token');
     assert.equal(sessionOf().refreshToken, undefined);
