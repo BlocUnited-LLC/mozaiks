@@ -6,12 +6,16 @@ import asyncio
 import copy
 import json
 from collections import Counter
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from mozaiksai.core.adapters.ag2_task_batch_runner import AG2TaskBatchRunnerResult
 from mozaiksai.core.ports.orchestration import RunStatus
+from mozaiksai.core.transport.simple_transport import SimpleTransport
 from mozaiksai.core.workflow import task_batches as tb
+from mozaiksai.core.workflow import ui_tools
 
 
 def _config(retries=3):
@@ -288,3 +292,91 @@ async def test_partial_recovery_routes_new_accepted_outputs_to_assembly(monkeypa
     assert context["recovery_status"] == "partial"
     assert context["results"]["_failed"]["page"]["recoverable"] is False
     assert counts["services"] == 2 and counts["page"] == 2
+
+
+def _progress_config(monkeypatch, send, *, detail):
+    config = _config()
+    config.batches[0].progress_stage = "assembling"
+    stage = {"id": "assembling", "label": "Assembling", "unit": "tasks", "task_graph": detail}
+    monkeypatch.setattr(ui_tools, "workflow_manager", SimpleNamespace(get_config=lambda _: {"progress": {"stages": [stage]}}))
+    transport = SimpleNamespace(
+        connections={"chat": {"app_id": "app", "workflow_name": "RecoveryTest", "websocket": True}},
+        _message_queues={}, send_event_to_ui=send,
+    )
+    monkeypatch.setattr(SimpleTransport, "get_instance", AsyncMock(return_value=transport))
+    return config
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detail", [False, True])
+async def test_public_graph_tracks_persisted_attempts_dependency_failures_and_recovery(monkeypatch, detail):
+    context, checkpoints, events = _context(), [], []
+
+    async def send(event, chat):
+        events.append((event, checkpoints[-1]["results"]))
+
+    config = _progress_config(monkeypatch, send, detail=detail)
+    _, counts = _runner(monkeypatch, checkpoints)
+    await _execute(context, config, checkpoints)
+    split = len(events)
+    _request(context)
+    await _execute(context, config, checkpoints, "Validate")
+    assert counts == {"models": 1, "services": 2, "page": 1, "independent": 1}
+    if not detail:
+        assert [event["completed"] for event, _ in events] == [0, 1, 2, 2, 3, 4]
+        assert all("task_graph" not in event for event, _ in events)
+        return
+
+    graph_id = tb.task_graph_id(context["results"]["_meta"])
+    states = []
+    for event, saved in events:
+        meta = saved["_meta"]
+        graph = event["task_graph"]
+        assert set(graph) == {"graph_id", "tasks", "workflow_name", "tool_name", "stage_id"}
+        assert graph["workflow_name"] == event["workflow_name"] == "RecoveryTest"
+        assert graph["tool_name"] == event["tool_name"] == "build"
+        assert graph["stage_id"] == event["stage_id"] == "assembling"
+        assert graph["graph_id"] == graph_id and graph_id != meta["input_fingerprint"]
+        assert event["completed"] == len(meta["accepted_output_digests"])
+        status = {}
+        for row, task in zip(graph["tasks"], context["tasks"], strict=True):
+            key = task["task_id"]
+            assert row == {"task_id": key, "depends_on": task["depends_on"], "status": row["status"]}
+            status[key] = row["status"]
+            assert (status[key] == "running") == (key in meta["in_flight"])
+            assert (status[key] == "completed") == (key in meta["accepted_output_digests"])
+        states.append(status)
+    assert set(states[0].values()) == {"waiting"}
+    assert any(state["services"] == "running" and state["page"] == "waiting" for state in states)
+    assert states[split - 1] == {"models": "completed", "independent": "completed", "services": "failed", "page": "blocked"}
+    assert all(state["models"] == state["independent"] == "completed" for state in states[split:])
+    assert set(states[-1].values()) == {"completed"}
+
+
+def test_task_graph_does_not_expose_unsafe_ambiguous_or_unbounded_identifiers():
+    assert tb.public_task_ids([{"task_id": "catalog.page-1_hero"}])
+    for ids in ([], ["unsafe path"], ["../secret"], ["a", "a"], ["x" * 129], [str(i) for i in range(129)]):
+        assert not tb.public_task_ids([{"task_id": name} for name in ids])
+    assert tb.task_graph_id({}) is None
+    assert tb.task_graph_id({"input_fingerprint": "not-an-input-fingerprint"}) is None
+    assert tb.task_graph_id({"input_fingerprint": "a" * 64}) != tb.task_graph_id({"input_fingerprint": "b" * 64})
+
+
+@pytest.mark.asyncio
+async def test_slow_live_graph_cannot_hold_a_reserved_attempt(monkeypatch):
+    context, checkpoints = _context(), []
+    context["tasks"] = context["tasks"][:1]
+    _, calls = _runner(monkeypatch, checkpoints)
+    waiting = asyncio.Event()
+
+    async def stalled_send(event, chat):
+        if event["task_graph"]["tasks"][0]["status"] == "running":
+            waiting.set()
+            await asyncio.Event().wait()
+
+    config = _progress_config(monkeypatch, stalled_send, detail=True)
+    async with asyncio.timeout(3):
+        await _execute(context, config, checkpoints)
+    assert waiting.is_set() and calls == {"models": 1}
+    assert context["status"] == "completed"
+    assert not checkpoints[-1]["results"]["_meta"]["in_flight"]

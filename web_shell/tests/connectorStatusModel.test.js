@@ -309,3 +309,103 @@ test("a refused save reloads the list and reports the refusal", async () => {
   // No check for a key that was not stored; the list is still refreshed.
   assert.deepEqual(refused.calls, ["save", "reload"]);
 });
+
+const { appAttentionCount, appIntegrationItems } =
+  await import(pathToFileURL(path.join(pages, "appIntegrationCatalog.js")).href);
+
+test("app cards combine a requirement and its connection without borrowing workspace status", () => {
+  const details = {
+    connectors: [
+      { service: "mailer", display_name: "Member reminders", ready: true, secret_available: true },
+      { service: "custom", ready: true, secret_available: true, health: { status: "unhealthy" } },
+    ],
+    declarations: [
+      { service: "mailer", catalog_id: "postmark", purpose: "Send reminders", removable: true },
+      { service: "stripe", catalog_id: "stripe", workspace_status: "configured", optional: false },
+      { service: "slack", optional: true },
+    ],
+    catalog: [
+      { id: "postmark", name: "Postmark", category: "email" },
+      { id: "stripe", name: "Stripe", category: "payments" },
+      { id: "future", name: "Future", category: "storage", status: "configured" },
+    ],
+  };
+  const rows = appIntegrationItems(details);
+  assert.deepEqual(rows.map(item => item.id), ["mailer", "stripe", "slack", "custom", "future"]);
+  assert.deepEqual(rows.map(integrationGroup), ["connected", "attention", "available", "attention", "available"]);
+  assert.equal(rows[0].category, "email");
+  assert.equal(rows[0].name, "Member reminders");
+  assert.equal(rows[0].description, "Send reminders");
+  assert.ok(rows[0].requirements[0].removable);
+  assert.equal(rows[3].verdict.pill, "Check failed");
+  assert.equal(appAttentionCount(details), 2);
+});
+
+test("app attention includes expiring connections and failed checks take priority", () => {
+  const details = {
+    connectors: [
+      savedConnector({ status: "healthy" }, { lifecycle_status: "expiring" }),
+      savedConnector(REFUSED, { service: "payment", lifecycle_status: "expiring" }),
+    ],
+    declarations: [],
+    catalog: [],
+  };
+  const [expiring, refused] = appIntegrationItems(details);
+  assert.equal(integrationGroup(expiring), "attention");
+  assert.equal(statusLabel(expiring.status, expiring), "Expiring soon");
+  assert.equal(integrationGroup(refused), "attention");
+  assert.equal(refused.verdict.pill, "Check failed");
+  assert.equal(appAttentionCount(details), 2);
+});
+
+test("two declared services sharing a provider keep separate app statuses", () => {
+  const rows = appIntegrationItems({
+    connectors: [savedConnector({ status: "healthy" }, { service: "receipts" })],
+    declarations: [
+      { service: "receipts", catalog_id: "postmark" },
+      { service: "alerts", catalog_id: "postmark", optional: false },
+    ],
+    catalog: [{ id: "postmark", name: "Postmark", category: "email" }],
+  });
+  assert.deepEqual(rows.map(row => row.id), ["receipts", "alerts"]);
+  assert.deepEqual(rows.map(row => row.name), ["receipts", "alerts"]);
+  assert.deepEqual(rows.map(integrationGroup), ["connected", "attention"]);
+  assert.equal(rows[1].connector, undefined);
+  assert.equal(rows[1].requirements[0].service, "alerts");
+});
+
+test("duplicate app connection names show both service IDs even across status groups", () => {
+  const rows = appIntegrationItems({
+    connectors: [savedConnector({ status: "healthy" }, { service: "receipts", display_name: "Postmark" })],
+    declarations: [
+      { service: "receipts", catalog_id: "postmark" },
+      { service: "alerts", catalog_id: "postmark", display_name: "Postmark" },
+      { service: "support", catalog_id: "postmark", display_name: "Support" },
+    ],
+    catalog: [{ id: "postmark", name: "Postmark", category: "email" }],
+  });
+  assert.deepEqual(rows.map(row => row.name), ["Postmark", "Postmark", "Support"]);
+  assert.deepEqual(rows.filter(row => row.showServiceId).map(row => row.id), ["receipts", "alerts"]);
+  assert.deepEqual(rows.map(integrationGroup), ["connected", "attention", "attention"]);
+});
+
+test("app requirements use the saved service key and keep their original removal IDs", () => {
+  const declarations = [
+    { service: "Mail Relay", catalog_id: "mailer", removable: true, optional: true },
+    { service: "mail_relay", catalog_id: "mailer", removable: false, optional: false },
+  ];
+  const details = {
+    connectors: [savedConnector({ status: "healthy" }, { service: "mail_relay" })],
+    declarations,
+    catalog: [{ id: "mailer", name: "Mailer", category: "email" }],
+  };
+  const rows = appIntegrationItems(details);
+  assert.deepEqual(rows.map(row => row.id), ["mail_relay"]);
+  assert.equal(appAttentionCount(details), 0);
+  assert.deepEqual(rows[0].requirements, declarations);
+  assert.equal(appAttentionCount({ ...details, connectors: [] }), 1);
+  const [single] = appIntegrationItems({ ...details, declarations: declarations.slice(0, 1) });
+  assert.equal(single.id, "mail_relay");
+  assert.equal(single.requirements[0].service, "Mail Relay");
+  assert.equal(integrationGroup(single), "connected");
+});

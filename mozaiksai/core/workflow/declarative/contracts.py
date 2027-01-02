@@ -904,6 +904,10 @@ class WorkflowProgressStage(DeclarativeModel):
     id: str = Field(strict=True, min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
     label: str = Field(strict=True, min_length=1, max_length=120)
     unit: str | None = Field(default=None, strict=True, min_length=1, max_length=40)
+    task_graph: bool = Field(
+        default=False, strict=True, exclude_if=lambda enabled: not enabled,
+        description="Expose public task IDs, dependencies and status for a recoverable batch.",
+    )
 
     @field_validator("label", "unit")
     @classmethod
@@ -913,6 +917,12 @@ class WorkflowProgressStage(DeclarativeModel):
         if not value.strip() or any(character in value for character in "\r\n\t"):
             raise ValueError("progress labels and units must be non-empty single-line text")
         return value.strip()
+
+    @model_validator(mode="after")
+    def _task_unit(self) -> WorkflowProgressStage:
+        if self.task_graph and self.unit != "tasks":
+            raise ValueError("task_graph requires unit: tasks")
+        return self
 
 
 class WorkflowProgressConfig(DeclarativeModel):

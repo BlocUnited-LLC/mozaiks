@@ -92,6 +92,22 @@ class WorkspaceSupportService:
         current_user_id = str(getattr(ctx, "user_id", "") or "").strip()
         return bool(ticket_user_id and current_user_id and ticket_user_id == current_user_id)
 
+    def _is_authenticated_manager(self, ctx, request_doc: dict[str, Any]) -> bool:
+        authority = getattr(ctx, "dispatch_authority", None)
+        principal = getattr(ctx.persistence, "principal", None)
+        actor = str(getattr(ctx, "user_id", "") or "").strip()
+        return bool(
+            actor and str(request_doc.get("user_id") or "").strip()
+            and authority and authority.kind == "authenticated_user"
+            and authority.permission_mode == "enforce"
+            and principal and principal.source == "authenticated"
+            and actor == authority.actor_id == principal.user_id
+            and principal.workspace_id and principal.workspace_id == request_doc.get("owner_workspace_id")
+            and getattr(ctx, "workspace_id", None) in (None, principal.workspace_id)
+            and getattr(ctx, "tenant_id", None) in (None, principal.tenant_id)
+            and self._permissions(ctx) is not None and self._can_manage_support(ctx)
+        )
+
     def _can_mutate_request(self, ctx, request_doc: dict[str, Any] | None) -> bool:
         return self._can_manage_support(ctx) or self._is_ticket_owner(ctx, request_doc)
 
@@ -496,7 +512,7 @@ class WorkspaceSupportService:
         *,
         request_id: str,
         message: str,
-        sender_role: str = "user",  # "user" | "operator"
+        sender_role: str | None = None,
     ) -> dict:
         now = datetime.now(tz=UTC)
         request_doc = None
@@ -514,11 +530,16 @@ class WorkspaceSupportService:
             )
             return {"success": False, "error": "support request not found"}
 
-        sender_role = "operator" if sender_role == "operator" else "user"
+        # Profile and the inbox send the same role-free payload. Only an
+        # authenticated manager of this workspace may speak for Support.
         if sender_role == "operator":
             if not self._can_manage_support(ctx):
                 raise PermissionError("operator support replies require workspace_support.manage")
-        elif not self._can_mutate_request(ctx, dict(request_doc)):
+        elif self._is_ticket_owner(ctx, request_doc):
+            sender_role = "user"
+        elif sender_role is None and self._is_authenticated_manager(ctx, request_doc):
+            sender_role = "operator"
+        else:
             raise PermissionError("users can only reply to their own support requests")
 
         thread_id = None

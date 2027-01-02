@@ -122,3 +122,48 @@ test('accepts zero completed items and both transport envelope shapes', () => {
   assert.equal(nested.sequence, 7, 'the transport envelope owns ordering');
   assert.equal(nested.progress.completed, 12);
 });
+
+test('AppGenerator progress exposes only a current, complete and bounded task snapshot', () => {
+  const build = {...scope, workflowName:'AppGenerator'};
+  const tasks = [
+    {task_id:'page-a',status:'completed',depends_on:[]},
+    {task_id:'page_b',status:'running',depends_on:['page-a']},
+  ];
+  const graph = {graph_id:'a'.repeat(64),tasks};
+  const bound = {...graph, workflow_name:'AppGenerator',stage_id:'building_app',tool_name:'app_build_tasks'};
+  const snapshot = patch => event({
+    workflow_name:'AppGenerator',stage_id:'building_app',tool_name:'app_build_tasks',
+    unit:'tasks',completed:1,total:2,task_graph:bound,...patch,
+  });
+  const read = patch => applyChatProgressEvent(emptyChatStatusProgress(),build,snapshot(patch));
+  const active = read({task_graph:{...bound,tasks:[{...tasks[0],prompt:'private'},tasks[1]]}});
+  assert.deepEqual(active.progress.taskGraph,graph);
+  for (const patch of [
+    {task_graph:graph}, {tool_name:'other'}, {stage_id:'read'}, {unit:'files'}, {completed:0}, {total:3},
+    {task_graph:{...bound,graph_id:'invalid'}},
+    {task_graph:{...bound,tasks:[tasks[0],tasks[0]]}},
+    ...[{status:'done'}, {task_id:'../file'}, {task_id:'x'.repeat(129)}, {depends_on:['unknown']},
+      {depends_on:['page_b']}, {depends_on:['page-a','page-a']}]
+      .map(extra => ({task_graph:{...bound,tasks:[tasks[0],{...tasks[1],...extra}]}})),
+  ]) {
+    assert.equal(read(patch).progress.taskGraph,undefined);
+  }
+  for (const patch of [{sequence:3},{sequence:9,replay:true},{chat_id:'other',sequence:10}]) {
+    assert.equal(applyChatProgressEvent(active,build,snapshot({...patch,task_graph:null})),active);
+  }
+  assert.equal(applyChatProgressEvent(active,build,snapshot({sequence:5,task_graph:null})).progress.taskGraph,undefined);
+});
+
+test('a second workflow can opt into its own recoverable batch without a Factory identifier', () => {
+  const other = {...scope, workflowName:'RecoveryTest'};
+  const origin = {workflow_name:'RecoveryTest', stage_id:'assembling', tool_name:'build'};
+  const graph = {graph_id:'f'.repeat(64), tasks:[{task_id:'models',status:'completed',depends_on:[]}]};
+  const update = event({...origin, stage_label:'Assembling', completed:1, total:1, unit:'tasks',
+    task_graph:{...origin,...graph}});
+  const read = patch => applyChatProgressEvent(emptyChatStatusProgress(), other, {...update,...patch});
+  assert.deepEqual(read({}).progress.taskGraph, graph);
+  assert.equal(read({tool_name:'replacement'}).progress.taskGraph, undefined);
+  assert.equal(read({stage_id:'other'}).progress.taskGraph, undefined);
+  assert.equal(read({task_graph:{...update.task_graph,workflow_name:'AnotherFlow'}}).progress.taskGraph, undefined);
+  assert.equal(read({task_graph:undefined}).progress.taskGraph, undefined);
+});

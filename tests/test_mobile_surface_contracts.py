@@ -289,6 +289,7 @@ def test_factory_app_surface_routes_are_all_covered_by_smoke() -> None:
         "RefinementControls",
         "SettingsRefinement",
         "PortfolioIntegrations",
+        "IntegrationCatalog",
         "UserSupportPanel",
         # Sub-components used by route-backed pages (not directly route-backed)
         "CarryForwardReportSummary",
@@ -343,6 +344,7 @@ def test_factory_app_react_files_are_classified() -> None:
         "factory_app/app/admin/pages/RefinementControls.jsx",
         "factory_app/app/admin/pages/SettingsRefinement.jsx",
         "factory_app/app/admin/pages/PortfolioIntegrations.jsx",
+        "factory_app/app/admin/pages/IntegrationCatalog.jsx",
         "factory_app/app/admin/pages/UserSupportPanel.jsx",
         # Carry-forward display sub-components (used by route-backed pages)
         "factory_app/app/admin/pages/CarryForwardReportSummary.jsx",

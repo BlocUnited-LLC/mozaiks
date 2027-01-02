@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { studioFetch } from './studioApi.js'
+import { useStudioSessionKey } from './useStudioSessionKey.js'
 import {
   getStudioDemoAnalyticsApp,
   getStudioDemoAnalyticsPortfolio,
@@ -14,116 +15,67 @@ function demoModeActive() {
   return isStudioDemoModeEnabled() || isStudioUsageDemoModeEnabled()
 }
 
-/** World View analytics: /api/studio/analytics/portfolio */
-export function usePortfolioAnalytics(period) {
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(null)
-  const [dataMode, setDataMode] = useState('live')
+function useAnalytics(view, period, appId) {
+  const sessionKey = useStudioSessionKey()
+  const [result, setResult] = useState(null)
   const [refreshKey, setRefreshKey] = useState(0)
+  // A new selection invalidates the previous numbers on the first render,
+  // before React cleans up the previous request.
+  const request = useMemo(
+    () => ({ view, period, appId, sessionKey, refreshKey }),
+    [view, period, appId, sessionKey, refreshKey],
+  )
 
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
+    const { view, period, appId } = request
+    const portfolio = view === 'portfolio'
+    const canUseDemo = portfolio || isStudioDemoApp(appId)
+    const unavailable = portfolio ? 'Portfolio analytics unavailable.' : 'App analytics unavailable.'
+
+    function showDemo() {
+      const data = portfolio ? getStudioDemoAnalyticsPortfolio(period) : getStudioDemoAnalyticsApp(appId, period)
+      setResult({ request, data, dataMode: 'demo' })
+    }
 
     async function load() {
+      if (canUseDemo && isStudioUsageDemoModeEnabled()) return showDemo()
+      const path = portfolio
+        ? `/api/studio/analytics/portfolio?period=${encodeURIComponent(period)}`
+        : `/api/studio/analytics/apps/${encodeURIComponent(appId)}?period=${encodeURIComponent(period)}&reference=dashboard`
       try {
-        if (isStudioUsageDemoModeEnabled()) {
-          if (!cancelled) {
-            setData(getStudioDemoAnalyticsPortfolio(period))
-            setDataMode('demo')
-            setError(null)
-          }
-          return
-        }
-        const response = await studioFetch(
-          `/api/studio/analytics/portfolio?period=${encodeURIComponent(period)}`,
-        )
-        if (!response.ok) throw new Error('Portfolio analytics unavailable.')
-        const payload = await response.json()
-        if (!cancelled) {
-          setData(payload)
-          setDataMode('live')
-          setError(null)
-        }
+        const response = await studioFetch(path, { signal, cache: 'no-store' })
+        if (!response.ok) throw new Error(unavailable)
+        const data = await response.json()
+        if (!signal.aborted) setResult({ request, data, dataMode: 'live' })
       } catch (err) {
-        if (!cancelled) {
-          if (demoModeActive()) {
-            setData(getStudioDemoAnalyticsPortfolio(period))
-            setDataMode('demo')
-            setError(null)
-          } else {
-            setError(err instanceof Error ? err.message : 'Portfolio analytics unavailable.')
-          }
-        }
-      } finally {
-        if (!cancelled) setLoading(false)
+        if (signal.aborted) return
+        if (canUseDemo && demoModeActive()) return showDemo()
+        setResult({ request, error: err instanceof Error ? err.message : unavailable })
       }
     }
 
-    setLoading(true)
     load()
-    return () => {
-      cancelled = true
-    }
-  }, [period, refreshKey])
+    return () => controller.abort()
+  }, [request])
 
-  return { data, loading, error, dataMode, refresh: () => setRefreshKey((key) => key + 1) }
+  const current = result?.request === request ? result : null
+  return {
+    data: current?.data ?? null,
+    loading: !current,
+    error: current?.error ?? null,
+    dataMode: current?.dataMode ?? 'live',
+    refresh: () => setRefreshKey(key => key + 1),
+  }
 }
 
-/** App View analytics: /api/studio/analytics/apps/{appId} */
+export function usePortfolioAnalytics(period) {
+  return useAnalytics('portfolio', period)
+}
+
 export function useAppAnalytics(appId, period) {
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(null)
-  const [dataMode, setDataMode] = useState('live')
-  const [refreshKey, setRefreshKey] = useState(0)
-
-  useEffect(() => {
-    let cancelled = false
-
-    async function load() {
-      try {
-        if (isStudioUsageDemoModeEnabled() && isStudioDemoApp(appId)) {
-          if (!cancelled) {
-            setData(getStudioDemoAnalyticsApp(appId, period))
-            setDataMode('demo')
-            setError(null)
-          }
-          return
-        }
-        const response = await studioFetch(
-          `/api/studio/analytics/apps/${encodeURIComponent(appId)}?period=${encodeURIComponent(period)}&reference=dashboard`,
-        )
-        if (!response.ok) throw new Error('App analytics unavailable.')
-        const payload = await response.json()
-        if (!cancelled) {
-          setData(payload)
-          setDataMode('live')
-          setError(null)
-        }
-      } catch (err) {
-        if (!cancelled) {
-          if (demoModeActive() && isStudioDemoApp(appId)) {
-            setData(getStudioDemoAnalyticsApp(appId, period))
-            setDataMode('demo')
-            setError(null)
-          } else {
-            setError(err instanceof Error ? err.message : 'App analytics unavailable.')
-          }
-        }
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-
-    setLoading(true)
-    load()
-    return () => {
-      cancelled = true
-    }
-  }, [appId, period, refreshKey])
-
-  return { data, loading, error, dataMode, refresh: () => setRefreshKey((key) => key + 1) }
+  return useAnalytics('app', period, appId)
 }
 
 /** Metric drill-down: /api/studio/analytics/apps/{appId}/metrics/{metricId} */

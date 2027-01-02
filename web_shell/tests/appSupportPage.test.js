@@ -25,15 +25,14 @@ vm.runInNewContext(code, {
   require: (name) => {
     if (name === 'react' || name === 'react/jsx-runtime') return require(name)
     if (name === 'react-router-dom') return { useParams: () => ({}) }
+    if (name === './useStudioSessionKey.js') return { useStudioSessionKey: () => 'owner' }
     if (name === '@mozaiks/chat-ui/workspace') return { WorkspaceLayout: ({ children }) => children }
     if (name === '@mozaiks/chat-ui/ui') {
       return {
-        ChatThread: ({ messages, onSend }) => {
-          sendReply = onSend
-          return React.createElement('div', {
-            'data-message-count': messages.length,
-            'data-can-send': Boolean(onSend),
-          })
+        ChatThread: ({ messages }) => React.createElement('div', { 'data-message-count': messages.length }),
+        Button: ({ children, disabled, onClick }) => {
+          sendReply = onClick
+          return React.createElement('button', { disabled }, children)
         },
       }
     }
@@ -102,6 +101,7 @@ test('operator workspace list labels tickets by subject app', () => {
 })
 
 test('operator panel shows missing conversation and withholds reply', () => {
+  sendReply = undefined
   const run = supportRequestToRun({
     request_id: 'sr_missing',
     app_id: 'mozaiks-platform',
@@ -118,17 +118,30 @@ test('operator panel shows missing conversation and withholds reply', () => {
   const html = renderToStaticMarkup(React.createElement(ThreadPanel, { run }))
   assert.match(html, /role="alert"[^>]*>Support conversation unavailable\./)
   assert.match(html, /data-message-count="0"/)
-  assert.match(html, /data-can-send="false"/)
   assert.equal(sendReply, undefined)
+  assert.doesNotMatch(html, /<textarea/)
+})
+
+test('resolved and unaddressable conversations have no composer', () => {
+  for (const ticket of [{ request_id: 'done', status: 'resolved' }, {}]) {
+    const run = supportRequestToRun({ ...ticket, message: 'Help' })
+    const html = renderToStaticMarkup(React.createElement(ThreadPanel, { run }))
+    assert.match(html, /data-message-count="1"/)
+    assert.doesNotMatch(html, /<textarea/)
+  }
 })
 
 test('operator reply omits client-selected sender role', async () => {
   calls.length = 0
   const run = supportRequestToRun({ request_id: 'sr_open', message: 'Help', status: 'open' })
-  renderToStaticMarkup(React.createElement(ThreadPanel, { run }))
+  const changes = []
+  renderToStaticMarkup(React.createElement(ThreadPanel, {
+    run, reply: { text: '  We can help  ' }, onReplyChange: patch => changes.push(patch),
+  }))
   assert.equal(typeof sendReply, 'function')
-
-  await sendReply('We can help')
+  await sendReply()
+  assert.equal(changes[0].sending, true)
+  assert.equal(changes.at(-1).text, '')
 
   assert.equal(calls.length, 1)
   assert.equal(calls[0][0], '/api/modules/workspace_support/add_support_message')

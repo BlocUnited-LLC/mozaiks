@@ -161,7 +161,7 @@ export default function ProjectDocumentWorkspace({ appId, artifactVersionId, dem
     {descriptor.refinement && <DocumentRevision descriptor={descriptor} appId={appId} />}
     {descriptor.unavailable_reason && <p role="status" className="text-sm text-muted-foreground">{descriptor.unavailable_reason}</p>}
     {version.build_family === 'app_bundle' ? <LinkButton to={`/apps/${encodeURIComponent(appId)}/activity`}>Open build review</LinkButton>
-      : <ReadableDocument content={documentContent(version)} />}
+      : <ReadableDocument family={version.build_family} content={documentContent(version)} />}
     <details className="rounded-xl border border-border p-4">
       <summary className="cursor-pointer text-sm font-semibold">Inputs and connected workflows</summary>
       <div className="mt-3 space-y-4 text-sm">

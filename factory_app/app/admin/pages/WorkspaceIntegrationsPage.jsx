@@ -1,13 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-import { PageHeader, SummaryStrip } from '@mozaiks/chat-ui/ui'
+import { PageHeader } from '@mozaiks/chat-ui/ui'
 import { WorkspaceLayout } from '@mozaiks/chat-ui/workspace'
 import {
   ActionButton,
   LinkButton,
   StatusPill,
   StudioErrorState,
-  StudioInlineEmptyState,
   StudioLoadingState,
   StudioSlideOver,
 } from '../../ui/components/StudioShared.jsx'
@@ -17,35 +16,22 @@ import {
   effectiveStatus,
   failedCheckReason,
   hasFailedCheck,
-  integrationGroup,
   isExpired,
   isExpiring,
-  isRejected,
   lastCheckDisplay,
   needsAttention,
   saveAndCheckConnector,
   statusLabel,
-  statusTone,
   withConnectorOverlay,
 } from './connectorStatusModel.js'
 import { studioFetch } from './studioApi.js'
+import { useStudioSessionKey } from './useStudioSessionKey.js'
+import { IntegrationCatalog, StatusDot, appUsageLabel, humanize } from './IntegrationCatalog.jsx'
 import PortfolioIntegrations from './PortfolioIntegrations.jsx'
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 // How a service is classified (connected, needs attention, available) lives in
 // connectorStatusModel.js. The helpers here only choose wording.
-
-function humanize(key) {
-  if (String(key || '').toLowerCase() === 'llms') return 'LLMs'
-  return String(key || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-}
-
-function appUsageLabel(item) {
-  const count = Number(item?.app_usage_count || 0)
-  if (count === 1) return 'Used by 1 app'
-  if (count > 1) return `Used by ${count} apps`
-  return null
-}
 
 function connectorLabel(connector, item) {
   if (isExpired(connector)) return 'Workspace connector (expired)'
@@ -97,101 +83,14 @@ function storedConnectorTone(connector) {
   return 'success'
 }
 
-function actionLabel(item, connector) {
-  if (isExpired(connector)) return 'Renew key'
-  if (isRejected(connector)) return 'Replace key'
-  if (isExpiring(connector)) return 'Renew key'
-  if (needsAttention(item, connector)) return 'Review setup'
-  if (connector || effectiveStatus(item) === 'configured') return 'Manage'
-  return 'Connect'
-}
-
-// ── category colors ───────────────────────────────────────────────────────────
-
-const CATEGORY_COLORS = {
-  llms:          { bg: 'bg-violet-500/15', text: 'text-violet-400',  border: 'border-violet-500/20' },
-  database:      { bg: 'bg-blue-500/15',   text: 'text-blue-400',    border: 'border-blue-500/20' },
-  email:         { bg: 'bg-emerald-500/15',text: 'text-emerald-400', border: 'border-emerald-500/20' },
-  payments:      { bg: 'bg-orange-500/15', text: 'text-orange-400',  border: 'border-orange-500/20' },
-  storage:       { bg: 'bg-amber-500/15',  text: 'text-amber-400',   border: 'border-amber-500/20' },
-  sms:           { bg: 'bg-teal-500/15',   text: 'text-teal-400',    border: 'border-teal-500/20' },
-  notifications: { bg: 'bg-sky-500/15',    text: 'text-sky-400',     border: 'border-sky-500/20' },
-  auth:          { bg: 'bg-pink-500/15',   text: 'text-pink-400',    border: 'border-pink-500/20' },
-  analytics:     { bg: 'bg-indigo-500/15', text: 'text-indigo-400',  border: 'border-indigo-500/20' },
-  cache:         { bg: 'bg-rose-500/15',   text: 'text-rose-400',    border: 'border-rose-500/20' },
-  default:       { bg: 'bg-muted/40',      text: 'text-muted-foreground', border: 'border-border/40' },
-}
-
-function categoryColors(category) {
-  return CATEGORY_COLORS[String(category || '').toLowerCase()] || CATEGORY_COLORS.default
-}
-
-function ServiceAvatar({ name, category }) {
-  const colors = categoryColors(category)
-  const initial = String(name || '?')[0].toUpperCase()
-  return (
-    <div
-      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border text-sm font-bold ${colors.bg} ${colors.text} ${colors.border}`}
-    >
-      {initial}
-    </div>
-  )
-}
-
-// ── status dot ───────────────────────────────────────────────────────────────
-
-const DOT_COLORS = {
-  success:     'bg-emerald-400',
-  warning:     'bg-amber-400',
-  destructive: 'bg-red-400',
-  default:     'bg-muted-foreground/30',
-}
-
-function StatusDot({ tone }) {
-  return (
-    <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${DOT_COLORS[tone] || DOT_COLORS.default}`} />
-  )
-}
-
-// ── category filter tabs ──────────────────────────────────────────────────────
-
-const ALL_TAB = 'all'
-
-function CategoryTabs({ categories, active, onChange }) {
-  const tabs = [ALL_TAB, ...categories]
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {tabs.map((tab) => {
-        const isActive = tab === active
-        const colors = tab === ALL_TAB ? null : categoryColors(tab)
-        return (
-          <button
-            key={tab}
-            onClick={() => onChange(tab)}
-            className={[
-              'rounded-full px-3 py-1 text-xs font-medium transition-colors',
-              isActive
-                ? colors
-                  ? `${colors.bg} ${colors.text} ${colors.border} border`
-                  : 'bg-foreground/10 text-foreground border border-border'
-                : 'text-muted-foreground hover:text-foreground hover:bg-muted/40',
-            ].join(' ')}
-          >
-            {tab === ALL_TAB ? 'All' : humanize(tab)}
-          </button>
-        )
-      })}
-    </div>
-  )
-}
-
 // ── API ───────────────────────────────────────────────────────────────────────
 
 // Every call goes through studioFetch so it carries the signed-in session. A
 // bare fetch here sent no token and failed with 401 whenever sign-in was on.
-async function integrationsAction(action, input = {}) {
+async function integrationsAction(action, input = {}, signal) {
   const res = await studioFetch(`/api/modules/workspace_integrations/${action}`, {
     method: 'POST',
+    signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   })
@@ -199,12 +98,12 @@ async function integrationsAction(action, input = {}) {
   return res.json()
 }
 
-function fetchIntegrations() {
-  return integrationsAction('list_integrations')
+function fetchIntegrations(signal) {
+  return integrationsAction('list_integrations', {}, signal)
 }
 
-function fetchWorkspaceConnectors() {
-  return integrationsAction('list_workspace_connectors')
+function fetchWorkspaceConnectors(signal) {
+  return integrationsAction('list_workspace_connectors', {}, signal)
 }
 
 // A save or delete the server refuses still answers 200, with the outcome in
@@ -229,8 +128,9 @@ async function deleteWorkspaceConnector(service) {
   return result
 }
 
-function checkWorkspaceConnector(service) {
-  return integrationsAction('check_workspace_connector_health', { service })
+function checkWorkspaceConnector(service, signal) {
+  if (signal.aborted) return null
+  return integrationsAction('check_workspace_connector_health', { service }, signal)
 }
 
 // ── SetupSlideOver ────────────────────────────────────────────────────────────
@@ -525,100 +425,15 @@ function SetupSlideOver({
   )
 }
 
-// ── IntegrationCard ───────────────────────────────────────────────────────────
-
-function IntegrationCard({ item, connector, onOpen }) {
-  const tone = displayTone(item)
-  const isConnected = effectiveStatus(item) === 'configured' && !needsAttention(item, connector)
-  const isAttention = needsAttention(item, connector)
-  const usageLabel = appUsageLabel(item)
-  const visibleStatusLabel = statusLabel(effectiveStatus(item), item)
-
-  const borderAccent = isConnected
-    ? 'border-l-2 border-l-emerald-500/60'
-    : isAttention
-    ? 'border-l-2 border-l-amber-500/60'
-    : 'border-l-2 border-l-transparent'
-
-  return (
-    <div
-      className={`flex flex-col gap-3 rounded-lg border border-border/50 bg-card/40 p-4 transition-colors hover:bg-card/60 ${borderAccent}`}
-    >
-      {/* Header: avatar + name + status */}
-      <div className="flex items-start gap-3">
-        <ServiceAvatar name={item.name} category={item.category} />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm font-semibold text-foreground leading-snug">{item.name}</h3>
-            <StatusDot tone={tone} />
-          </div>
-          <span className={`text-xs font-medium ${categoryColors(item.category).text}`}>
-            {humanize(item.category)}
-          </span>
-        </div>
-      </div>
-
-      {/* Description */}
-      <p className="text-xs leading-5 text-muted-foreground line-clamp-2 flex-1">
-        {item.description}
-      </p>
-
-      {/* Footer: status and usage remain separate so workspace state is explicit. */}
-      <div className="flex items-center justify-between gap-2 border-t border-border/30 pt-3 mt-auto">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <StatusPill tone={tone} dot={isConnected || isAttention}>
-            {visibleStatusLabel}
-          </StatusPill>
-          <StatusPill tone="muted">{usageLabel || 'Not used yet'}</StatusPill>
-        </div>
-        <ActionButton
-          variant={isAttention ? 'default' : 'secondary'}
-          size="sm"
-          onClick={() => onOpen(item)}
-          className="shrink-0"
-        >
-          {actionLabel(item, connector)}
-        </ActionButton>
-      </div>
-    </div>
-  )
-}
-
-function IntegrationGroup({ title, items, connectorsByService, onOpen }) {
-  const headingId = `workspace-integrations-${title.toLowerCase().replace(/\s+/g, '-')}`
-
-  return (
-    <section aria-labelledby={headingId} className="space-y-3">
-      <div className="flex items-center justify-between gap-3">
-        <h2 id={headingId} className="text-sm font-semibold text-foreground">
-          {title}
-        </h2>
-        <span className="text-xs text-muted-foreground">{items.length}</span>
-      </div>
-
-      {items.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-border/60 bg-background/20 px-4 py-3 text-xs text-muted-foreground">
-          No integrations in this state.
-        </p>
-      ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {items.map((item) => (
-            <IntegrationCard
-              key={item.id}
-              item={item}
-              connector={connectorsByService.get(item.id)}
-              onOpen={onOpen}
-            />
-          ))}
-        </div>
-      )}
-    </section>
-  )
-}
-
 // ── page ──────────────────────────────────────────────────────────────────────
 
 export default function WorkspaceIntegrationsPage() {
+  const sessionKey = useStudioSessionKey()
+  return <WorkspaceIntegrations key={sessionKey} />
+}
+
+function WorkspaceIntegrations() {
+  const session = useRef(null)
   const [data, setData] = useState(null)
   const [connectors, setConnectors] = useState([])
   const [loading, setLoading] = useState(true)
@@ -629,7 +444,6 @@ export default function WorkspaceIntegrationsPage() {
   const [deleting, setDeleting] = useState(false)
   const [checking, setChecking] = useState(false)
   const [actionError, setActionError] = useState(null)
-  const [activeCategory, setActiveCategory] = useState(ALL_TAB)
   // The service whose panel is open now. A save waits for the provider check,
   // and the owner can close the panel or open another one meanwhile.
   const activeItemId = useRef(null)
@@ -637,41 +451,39 @@ export default function WorkspaceIntegrationsPage() {
     activeItemId.current = activeItem?.id ?? null
   }, [activeItem])
 
-  async function load(preserveCategory = false) {
-    // Only the first load replaces the page with a loading state. A reload
-    // keeps the lists and the open panel on screen, so what the owner typed
-    // in the panel is still there when it returns.
-    if (!preserveCategory) setLoading(true)
+  async function load() {
+    const signal = session.current
+    if (signal.aborted) return
     try {
-      const payload = await fetchIntegrations()
+      const payload = await fetchIntegrations(signal)
+      if (signal.aborted) return
       setData(payload)
-      if (!preserveCategory) {
-        const cats = [
-          ...new Set(
-            (Array.isArray(payload.integrations) ? payload.integrations : [])
-              .map((i) => String(i.category || '').toLowerCase())
-              .filter(Boolean),
-          ),
-        ]
-        setActiveCategory(cats.includes('llms') ? 'llms' : ALL_TAB)
-      }
       setError(null)
       try {
-        const connectorPayload = await fetchWorkspaceConnectors()
+        const connectorPayload = await fetchWorkspaceConnectors(signal)
+        if (signal.aborted) return
         setConnectors(Array.isArray(connectorPayload.connectors) ? connectorPayload.connectors : [])
         setConnectorError(null)
       } catch (connectorErr) {
+        if (signal.aborted) return
         setConnectors([])
         setConnectorError(connectorErr instanceof Error ? connectorErr.message : 'Connector inventory unavailable.')
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load integrations.')
+      if (!signal.aborted) setError(err instanceof Error ? err.message : 'Could not load integrations.')
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
   }
 
-  useEffect(() => { load() }, [])
+  // A submitted save may finish after a switch. Its check and reload must
+  // never pick up the next account's credentials.
+  useLayoutEffect(() => {
+    const controller = new AbortController()
+    session.current = controller.signal
+    load()
+    return () => controller.abort()
+  }, [])
 
   async function handleSaveKey(service, displayName, keyValue) {
     if (!keyValue?.trim()) return
@@ -683,8 +495,8 @@ export default function WorkspaceIntegrationsPage() {
     try {
       const { problem } = await saveAndCheckConnector({
         save: () => saveConnectorKey(service, keyValue.trim(), displayName),
-        check: () => checkWorkspaceConnector(service),
-        reload: () => load(true),
+        check: () => checkWorkspaceConnector(service, session.current),
+        reload: load,
         displayName,
       })
       if (!stillOpen()) return
@@ -706,7 +518,7 @@ export default function WorkspaceIntegrationsPage() {
     setActionError(null)
     try {
       await saveNote(integrationId, note)
-      await load(true)
+      await load()
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Note could not be saved.')
     } finally {
@@ -725,7 +537,7 @@ export default function WorkspaceIntegrationsPage() {
     try {
       await deleteWorkspaceConnector(service)
       setActiveItem(null)
-      await load(true)
+      await load()
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Connector could not be removed.')
     } finally {
@@ -739,8 +551,8 @@ export default function WorkspaceIntegrationsPage() {
     setChecking(true)
     setActionError(null)
     try {
-      const health = await checkWorkspaceConnector(service)
-      await load(true)
+      const health = await checkWorkspaceConnector(service, session.current)
+      await load()
       // Say what the check found; the list only shows that it failed.
       const problem = checkProblemMessage(health, connector.display_name || service, { afterSave: false })
       if (problem && activeItemId.current === service) setActionError(problem)
@@ -768,13 +580,13 @@ export default function WorkspaceIntegrationsPage() {
   if (error || !data) return <StudioErrorState title="Integrations Unavailable" message={error || 'No data returned.'} />
 
   const rawIntegrations = Array.isArray(data.integrations) ? data.integrations : []
-  const summary = data.summary || {}
   const connectorsByService = new Map(
     connectors.filter((c) => c?.service).map((c) => [c.service, c]),
   )
-  const integrations = rawIntegrations.map((item) =>
-    withConnectorOverlay(item, connectorsByService.get(item.id)),
-  )
+  const integrations = rawIntegrations.map(item => {
+    const connector = connectorsByService.get(item.id)
+    return { ...withConnectorOverlay(item, connector), connector }
+  })
   // The open panel shows the service as it is now, not as it was when its
   // card was clicked: a save or a check changes its status.
   const activeIntegration = activeItem
@@ -782,95 +594,19 @@ export default function WorkspaceIntegrationsPage() {
     : null
   const activeConnector = activeItem ? connectorsByService.get(activeItem.id) : null
 
-  const inGroup = (group) => (item) => integrationGroup(item) === group
-  const sorted = [
-    ...integrations.filter(inGroup('attention')),
-    ...integrations.filter(inGroup('connected')),
-    ...integrations.filter(inGroup('available')),
-  ]
-
-  const categories = [...new Set(sorted.map((i) => String(i.category || '').toLowerCase()).filter(Boolean))]
-  const filtered =
-    activeCategory === ALL_TAB
-      ? sorted
-      : sorted.filter((i) => String(i.category || '').toLowerCase() === activeCategory)
-  const groupedIntegrations = [
-    {
-      id: 'attention',
-      title: 'Needs attention',
-      items: filtered.filter(inGroup('attention')),
-    },
-    {
-      id: 'connected',
-      title: 'Connected',
-      items: filtered.filter(inGroup('connected')),
-    },
-    {
-      id: 'available',
-      title: 'Available',
-      items: filtered.filter(inGroup('available')),
-    },
-  ]
-
-  const attentionCount = integrations.filter(inGroup('attention')).length
-  const connectedCount = integrations.filter(inGroup('connected')).length
-  const usedCount = integrations.filter((i) => Number(i.app_usage_count || 0) > 0).length
-
-  const summaryItems = [
-    { id: 'connected', label: 'Connected', value: connectedCount, detail: 'Ready for apps' },
-    { id: 'attention', label: 'Needs attention', value: attentionCount, detail: attentionCount > 0 ? 'Listed first below' : 'No blockers' },
-    { id: 'used', label: 'Used by apps', value: summary.used ?? usedCount, detail: 'Declared by builds' },
-  ]
-
   return (
     <WorkspaceLayout>
       <div className="space-y-6">
         <PageHeader
           title="Integrations"
-          subtitle="Connect shared services once. Apps declare what they need, and this page shows only the setup that matters."
+          subtitle="Connect shared services and see which apps use them."
         />
 
         <PortfolioIntegrations />
 
         <LinkButton to="/settings/ai-models" variant="outline" size="sm">AI model settings</LinkButton>
 
-        <SummaryStrip items={summaryItems} />
-
-        {integrations.length === 0 ? (
-          <StudioInlineEmptyState
-            title="No integrations available"
-            description="The workspace integration catalog is empty."
-          />
-        ) : (
-          <div className="space-y-4">
-            {categories.length > 1 && (
-              <CategoryTabs
-                categories={categories}
-                active={activeCategory}
-                onChange={setActiveCategory}
-              />
-            )}
-
-            {filtered.length === 0 ? (
-              <StudioInlineEmptyState
-                title={`No ${humanize(activeCategory)} integrations`}
-                description="Try a different category filter."
-              />
-            ) : (
-              <div className="space-y-6">
-                {groupedIntegrations.map((group) => (
-                  <IntegrationGroup
-                    key={group.id}
-                    title={group.title}
-                    items={group.items}
-                    connectorsByService={connectorsByService}
-                    onOpen={openSlideOver}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+        <IntegrationCatalog integrations={integrations} summary={data.summary} onOpen={openSlideOver} />
 
         <SetupSlideOver
           open={Boolean(activeItem)}

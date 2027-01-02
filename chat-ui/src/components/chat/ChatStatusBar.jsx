@@ -1,3 +1,5 @@
+import BuildTaskList from './BuildTaskList';
+
 const PHASES = {
   idle: { label: 'Ready', color: 'var(--color-text-secondary)' },
   working: { label: 'Working', color: 'var(--color-primary-light)' },
@@ -45,6 +47,9 @@ export default function ChatStatusBar({ chatStatus, connectionStatus, onRetry })
         <span className="flex-shrink-0 whitespace-nowrap text-[var(--color-text-secondary)]" aria-label={`Run tokens: ${totalTokens.toLocaleString()}`}>
           Run tokens <span className="tabular-nums font-medium text-[var(--color-text-primary)]">{totalTokens.toLocaleString()}</span>
         </span>
+      )}
+      {progress?.taskGraph && connectionStatus === 'connected' && (
+        <BuildTaskList key={progress.taskGraph.graph_id} graph={progress.taskGraph} />
       )}
     </div>
   );

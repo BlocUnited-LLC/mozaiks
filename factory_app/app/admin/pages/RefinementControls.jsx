@@ -14,6 +14,7 @@ export function RefinementControls({
   selectedClass = null,
   onSelectClass,
   request = '',
+  requestPlaceholder,
   onRequestChange,
   onSubmit,
   onDismiss,
@@ -127,7 +128,8 @@ export function RefinementControls({
         <textarea
           value={normalizedRequest}
           onChange={handleRequestChange}
-          placeholder={getRefinementRequestPlaceholder(selectedClass)}
+          aria-label={title}
+          placeholder={requestPlaceholder ?? getRefinementRequestPlaceholder(selectedClass)}
           rows={3}
           className="mt-4 min-h-28 w-full resize-none rounded-2xl border border-border bg-card px-4 py-3 text-sm leading-7 text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-primary/60"
         />

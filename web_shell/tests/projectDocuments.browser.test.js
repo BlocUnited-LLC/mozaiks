@@ -187,6 +187,58 @@ test('Project opens exact historical versions, revises or resumes, and preserves
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
+  for (const width of [390, 1280]) await t.test('Project groups the exact saved idea and keeps its full details at ' + width + 'px', async () => {
+    const page = await browser.newPage({ viewport: { width, height: 844 } });
+    const summary = {
+      app_name: 'Garden calendar', concept_overview: 'Plan work in the shared garden.',
+      target_user: 'Garden members', value_proposition: 'Coordinate harvests.',
+      core_jobs: ['Plan a harvest', 'Claim a shift'], approved_scope: ['Shift sign-up'], deferred_scope: [],
+      opportunity_review: { agent_message: 'Demand is unverified.', next_check: 'Interview members.' },
+      surface_candidate_hints: [{ label: 'Shifts', owner_hint: 'Garden coordinator' }],
+      review_id: 'internal-id', additional_notes: 'Future field ' + 'x'.repeat(180),
+    };
+    await page.route('**/api/studio/apps/selected/documents/concept-pinned', route => route.fulfill({ json: {
+      dashboard_app_id: 'selected', artifact_version: {
+        ...old, id: 'concept-pinned', build_family: 'concept', build_key: 'concept', version_number: 3,
+        commit_metadata: { metadata: { summary_payload: summary } },
+      },
+      dependencies: [], routes: [],
+    } }));
+    try {
+      const text = label => page.getByText(label, { exact: true });
+      await page.goto(base + '/apps/selected/building?document=design-old');
+      await text('Inputs and connected workflows').click();
+      await page.getByRole('link', { name: /Idea & value · Version 3/ }).click();
+      await expect(page).toHaveURL(/document=concept-pinned/);
+      await expect(page.getByRole('heading', { name: summary.app_name })).toBeVisible();
+      await expect(text(summary.concept_overview)).toBeVisible();
+      await expect(text(summary.target_user)).toBeVisible();
+      await expect(text(summary.approved_scope[0])).toBeHidden();
+      await expect(text('Review ID')).toHaveCount(0);
+      await text('What to build').press('Enter');
+      await expect(text(summary.approved_scope[0])).toBeVisible();
+      await expect(text(summary.core_jobs[1])).toBeVisible();
+      await expect(text('Deferred scope')).toHaveCount(0);
+      await text('Evidence and testing').click();
+      await expect(text(summary.opportunity_review.agent_message)).toBeHidden();
+      await text('Opportunity review').click();
+      await expect(text(summary.opportunity_review.agent_message)).toBeVisible();
+      await text('Design and implementation').click();
+      await text('Surface candidate hints').click();
+      await expect(text('Garden coordinator')).toBeVisible();
+      await text('Document details').click();
+      await expect(text(summary.additional_notes)).toBeVisible();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+      await page.getByRole('button', { name: 'Show raw' }).click();
+      assert.deepEqual(JSON.parse(await page.locator('pre').innerText()), summary);
+      await page.goBack();
+      await expect(text('The selected historical design')).toBeVisible();
+      await expect(text('What to build')).toHaveCount(0);
+      await page.goForward();
+      await expect(text(summary.target_user)).toBeVisible();
+      await expect(text(summary.approved_scope[0])).toBeHidden();
+    } finally { await page.close(); }
+  });
   for (const description of ['', 'Private shelter staffing brief']) await t.test(
     'Value Engine starts one chat with model choice and resumes ' + (description ? 'a saved idea' : 'an empty draft'), async () => {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });

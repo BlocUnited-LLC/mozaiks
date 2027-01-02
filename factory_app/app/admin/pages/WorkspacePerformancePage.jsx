@@ -174,6 +174,14 @@ export default function WorkspacePerformancePage() {
     setTrendMetric(trendDomain === 'revenue' ? 'mrr' : 'active_users')
   }, [trendDomain])
 
+  // Both drawers belong to the previous account and reporting period.
+  useEffect(() => {
+    if (loading) {
+      setDetailTarget(null)
+      setPortfolioDetail(null)
+    }
+  }, [loading])
+
   const registry = data?.registry || {}
   const comparisonLabel = data?.period?.comparison_label || 'vs previous period'
   const appRows = useMemo(() => sortPortfolioRows(data?.apps || []), [data])

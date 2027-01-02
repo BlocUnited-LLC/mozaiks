@@ -752,6 +752,16 @@ stage ids. The existing executor reports accepted tasks against its actual task
 inventory, including resumed accepted work; failed tasks do not count as accepted.
 The reference is checked at workflow loading and generated-bundle validation.
 
+To show **Build tasks** for a recoverable batch, set `task_graph: true` and
+`unit: tasks` on its progress stage, as in AppGenerator's `building_app`.
+The runtime binds the snapshot to its workflow, batch tool and stage. The
+chat shows detail only when all three match the current progress event.
+Use public task IDs only. A snapshot contains a graph ID and up to 128 task IDs,
+their status and at most 512 dependency edges. Other stages keep their
+aggregate counts by default. The list is read-only. A checkmark means the
+runtime accepted and checkpointed that output. Validation, review and any
+required approval still follow. Opening the list never submits a change.
+
 Progress uses the existing `chat.tool_progress` event and transport ordering.
 For a time-sensitive hint, pass `live_only=True` to skip dispatch when
 the chat is disconnected or older messages are queued for delivery.

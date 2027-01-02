@@ -26,11 +26,11 @@ export const AskHistorySidebar = ({
 }) => {
   const hasSessions = Array.isArray(sessions) && sessions.length > 0;
   return (
-    <aside className="hidden lg:flex flex-col w-64 xl:w-72 2xl:w-80 shrink-0 self-stretch min-h-0 h-full rounded-2xl border border-primary/25 bg-card/[0.72] backdrop-blur-xl shadow-[0_20px_60px_rgba(2,6,23,0.6)] px-4 py-4 text-sm text-foreground">
-      <div className="flex items-center justify-between gap-2">
+    <aside aria-label="Chat history" className="hidden md:flex flex-col w-56 lg:w-64 xl:w-72 2xl:w-80 shrink-0 self-stretch min-h-0 h-full rounded-2xl border border-primary/25 bg-card/[0.72] backdrop-blur-xl shadow-[0_20px_60px_rgba(2,6,23,0.6)] px-3 py-4 lg:px-4 text-sm text-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <p className="text-[11px] tracking-[0.2em] uppercase text-muted-foreground">Ask</p>
-          <h2 className="text-lg font-semibold">Recent Conversations</h2>
+          <h2 className="text-base font-semibold lg:text-lg">Recent Conversations</h2>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -72,15 +72,16 @@ export const AskHistorySidebar = ({
             const summary = session?.summary || session?.last_message_preview || 'Tap to resume conversation.';
             const timestamp = formatHistoryTimestamp(session?.last_updated_at || session?.updated_at);
             return (
-              <div key={chatId} className="group relative">
+              <div key={chatId} className="relative">
                 <button
                   type="button"
+                  aria-current={isActive ? 'true' : undefined}
                   onClick={() => onSelectChat(chatId)}
-                  className={`w-full text-left rounded-2xl border px-3 py-2 pr-8 transition focus:outline-none focus:ring-2 focus:ring-primary/60 ${isActive
+                  className={`w-full text-left rounded-2xl border px-3 py-2 pr-10 transition focus:outline-none focus:ring-2 focus:ring-primary/60 ${isActive
                     ? 'border-primary/70 bg-primary/15 shadow-[0_10px_35px_rgba(6,182,212,0.15)]'
                     : 'border-border/20 bg-card/65 hover:border-border/40 hover:bg-card/80'}`}
                 >
-                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                  <div className="flex flex-col gap-0.5 break-words text-xs text-muted-foreground">
                     <span className="font-semibold text-foreground/90 text-sm">{label}</span>
                     <span>{timestamp}</span>
                   </div>
@@ -91,7 +92,7 @@ export const AskHistorySidebar = ({
                     type="button"
                     aria-label="Delete conversation"
                     onClick={(e) => { e.stopPropagation(); onDeleteSession(chatId); }}
-                    className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 p-1 rounded-lg text-destructive/70 hover:text-destructive hover:bg-destructive/12 transition"
+                    className="absolute top-1 right-1 p-2 rounded-lg text-destructive/70 hover:text-destructive hover:bg-destructive/12 transition"
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
                   </button>

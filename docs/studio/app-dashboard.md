@@ -47,7 +47,7 @@ in the app's Studio menu:
 | Project | `/apps/:appId/building` | Where the app's build stands with one button to start or continue it, the build steps, the saved build documents, and every version. |
 | Token Usage | `/apps/:appId/usage` | App chats, workflows, tokens, and cost. |
 | Health | `/apps/:appId/health` | What needs attention: the latest build's validation result, failed runs, and integrations that are missing a credential or failing their check. |
-| Integrations | `/apps/:appId/integrations` | The app's connections, credentials, and build requirements. |
+| Integrations | `/apps/:appId/integrations` | Filter connections by category. Each service shows its status and build requirements together. Select **Manage** to update credentials or remove a requirement when permitted. |
 | Launch | `/apps/:appId/launch` | Download the selected app's current validated bundle for self-hosting. |
 | Billing | `/apps/:appId/billing` | Review the products, plans and prices declared in the selected app's current validated bundle. |
 | Support | `/apps/:appId/support` | App-scoped support threads and follow-up. |
@@ -129,9 +129,10 @@ panel; see [App Dashboard Contract](../architecture/app/app-dashboard-contract.m
 
 **Route:** `/apps/:appId/support`
 
-Support conversations for this app, organized by status: **Needs reply**,
-**In progress**, and **Resolved**. Open a conversation to reply to a user or
-assign it to an operator.
+Open a conversation under **Needs reply**, **Responded**, or **Resolved**.
+While the inbox stays open, each ticket keeps its own unsent reply when you
+switch conversations or a send fails. Drafts are held in memory. Reloading
+the page, switching apps or signing out clears them.
 
 ## Usage
 
@@ -174,8 +175,10 @@ creates thumbnails from bounded PNG, JPEG or WebP images embedded in the theme
 or stored in that build’s `brand/assets/` directory. It never fetches external
 images or fonts for the preview. The illustrative phone shows how those
 colors, type and logo work together. It uses locally available fonts with a
-system fallback. Its buttons are part of the illustration. Choose **Edit
-branding** to change a validated design.
+system fallback. Its buttons are part of the illustration. Choose **Edit theme**
+to change the app’s colors, fonts or overall look. Choose **Design a logo**
+to start an editable logo request. Both actions open a draft for the selected
+validated build. **Prepare edit** submits it for review.
 
 Before the first build produces a bundle, the owner can see a read-only
 **Look & feel** preview when a single current ThemeCapture summary matches the
@@ -183,7 +186,7 @@ owner, target app, registry, run and source chat, and its manifest verifies.
 A pending edit or a bundle awaiting validation keeps its existing state.
 This preview cannot start an edit or stand in for a validated build.
 
-Branding's **Edit branding** and Subscription's **Edit subscription** use the
+Both branding actions and **Edit subscription** use the
 existing Factory refinement entry. `/apps/:appId/billing` remains the Subscription
 URL. The plans shown there are **plans in the selected build**, including a
 validated draft; they are not a payment-provider activation or account invoice.

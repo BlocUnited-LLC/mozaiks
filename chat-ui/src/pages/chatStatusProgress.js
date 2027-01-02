@@ -20,6 +20,34 @@ export function beginChatStatusProgressTurn(current, scope) {
   return cleared.blocked ? { ...cleared, blocked: false } : cleared;
 }
 
+const taskStatuses = new Set(['waiting', 'running', 'completed', 'failed', 'blocked']);
+
+// This is a display snapshot of the scheduler's graph. Never merge rows from
+// different events, or expose arbitrary worker data in the chat.
+function buildTaskGraph(event) {
+  const graph = event.task_graph;
+  if (event.unit !== 'tasks' || typeof event.tool_name !== 'string' || !event.tool_name.trim()
+      || graph?.workflow_name !== event.workflow_name || graph?.tool_name !== event.tool_name
+      || graph?.stage_id !== event.stage_id
+      || typeof graph?.graph_id !== 'string' || !/^[a-f0-9]{64}$/.test(graph.graph_id)
+      || !Array.isArray(graph.tasks) || graph.tasks.length !== event.total || event.total > 128) return null;
+  const ids = new Set();
+  const tasks = [];
+  let edges = 0;
+  for (const row of graph.tasks) {
+    const { task_id, status, depends_on } = row || {};
+    if (typeof task_id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(task_id)
+        || ids.has(task_id) || !taskStatuses.has(status) || !Array.isArray(depends_on)) return null;
+    edges += depends_on.length;
+    if (edges > 512 || new Set(depends_on).size !== depends_on.length || depends_on.includes(task_id)) return null;
+    tasks.push({ task_id, status, depends_on });
+    ids.add(task_id);
+  }
+  if (tasks.some(task => task.depends_on.some(id => !ids.has(id)))
+      || tasks.filter(task => task.status === 'completed').length !== event.completed) return null;
+  return { graph_id: graph.graph_id, tasks };
+}
+
 export function applyChatProgressEvent(current, scope, envelope) {
   const scopeKey = scopeKeyFor(scope);
   if (!scopeKey) return current;
@@ -47,11 +75,13 @@ export function applyChatProgressEvent(current, scope, envelope) {
       && !(Number.isSafeInteger(completed) && Number.isSafeInteger(total)
         && completed >= 0 && total > 0 && total >= completed)) return current;
 
+  const taskGraph = buildTaskGraph(event);
   return {
     scopeKey,
     sequence,
     blocked: false,
     progress: {
+      ...(taskGraph && { taskGraph }),
       stageId: event.stage_id,
       label: event.stage_label.trim(),
       completed,

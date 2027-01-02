@@ -883,9 +883,9 @@ async def test_signed_http_support_threads_require_scoped_ticket_actions(tmp_pat
     monkeypatch.setattr(module_router, "get_platform_hooks", lambda: hooks)
     monkeypatch.setattr("mozaiksai.core.runtime.composition.module_executor.get_platform_hooks", lambda: hooks)
 
-    def headers(workspace: str) -> dict[str, str]:
+    def headers(workspace: str, actor: str = "same-user") -> dict[str, str]:
         claims = {
-            "sub": "same-user", "iss": "https://auth.test", "aud": "studio-api",
+            "sub": actor, "iss": "https://auth.test", "aud": "studio-api",
             "exp": int(time.time()) + 300, "app_id": "my-app", "workspace_id": workspace,
             "scp": "messages.read messages.write workspace_support.read workspace_support.manage",
         }
@@ -928,6 +928,21 @@ async def test_signed_http_support_threads_require_scoped_ticket_actions(tmp_pat
                 "request_id": created.json()["request_id"], "message": "ticket reply",
             })
             assert reply.status_code == 200 and reply.json()["success"] is True
+
+            # Exercise the exact Studio inbox payload as a different signed-in
+            # manager. The same permission in another workspace cannot post.
+            url = "/api/modules/workspace_support/add_support_message"
+            payload = {"request_id": created.json()["request_id"], "message": "operator reply"}
+            denied = await client.post(url, json=payload, headers=headers("ws-b", "manager"))
+            assert denied.status_code == 200 and denied.json()["success"] is False
+            posted = await client.post(url, json=payload, headers=headers("ws-a", "manager"))
+            assert posted.status_code == 200 and posted.json()["success"] is True
+            refreshed = await call("workspace_support", "list_support_requests", "ws-a")
+            ticket = refreshed.json()["requests"][0]
+            assert [(item["role"], item["content"]) for item in ticket["messages"]] == [
+                ("user", "help"), ("user", "ticket reply"), ("operator", "operator reply"),
+            ]
+            assert ticket["last_message_by_role"] == "operator"
             forged = await call("messages", "create_thread", "ws-a", {
                 "related_type": "workspace_support.request", "allow_support_thread": True,
             })

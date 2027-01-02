@@ -1,4 +1,5 @@
 import { useContext, useEffect, useRef, useState } from 'react'
+import { Palette, Shapes } from 'lucide-react'
 import { matchRoutes } from 'react-router-dom'
 import { useStudioWorkflowStart } from '../../ui/components/useStudioWorkflowStart.jsx'
 import { useChatUI } from '@mozaiks/chat-ui/context/ChatUIContext'
@@ -85,8 +86,9 @@ function settingsSession(state, descriptor, appId, actor) {
 export default function SettingsRefinement({ descriptor, appId }) {
   const { user } = useChatUI()
   const actor = user?.id || user?.user_id
-  const [open, setOpen] = useState(false)
+  const [editing, setEditing] = useState(null)
   const [request, setRequest] = useState('')
+  const [submitted, setSubmitted] = useState(false)
   const [session, setSession] = useState(null)
   const pending = session?.pending_harness_decision
   const cancelRequest = useRef(null)
@@ -99,15 +101,18 @@ export default function SettingsRefinement({ descriptor, appId }) {
   const navigation = useContext(NavigationContext)
   const active = useRef(null)
   const key = JSON.stringify(descriptor?.selection)
-  const { startWorkflow, starting, error: startError, modelPicker, needsModel } = useStudioWorkflowStart(open && !pending ? key : null)
+  const { startWorkflow, starting, error: startError, modelPicker, needsModel } = useStudioWorkflowStart(editing && !pending ? key : null)
   const selection = descriptor?.selection
-  const label = selection?.kind === 'branding' ? 'branding' : 'subscription'
+  const branding = selection?.kind === 'branding'
+  const logo = editing === 'logo'
+  const editError = error || (submitted ? startError : null)
 
   useEffect(() => {
     const controller = new AbortController()
     active.current = controller
     cancelRequest.current = null
-    setOpen(false); setSession(null); setResult(null); setError(null); setRequest(''); setCancelling(false); setStateReady(false); setOtherPending(null)
+    setSubmitted(false)
+    setEditing(null); setSession(null); setResult(null); setError(null); setRequest(''); setCancelling(false); setStateReady(false); setOtherPending(null)
     if (selection) {
       studioFetch('/api/session/state?build_registry_id=' + encodeURIComponent(selection.build_registry_id), { signal: controller.signal })
         .then(async response => {
@@ -120,7 +125,7 @@ export default function SettingsRefinement({ descriptor, appId }) {
             if (savedSelection?.build_registry_id === selection.build_registry_id && savedSelection.kind === selection.kind) {
               setSession(settingsSession(state, descriptor, appId, actor))
               setRequest(proposal.trigger_payload?.refinement_request?.raw_user_request || '')
-              setOpen(true)
+              setEditing(selection.kind)
               setStateReady(true)
             } else {
               setOtherPending(savedSelection?.kind || 'building')
@@ -141,6 +146,7 @@ export default function SettingsRefinement({ descriptor, appId }) {
     const isCurrent = () => active.current === controller && !controller.signal.aborted
     if (cancelRequest.current || busy || !stateReady || !request.trim() || !controller || !isCurrent()) return
     setError(null)
+    setSubmitted(true)
     const triggerPayload = action ? {
       ...pending.trigger_payload,
       harness_action: { action_id: action.action_id },
@@ -149,7 +155,8 @@ export default function SettingsRefinement({ descriptor, appId }) {
     } : {
       refinement_request: {
         artifact_kind: descriptor.artifact_kind, artifact_key: descriptor.artifact_key,
-        artifact_version_id: selection.artifact_version_id, raw_user_request: request.trim(),
+        artifact_version_id: selection.artifact_version_id,
+        raw_user_request: logo ? `Design a logo for my app. ${request.trim()}` : request.trim(),
         source_surface: selection.kind + '_settings',
       },
       ...(selection.kind === 'branding' ? { coding_request: {} } : {}),
@@ -180,7 +187,7 @@ export default function SettingsRefinement({ descriptor, appId }) {
       }
     } catch (err) {
       if (isCurrent()) {
-        setStateReady(false); setSession(null); setOpen(false); setError(err.message)
+        setStateReady(false); setSession(null); setEditing(null); setError(err.message)
       }
     }
   }
@@ -190,7 +197,8 @@ export default function SettingsRefinement({ descriptor, appId }) {
     const isCurrent = () => active.current === controller && !controller.signal.aborted
     if (busy || !controller || !isCurrent()) return
     setError(null)
-    if (!pending) { setOpen(false); setRequest(''); return }
+    setSubmitted(false)
+    if (!pending) { setEditing(null); setRequest(''); return }
     if (cancelRequest.current) return
     cancelRequest.current = controller
     setCancelling(true)
@@ -212,10 +220,10 @@ export default function SettingsRefinement({ descriptor, appId }) {
       const current = reload.ok ? (await reload.json()).session_state : null
       if (!isCurrent()) return
       if (!cleared(receipt) || receipt.accepted !== false || !cleared(current)) throw new Error()
-      setSession(null); setOpen(false); setRequest('')
+      setSession(null); setEditing(null); setRequest('')
     } catch {
       if (!isCurrent()) return
-      setSession(null); setOpen(false); setStateReady(false)
+      setSession(null); setEditing(null); setStateReady(false)
       setError('Cancellation could not be confirmed. Reload these settings to check the current edit.')
     } finally {
       if (isCurrent()) { cancelRequest.current = null; setCancelling(false) }
@@ -226,15 +234,31 @@ export default function SettingsRefinement({ descriptor, appId }) {
     ['confirm_recommended_workflow', 'run_recommended_workflow', 'apply_proposed_scope'].includes(action.action_id)) : [] } : null
   return <div className="space-y-4">
     {otherPending && <div className="space-y-2"><p role="status">Another edit for this app is awaiting a decision.</p><LinkButton to={settingsPagePath(navigation?.pages, otherPending, appId, matchRoutes, getShellRoutes(navigation?.pages).coreRoutes)}>Open pending edit</LinkButton></div>}
-    {!otherPending && !open && !result && <ActionButton variant="outline" className="rounded-full" disabled={!stateReady} onClick={() => setOpen(true)}>Edit {label}</ActionButton>}
-    {open && !pending && !result && <RefinementControls modes={[]} request={request} onRequestChange={setRequest} modelPicker={modelPicker} submitDisabled={needsModel}
-      title={'Edit ' + label} description="Describe the change to this app. The existing refinement flow stages a saved candidate for review."
-      helperText="Review the result in its saved build session before accepting it."
-      onSubmit={() => submit()} onDismiss={busy ? null : cancel} busy={busy} error={error || startError}
+    {!otherPending && !editing && !result && (branding ? (
+      <div className="flex flex-wrap gap-2">
+        <ActionButton disabled={!stateReady} className="min-h-11 gap-2 rounded-xl" onClick={() => setEditing('theme')}>
+          <Palette size={17} aria-hidden />Edit theme
+        </ActionButton>
+        <ActionButton variant="outline" disabled={!stateReady} className="min-h-11 gap-2 rounded-xl"
+          onClick={() => setEditing('logo')}>
+          <Shapes size={17} aria-hidden />Design a logo
+        </ActionButton>
+      </div>
+    ) : (
+      <ActionButton variant="outline" className="rounded-full" disabled={!stateReady} onClick={() => setEditing('subscription')}>Edit subscription</ActionButton>
+    ))}
+    {editing && !pending && !result && <RefinementControls modes={[]} request={request} onRequestChange={setRequest} modelPicker={modelPicker} submitDisabled={needsModel}
+      title={logo ? 'Design a logo' : branding ? 'Edit theme' : 'Edit subscription'}
+      description={logo ? 'Describe a symbol, color or style for your logo.'
+        : branding ? 'What colors, fonts or overall look would you like?'
+          : 'Describe the change to this app. The existing refinement flow stages a saved candidate for review.'}
+      requestPlaceholder={branding ? (logo ? 'A leaf inside a green circle' : 'Use sage green with warm white backgrounds') : undefined}
+      helperText={branding ? 'Review the changes before you accept them.' : 'Review the result in its saved build session before accepting it.'}
+      onSubmit={() => submit()} onDismiss={busy ? null : cancel} busy={busy} error={editError}
       submitLabel="Prepare edit" />}
     {pending && <>
       {!currentProposal && <p role="status" className="text-sm text-warning">This proposal uses an earlier build. Cancel it, then reload these settings to select the current build.</p>}
-      <HarnessDecisionCard decision={decision} busy={busy} error={error || startError} onAction={submit} />
+      <HarnessDecisionCard decision={decision} busy={busy} error={editError} onAction={submit} />
       <ActionButton variant="secondary" disabled={busy} onClick={cancel}>Cancel edit</ActionButton>
     </>}
     {result && <div className="space-y-3">
@@ -243,6 +267,6 @@ export default function SettingsRefinement({ descriptor, appId }) {
         : 'The edit has no confirmed saved candidate. Open saved builds to check its result.'}</p>
       <LinkButton to={'/apps/' + encodeURIComponent(appId) + '/activity'}>Review saved builds</LinkButton>
     </div>}
-    {!open && error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {!editing && error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </div>
 }
